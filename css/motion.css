@@ -34,8 +34,7 @@
 .checkbox.animating { animation: checkPop .45s var(--spring); }
 .checkbox.checked .check-mark { animation: checkDraw .35s var(--spring) both; }
 @keyframes checkDraw { from { transform: scale(0) rotate(-30deg); } to { transform: scale(1) rotate(0); } }
-.task { transition: background .2s, opacity .3s, transform .3s var(--spring-soft); }
-.task.done { opacity: .78; }
+.task { transition: background .2s, transform .3s var(--spring-soft); }
 
 /* ---------- Progress mượt ---------- */
 .ring-fill { transition: stroke-dashoffset .7s var(--fluid), stroke .4s; }

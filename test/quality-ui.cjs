@@ -233,16 +233,26 @@ const fixtureCloud=role=>`
   await detail.getByRole('button', {name:'Đóng',exact:true}).waitFor();
   await page.waitForFunction(() => document.activeElement?.classList.contains('modal-close'));
   const complete = detail.getByRole('button', {name:'Hoàn thành nhiệm vụ: Nhiệm vụ thử bàn phím'});
+  const taskEdit = detail.getByRole('button', {name:'Nhiệm vụ thử bàn phím',exact:true});
   await complete.focus();
   await page.keyboard.press('Space');
   await detail.getByRole('button', {name:'Hoàn thành nhiệm vụ: Nhiệm vụ thử bàn phím',pressed:true}).waitFor();
   assert.equal(await complete.evaluate(button => document.activeElement === button), true);
+  assert.equal(await taskEdit.evaluate(button => getComputedStyle(button.closest('.task')).opacity), '1');
+  assert.ok(await contrast(taskEdit, '.modal') >= 4.5);
   const mood = detail.locator('[data-mood]').first();
   const moodBefore = await mood.getAttribute('aria-pressed');
   await mood.focus();
   await page.keyboard.press('Enter');
   assert.notEqual(await mood.getAttribute('aria-pressed'), moodBefore);
   assert.equal(await mood.evaluate(button => document.activeElement === button), true);
+  const selectedMood = detail.locator('[data-mood][aria-pressed="true"]');
+  if (moodBefore === 'true') await page.keyboard.press('Enter');
+  await selectedMood.evaluate(async button => {
+    getComputedStyle(button).backgroundColor;
+    await Promise.all(button.getAnimations().map(animation => animation.finished));
+  });
+  assert.ok(await contrast(selectedMood.locator('small'), '.mood-btn') >= 4.5);
   await detail.getByRole('textbox', {name:'Ghi chú',exact:true}).waitFor();
   await page.keyboard.press('Escape');
   await detail.waitFor({state:'detached'});
@@ -250,7 +260,7 @@ const fixtureCloud=role=>`
 
   await page.keyboard.press('Enter');
   await page.waitForFunction(() => document.activeElement?.closest('.modal-backdrop')?.querySelector('.day-detail'));
-  await detail.getByRole('button', {name:'Nhiệm vụ thử bàn phím',exact:true}).focus();
+  await taskEdit.focus();
   await page.keyboard.press('Enter');
   const taskForm = page.getByRole('dialog', {name:/Sửa nhiệm vụ/});
   const title = taskForm.getByRole('textbox', {name:'Tên nhiệm vụ'});

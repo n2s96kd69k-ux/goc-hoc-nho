@@ -496,6 +496,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .mood-btn small { font-size: .65rem; color: var(--brown-soft); font-weight: 700; }
 .mood-btn:hover { transform: translateY(-2px); }
 .mood-btn.active { background: var(--butter); border-color: var(--butter-dark); }
+.mood-btn.active small { color: var(--brown-dark); }
 .day-note { width: 100%; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: #fff; resize: vertical; }
 
 /* ---------- Pomodoro ---------- */

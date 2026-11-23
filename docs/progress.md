@@ -81,6 +81,12 @@ Ngày 19/11/2026, đo tải lạnh Tổng quan trên web thật ba lần mỗi v
 
 Ngày 23/11/2026. Nút chuyển tuần giữ focus sau khi cập nhật. Trong Chi tiết ngày, tiêu đề nhiệm vụ là nút mở biểu mẫu bằng bàn phím, nút hoàn thành và tâm trạng công bố trạng thái qua `aria-pressed`, và ô Ghi chú có tên truy cập. Hộp thoại cập nhật số liệu và trạng thái ngay tại chỗ để giữ focus và vị trí nhập liệu. Escape trả focus về ngày đã mở trên desktop hoặc nút mở thanh bên trên mobile.
 
-- **Kiểm thử cục bộ** — Bài hồi quy tái hiện mất focus khi đổi tuần trên `3712931` và đạt sau bản sửa. Chromium kiểm tra đổi tuần, mở và sửa nhiệm vụ, đánh dấu bằng Space, chọn tâm trạng và đóng hộp thoại ở desktop và 390 px. Bộ kiểm tra nhanh Firefox, giao diện quản trị Chromium, `npm test` (72/72) và Firestore emulator (18/18) đều đạt. Bài kéo thả chọn ngày đích khác ngày nguồn để chạy được cả thứ Hai.
-- **CI và triển khai** — Xem kết quả theo commit trong [Quality checks](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/workflows/quality.yml) và [GitHub Pages](https://github.com/n2s96kd69k-ux/goc-hoc-nho/deployments). WebKit cục bộ thiếu thư viện. GitHub trả 403 khi ghi repo trong phiên kiểm thử, nên CI và GitHub Pages của bản sửa chưa chạy.
+- **Kiểm thử cục bộ** — Bài hồi quy tái hiện mất focus khi đổi tuần trên `3712931` và đạt sau bản sửa. Chromium kiểm tra đổi tuần, mở và sửa nhiệm vụ, đánh dấu bằng Space, chọn tâm trạng và đóng hộp thoại ở desktop và 390 px. Bộ kiểm tra nhanh Firefox và WebKit, giao diện quản trị Chromium, `npm test` (72/72) và Firestore emulator (18/18) đều đạt. Bài kéo thả chọn ngày đích khác ngày nguồn để chạy được cả thứ Hai.
+- **CI và triển khai** — Xem kết quả theo commit trong [Quality checks](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/workflows/quality.yml) và [GitHub Pages](https://github.com/n2s96kd69k-ux/goc-hoc-nho/deployments). WebKit chạy cục bộ bằng thư viện bổ sung trong workspace. GitHub trả 403 khi ghi repo trong phiên kiểm thử, nên CI và GitHub Pages của bản sửa chưa chạy.
 - **Còn thiếu** — Thử trực tiếp bằng trình đọc màn hình và Safari trên thiết bị Apple.
+
+### Tương phản trong Chi tiết ngày
+
+Ngày 23/11/2026. Axe-core phát hiện tiêu đề nhiệm vụ hoàn thành ở khoảng 3,35:1 và nhãn tâm trạng được chọn ở khoảng 3,97:1. Bỏ độ mờ của hàng hoàn thành, giữ dấu gạch ngang và ô đánh dấu. Dùng màu chữ đậm hơn cho nhãn tâm trạng đang chọn. Bài kiểm tra giao diện xác nhận ngưỡng 4,5:1 cho hai trạng thái.
+
+Quét lại Chi tiết ngày trên Chromium ở 1.280 px và 390 px không còn vi phạm axe-core trong phạm vi đã kiểm tra. Bộ kiểm thử giao diện Chromium và bộ kiểm tra nhanh Firefox, WebKit đều đạt cục bộ. Chưa có CI, triển khai hoặc xác minh trên website thật cho bản sửa này.
