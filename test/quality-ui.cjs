@@ -210,6 +210,70 @@ const fixtureCloud=role=>`
   await page.evaluate(() => { location.hash = '/'; });
   console.log('PASS: keyboard drawer, Skip to main, responsive goals at 320px, sheet and filter focus, primary button contrast');
 
+  await page.locator('#planner').waitFor();
+  const nextWeek = page.locator('[data-week="1"]');
+  const currentWeek = page.locator('[data-week="0"]');
+  const initialWeekLabel = await currentWeek.textContent();
+  await nextWeek.focus();
+  await page.keyboard.press('Enter');
+  assert.notEqual(await currentWeek.textContent(), initialWeekLabel);
+  assert.equal(await nextWeek.evaluate(button => document.activeElement === button), true);
+  await currentWeek.click();
+  const calendarDate = await page.evaluate(async () => {
+    const {getState} = await import('/js/state.js');
+    const {addTask} = await import('/js/tasks.js');
+    const date = getState().ui.viewWeek;
+    addTask({date, title:'Nhiệm vụ thử bàn phím'});
+    return date;
+  });
+  const calendarDay = page.locator(`.cal-cell[data-date="${calendarDate}"]`);
+  await calendarDay.focus();
+  await page.keyboard.press('Enter');
+  const detail = page.getByRole('dialog').filter({has:page.locator('.day-detail')});
+  await detail.getByRole('button', {name:'Đóng',exact:true}).waitFor();
+  await page.waitForFunction(() => document.activeElement?.classList.contains('modal-close'));
+  const complete = detail.getByRole('button', {name:'Hoàn thành nhiệm vụ: Nhiệm vụ thử bàn phím'});
+  await complete.focus();
+  await page.keyboard.press('Space');
+  await detail.getByRole('button', {name:'Hoàn thành nhiệm vụ: Nhiệm vụ thử bàn phím',pressed:true}).waitFor();
+  assert.equal(await complete.evaluate(button => document.activeElement === button), true);
+  const mood = detail.locator('[data-mood]').first();
+  const moodBefore = await mood.getAttribute('aria-pressed');
+  await mood.focus();
+  await page.keyboard.press('Enter');
+  assert.notEqual(await mood.getAttribute('aria-pressed'), moodBefore);
+  assert.equal(await mood.evaluate(button => document.activeElement === button), true);
+  await detail.getByRole('textbox', {name:'Ghi chú',exact:true}).waitFor();
+  await page.keyboard.press('Escape');
+  await detail.waitFor({state:'detached'});
+  assert.equal(await calendarDay.evaluate(button => document.activeElement === button), true);
+
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.closest('.modal-backdrop')?.querySelector('.day-detail'));
+  await detail.getByRole('button', {name:'Nhiệm vụ thử bàn phím',exact:true}).focus();
+  await page.keyboard.press('Enter');
+  const taskForm = page.getByRole('dialog', {name:/Sửa nhiệm vụ/});
+  const title = taskForm.getByRole('textbox', {name:'Tên nhiệm vụ'});
+  await title.waitFor();
+  assert.equal(await title.inputValue(), 'Nhiệm vụ thử bàn phím');
+  await detail.waitFor({state:'detached'});
+  assert.equal(await title.evaluate(field => document.activeElement === field), true);
+  await page.keyboard.press('Escape');
+  await taskForm.waitFor({state:'detached'});
+  assert.equal(await calendarDay.evaluate(button => document.activeElement === button), true);
+
+  await page.setViewportSize({width:390,height:720});
+  await menu.click();
+  await calendarDay.focus();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.activeElement?.closest('.modal-backdrop')?.querySelector('.day-detail'));
+  await page.keyboard.press('Escape');
+  await detail.waitFor({state:'detached'});
+  assert.equal(await menu.evaluate(button => document.activeElement === button), true);
+  await page.setViewportSize({width:1280,height:720});
+  console.log('PASS: week navigation and day details retain keyboard focus; editable tasks, completion, mood and notes are labelled');
+
+
   if (browserName !== 'chromium') {
     assert.deepEqual(errors, []);
     return;
@@ -294,9 +358,8 @@ const fixtureCloud=role=>`
   assert.deepEqual(errors, []);
   const source = taskRow.locator('.task-title');
   const day = await taskRow.evaluate(row => row.closest('.day-card').dataset.day);
-  const targetDay = await page.locator('.day-card').filter({has:page.locator('[data-add]')}).first().getAttribute('data-day');
-  const target = page.locator(`.day-card[data-day="${targetDay}"]`);
-  assert.notEqual(targetDay, day);
+  const target = page.locator(`.day-card:not([data-day="${day}"])`).first();
+  const targetDay = await target.getAttribute('data-day');
   const from = await source.boundingBox();
   const to = await target.boundingBox();
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);

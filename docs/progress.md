@@ -76,3 +76,11 @@ Ngày 19/11/2026, đo tải lạnh Tổng quan trên web thật ba lần mỗi v
 
 - [CI đa trình duyệt đã đạt](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/runs/44547700009)
 - Rà tương tác mở kho và cửa hàng ở 390 px phát hiện chữ “Đã sở hữu” thiếu tương phản. Bản sửa dùng xanh đậm hơn và có bài kiểm tra 4,5:1 trong CI. Rà Firefox phát hiện hiệu ứng chuyển trang đôi lúc giành focus của hộp thoại đang mở. Đã chặn chuyển focus trong tình huống đó.
+
+## Điều hướng bàn phím trong lịch và kế hoạch tuần
+
+Ngày 23/11/2026. Nút chuyển tuần giữ focus sau khi cập nhật. Trong Chi tiết ngày, tiêu đề nhiệm vụ là nút mở biểu mẫu bằng bàn phím, nút hoàn thành và tâm trạng công bố trạng thái qua `aria-pressed`, và ô Ghi chú có tên truy cập. Hộp thoại cập nhật số liệu và trạng thái ngay tại chỗ để giữ focus và vị trí nhập liệu. Escape trả focus về ngày đã mở trên desktop hoặc nút mở thanh bên trên mobile.
+
+- **Kiểm thử cục bộ** — Bài hồi quy tái hiện mất focus khi đổi tuần trên `3712931` và đạt sau bản sửa. Chromium kiểm tra đổi tuần, mở và sửa nhiệm vụ, đánh dấu bằng Space, chọn tâm trạng và đóng hộp thoại ở desktop và 390 px. Bộ kiểm tra nhanh Firefox, giao diện quản trị Chromium, `npm test` (72/72) và Firestore emulator (18/18) đều đạt. Bài kéo thả chọn ngày đích khác ngày nguồn để chạy được cả thứ Hai.
+- **CI và triển khai** — Xem kết quả theo commit trong [Quality checks](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/workflows/quality.yml) và [GitHub Pages](https://github.com/n2s96kd69k-ux/goc-hoc-nho/deployments). WebKit cục bộ thiếu thư viện. GitHub trả 403 khi ghi repo trong phiên kiểm thử, nên CI và GitHub Pages của bản sửa chưa chạy.
+- **Còn thiếu** — Thử trực tiếp bằng trình đọc màn hình và Safari trên thiết bị Apple.

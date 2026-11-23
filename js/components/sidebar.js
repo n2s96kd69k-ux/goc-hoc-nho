@@ -105,7 +105,11 @@ export function renderSidebar() {
       const monday = toKey(startOfWeek(key));
       update((st) => { st.ui.viewWeek = monday; st.ui.viewDay = key; }, { type: 'view' });
       if (path !== '/' && path !== '/week') navigate('/week');
-      else { closeSidebarDrawer(); openDayDetail(key); }
+      else {
+        closeSidebarDrawer();
+        openDayDetail(key, () => document.querySelector(`#sidebar:not([inert]) .cal-cell[data-date="${key}"]`)
+          || document.getElementById('menu-btn'));
+      }
     },
     onNav: (delta) => {
       const d = new Date(calMonth.year, calMonth.month + delta, 1);

@@ -8,7 +8,7 @@ export function closeAllModals() {
   for (const dismiss of [...openDialogs.values()]) dismiss();
 }
 
-export function openModal({ title = '', content = '', size = 'md', onClose = null, hideClose = false } = {}) {
+export function openModal({ title = '', content = '', size = 'md', onClose = null, hideClose = false, returnFocus = null } = {}) {
   const previousFocus = document.activeElement;
   let closed = false;
   const wrap = h(`
@@ -45,7 +45,11 @@ export function openModal({ title = '', content = '', size = 'md', onClose = nul
     document.removeEventListener('keydown', keyboard);
     wrap.remove();
     if (!root().children.length) document.body.classList.remove('modal-open');
-    if (restoreFocus && previousFocus?.isConnected) previousFocus.focus();
+    if (restoreFocus) {
+      const target = returnFocus ? returnFocus() : previousFocus;
+      const top = root().lastElementChild;
+      if (target?.isConnected && (!top || top.contains(target))) target.focus();
+    }
     if (onClose) onClose();
   };
   openDialogs.set(wrap, () => finish(false));

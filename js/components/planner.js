@@ -393,6 +393,7 @@ export function bindPlanner(root) {
       st.ui.viewDay = keys.includes(todayKey()) ? todayKey() : keys[0];
       syncCalendarToWeek();
     }, { type: 'view' });
+    root.querySelector(`[data-week="${delta}"]`)?.focus();
   });
 
   root.querySelector('#add-task-btn').onclick = () => openTaskForm({ date: s.ui.viewDay || todayKey() });

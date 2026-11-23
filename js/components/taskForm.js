@@ -13,7 +13,7 @@ function subjectOptions(selected) {
   return getState().subjects.map((s) => `<option value="${s.id}" ${s.id === selected ? 'selected' : ''}>${s.icon} ${escapeHtml(s.name)}</option>`).join('');
 }
 
-export function openTaskForm({ date = todayKey(), taskId = null, subjectId = null } = {}) {
+export function openTaskForm({ date = todayKey(), taskId = null, subjectId = null, returnFocus = null } = {}) {
   const task = taskId ? getTask(taskId) : null;
   if (taskId && !task) {
     toast('Nhiệm vụ không còn hiển thị. Hãy mở lại danh sách.', { kind: 'error' });
@@ -27,6 +27,7 @@ export function openTaskForm({ date = todayKey(), taskId = null, subjectId = nul
   const m = openModal({
     title: isEdit ? '✏️ Sửa nhiệm vụ' : '🌷 Thêm nhiệm vụ',
     size: 'md',
+    returnFocus,
     content: `
       <form class="task-form" id="task-form" autocomplete="off">
         <label class="field">
