@@ -1,6 +1,7 @@
 export const methods = [
   {
     id: 'vi-bang-chung',
+    kind: 'tip',
     section: 'vi',
     type: 'Đọc hiểu',
     title: 'Tìm câu chứa bằng chứng',
@@ -23,6 +24,7 @@ export const methods = [
   },
   {
     id: 'vi-y-chinh',
+    kind: 'method',
     section: 'vi',
     type: 'Đọc hiểu',
     title: 'Tóm ý chính trong một câu',
@@ -45,6 +47,7 @@ export const methods = [
   },
   {
     id: 'vi-pham-vi-khang-dinh',
+    kind: 'tip',
     section: 'vi',
     type: 'Đọc hiểu',
     title: 'So phạm vi và mức độ khẳng định',
@@ -67,6 +70,7 @@ export const methods = [
   },
   {
     id: 'vi-noi-cau',
+    kind: 'method',
     section: 'vi',
     type: 'Liên kết văn bản',
     title: 'Dùng từ nối để xác định quan hệ giữa hai câu',
@@ -89,6 +93,7 @@ export const methods = [
   },
   {
     id: 'vi-nghia-trong-ngu-canh',
+    kind: 'tip',
     section: 'vi',
     type: 'Từ ngữ',
     title: 'Thử nghĩa của từ ngay trong câu',
@@ -111,6 +116,7 @@ export const methods = [
   },
   {
     id: 'en-chu-ngu-dong-tu',
+    kind: 'method',
     section: 'en',
     type: 'Ngữ pháp',
     title: 'Tìm chủ ngữ chính để chia động từ',
@@ -133,6 +139,7 @@ export const methods = [
   },
   {
     id: 'en-tu-loai',
+    kind: 'tip',
     section: 'en',
     type: 'Ngữ pháp',
     title: 'Xác định từ loại qua vị trí chỗ trống',
@@ -155,6 +162,7 @@ export const methods = [
   },
   {
     id: 'en-tu-noi',
+    kind: 'method',
     section: 'en',
     type: 'Ngữ pháp',
     title: 'Đoán quan hệ trước khi chọn từ nối',
@@ -177,6 +185,7 @@ export const methods = [
   },
   {
     id: 'en-tim-tu-duoc-thay',
+    kind: 'method',
     section: 'en',
     type: 'Đọc hiểu',
     title: 'Thay đại từ bằng từ nó đại diện',
@@ -199,6 +208,7 @@ export const methods = [
   },
   {
     id: 'en-nghia-tu-theo-doan',
+    kind: 'tip',
     section: 'en',
     type: 'Đọc hiểu',
     title: 'Đoán nghĩa qua dấu hiệu trong câu',
@@ -221,6 +231,7 @@ export const methods = [
   },
   {
     id: 'math-lay-tram-lam-moc',
+    kind: 'tip',
     section: 'math',
     type: 'Tỉ lệ và phần trăm',
     title: 'Lấy 100 làm mốc',
@@ -244,6 +255,7 @@ export const methods = [
   },
   {
     id: 'math-the-dap-an',
+    kind: 'tip',
     section: 'math',
     type: 'Phương trình và bất phương trình',
     title: 'Thử nhanh đáp án vào đề gốc',
@@ -268,6 +280,7 @@ export const methods = [
   },
   {
     id: 'math-nhan-cheo',
+    kind: 'tip',
     section: 'math',
     type: 'Tỉ lệ và phần trăm',
     title: 'So hai phân số bằng nhân chéo',
@@ -291,6 +304,7 @@ export const methods = [
   },
   {
     id: 'math-tich-viet',
+    kind: 'method',
     section: 'math',
     type: 'Phương trình và bất phương trình',
     title: 'Dùng tổng và tích để bỏ qua bước giải nghiệm',
@@ -313,6 +327,7 @@ export const methods = [
   },
   {
     id: 'math-bien-co-doi',
+    kind: 'method',
     section: 'math',
     type: 'Xác suất và đếm',
     title: 'Đếm phần bù khi đề hỏi “ít nhất một”',
@@ -336,6 +351,7 @@ export const methods = [
   },
   {
     id: 'math-ti-le-hinh-dong-dang',
+    kind: 'method',
     section: 'math',
     type: 'Hình học',
     title: 'Bình phương tỉ lệ cạnh để so diện tích',
@@ -359,6 +375,7 @@ export const methods = [
   },
   {
     id: 'science-chi-khi',
+    kind: 'method',
     section: 'science',
     type: 'Logic',
     title: 'Đọc đúng chiều của điều kiện “chỉ khi”',
@@ -381,6 +398,7 @@ export const methods = [
   },
   {
     id: 'science-phan-vi-du-lich',
+    kind: 'method',
     section: 'science',
     type: 'Logic',
     title: 'Tìm một trường hợp để kiểm tra đáp án',
@@ -404,6 +422,7 @@ export const methods = [
   },
   {
     id: 'science-moc-phan-tram',
+    kind: 'tip',
     section: 'science',
     type: 'Phân tích số liệu',
     title: 'Chọn đúng mẫu số khi tính phần trăm thay đổi',
@@ -427,6 +446,7 @@ export const methods = [
   },
   {
     id: 'science-trung-binh-co-trong-so',
+    kind: 'method',
     section: 'science',
     type: 'Phân tích số liệu',
     title: 'Tính trung bình chung theo quy mô từng nhóm',
@@ -449,6 +469,7 @@ export const methods = [
   },
   {
     id: 'science-so-sanh-mot-bien',
+    kind: 'method',
     section: 'science',
     type: 'Suy luận khoa học',
     title: 'Chọn cặp thí nghiệm chỉ khác một điều kiện',
@@ -471,6 +492,7 @@ export const methods = [
   },
   {
     id: 'science-doc-truc-va-doi-don-vi',
+    kind: 'tip',
     section: 'science',
     type: 'Phân tích số liệu',
     title: 'Đọc trục và đổi đơn vị trước khi so',

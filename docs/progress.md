@@ -104,3 +104,5 @@ Ngày 06/12/2026. Thêm Luyện thi dưới Môn học và mở tại `#/practic
 - Đã rà công thức, điều kiện và lời giải của cả 22 ví dụ. Trang và dữ liệu tải khi mở Luyện thi.
 - Kiểm thử cục bộ trên Chromium, Firefox và WebKit đã kiểm tra vị trí menu, tìm có dấu và không dấu, bộ lọc kết hợp, trạng thái rỗng, mở thẻ bằng Enter và bố cục 320 px. Axe-core không phát hiện vi phạm trong trang mẫu có thẻ mở ở 320 px. `npm test` đạt 72/72.
 - Theo dõi CI và triển khai của bản cập nhật tại [GitHub Actions](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions) và [GitHub Pages](https://github.com/n2s96kd69k-ux/goc-hoc-nho/deployments).
+
+Bố cục Luyện thi dùng danh mục bên phải và vùng đọc bên trái trên desktop. Danh mục có hai nhóm riêng, 10 mẹo nhận dạng hoặc rút ngắn thao tác và 12 phương pháp giải theo bước. Trên màn hình nhỏ, danh mục nằm phía trên. Chọn mục đưa focus đến tiêu đề bài, và nút Về danh mục đưa focus về mục vừa chọn. Bộ kiểm thử giao diện bao gồm thứ tự hai vùng, chuyển nhóm, lọc, tìm kiếm, thay nội dung và kiểm tra tràn ngang ở 320 px.

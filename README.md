@@ -13,7 +13,7 @@ Góc Học Nhỏ là ứng dụng web lập kế hoạch ôn thi và theo dõi v
 | `#/` | Tổng quan | Xem việc hôm nay và kế hoạch tuần, ghi tâm trạng, mở Pomodoro và xem banner thông báo chung. |
 | `#/week` | Kế hoạch tuần | Chuyển tuần, lọc theo môn hoặc trạng thái, thêm/sửa/xóa nhiệm vụ, đánh dấu hoàn thành và kéo thả đổi thứ tự hoặc ngày. Trên điện thoại có thể chuyển giữa từng ngày. |
 | `#/subjects` · `#/subjects?id=<id>` | Môn học | Quản lý môn, chương và điểm kiểm tra. Xem nhiệm vụ, số phiên Pomodoro và thời gian theo môn. |
-| `#/practice` | Luyện thi · V-ACT | Tra cứu mẹo và phương pháp giải nhanh theo phần thi, dạng câu hoặc từ khóa. |
+| `#/practice` | Luyện thi · V-ACT | Chọn Mẹo hoặc Phương pháp trong danh mục bên phải, lọc theo phần thi, dạng câu hoặc từ khóa và đọc nội dung bên trái. |
 | `#/pomodoro` | Pomodoro | Chọn 25/5, 50/10 hoặc thời lượng riêng. Gắn nhiệm vụ, tạm dừng, tiếp tục hoặc đặt lại. Đồng hồ vẫn xuất hiện khi chuyển sang trang khác. |
 | `#/room` | Góc học | Tương tác với Mochi và phòng 2.5D. Dùng xu mua đồ, lấy đồ từ kho để trang trí, lưu bố cục và hoàn tác thao tác. Ánh sáng thay đổi theo giờ, thời tiết có chế độ tự động. |
 | `#/stats` | Nhìn lại một chút | Xem thời gian học, số phiên Pomodoro, nhiệm vụ, chuỗi học, tiến độ theo môn và tâm trạng. |

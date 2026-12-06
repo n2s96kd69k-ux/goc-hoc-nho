@@ -115,8 +115,6 @@
 
   /* Pages */
   .page-title { font-size: 1.25rem; }
-  .vact-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .vact-filters .field:first-child { grid-column: 1 / -1; }
   .page-head { flex-direction: column; align-items: stretch; }
   .page-head .btn, .page-head .btn-row { width: 100%; }
   .page-head .btn-row .btn { flex: 1; }
@@ -137,7 +135,6 @@
 }
 
 @media (max-width: 400px) {
-  .vact-filters { grid-template-columns: minmax(0, 1fr); }
   .header-streak { display: none; }
   .today-main { font-size: .8rem; }
   .mood-mini-btn { width: 26px; height: 26px; font-size: .9rem; }
@@ -150,4 +147,12 @@
 /* Không cho hover-lift trên thiết bị cảm ứng */
 @media (hover: none) {
   .day-card:hover, .btn:hover, .subject-card:hover { transform: none; }
+}
+
+@media (max-width: 850px) {
+  .vact-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "catalog" "detail";
+  }
+  .vact-back { display: inline-flex; }
 }

@@ -292,37 +292,53 @@ const fixtureCloud=role=>`
   assert.ok(deferredPages.includes('/js/pages/practice.js'));
   assert.ok(deferredPages.includes('/js/vact/methods.js'));
 
-  const search = page.getByLabel('Tìm phương pháp', {exact:true});
-  const section = page.getByRole('combobox', {name:'Phần thi',exact:true});
-  const type = page.getByRole('combobox', {name:'Dạng câu',exact:true});
-  const cards = page.locator('#vact-results details:visible');
-  const total = await cards.count();
+  const catalog = page.getByRole('region', {name:'Danh mục V-ACT'});
+  const search = catalog.getByLabel('Tìm trong danh mục', {exact:true});
+  const section = catalog.getByRole('combobox', {name:'Phần thi',exact:true});
+  const type = catalog.getByRole('combobox', {name:'Dạng câu',exact:true});
+  const items = catalog.locator('#vact-results button:visible');
+  const reader = page.locator('#vact-detail');
+  const detailTitle = reader.locator('h2');
+  const tip = items.filter({hasText:'Lấy 100 làm mốc'});
+  assert.ok((await catalog.boundingBox()).x > (await reader.boundingBox()).x);
+
+  const total = await items.count();
   for (const part of ['vi','en','math','science']) {
     await section.selectOption(part);
-    const count = await cards.count();
-    assert.ok(count > 0 && count < total, `Methods in ${part}: ${count}/${total}`);
+    const count = await items.count();
+    assert.ok(count > 0 && count < total, `Tips in ${part}: ${count}/${total}`);
   }
   await section.selectOption('math');
-  const mathTotal = await cards.count();
-  const firstMathType = await type.locator('option:not([value=""])').first().getAttribute('value');
-  await type.selectOption(firstMathType);
-  const typeTotal = await cards.count();
-  assert.ok(typeTotal > 0 && typeTotal < mathTotal);
-  await type.selectOption('');
+  const mathTotal = await items.count();
+  await type.selectOption('Tỉ lệ và phần trăm');
+  assert.ok(await items.count() < mathTotal);
   await search.fill('Lấy 100 làm mốc');
-  assert.equal(await cards.count(), 1);
+  assert.equal(await items.count(), 1);
   await search.fill('lay 100 lam moc');
-  assert.equal(await cards.count(), 1);
-  const summary = cards.locator('summary').filter({hasText:'Lấy 100 làm mốc'});
-  await summary.focus();
+  assert.equal(await items.count(), 1);
+  await tip.focus();
   await page.keyboard.press('Enter');
-  assert.equal(await cards.evaluate(card => card.open), true);
-  for (const label of ['Cách làm nhanh', 'Điều kiện áp dụng', 'Lỗi dễ gặp', 'Ví dụ']) {
-    await cards.getByText(label, {exact:true}).waitFor();
+  assert.equal(await tip.getAttribute('aria-current'), 'true');
+  assert.equal(await detailTitle.textContent(), 'Lấy 100 làm mốc');
+  for (const label of ['Dấu hiệu nhận biết', 'Cách làm nhanh', 'Điều kiện áp dụng', 'Lỗi dễ gặp', 'Ví dụ']) {
+    await reader.getByText(label, {exact:true}).waitFor();
   }
   await section.selectOption('en');
-  assert.equal(await cards.count(), 0);
-  assert.equal(await page.locator('#vact-status').textContent(), 'Không tìm thấy phương pháp phù hợp.');
+  assert.equal(await items.count(), 0);
+  assert.equal(await page.locator('#vact-status').textContent(), 'Không tìm thấy mục phù hợp.');
+  assert.match(await detailTitle.textContent(), /Chọn một mục/);
+
+  await search.fill('');
+  await section.selectOption('math');
+  const methods = catalog.getByRole('radio', {name:'Phương pháp',exact:true});
+  await methods.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await methods.isChecked(), true);
+  assert.equal(await tip.count(), 0);
+  const viet = items.filter({hasText:'Dùng tổng và tích để bỏ qua bước giải nghiệm'});
+  await viet.click();
+  assert.equal(await viet.getAttribute('aria-current'), 'true');
+  assert.equal(await detailTitle.textContent(), 'Dùng tổng và tích để bỏ qua bước giải nghiệm');
 
   await page.setViewportSize({width:320,height:720});
   await page.evaluate(() => { location.hash = '/'; });
@@ -331,15 +347,19 @@ const fixtureCloud=role=>`
   await practiceLink.click();
   await practiceHeading.waitFor();
   assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  assert.ok((await catalog.boundingBox()).y < (await reader.boundingBox()).y);
   await section.selectOption('math');
   await search.fill('lay 100 lam moc');
-  await summary.click();
-  await cards.getByText('Ví dụ', {exact:true}).waitFor();
+  await tip.click();
+  await reader.getByText('Ví dụ', {exact:true}).waitFor();
+  assert.equal(await detailTitle.evaluate(heading => document.activeElement === heading), true);
+  await reader.getByRole('button', {name:/Về danh mục/}).click();
+  assert.equal(await tip.evaluate(button => document.activeElement === button), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await page.setViewportSize({width:1280,height:720});
   await page.evaluate(() => { location.hash = '/'; });
   await page.locator('#today-bar').waitFor();
-  console.log('PASS: V-ACT lazy route, sidebar navigation, method filters, keyboard disclosure and 320px layout');
+  console.log('PASS: V-ACT catalog and reader, independent categories, search, keyboard selection and 320px layout');
 
   if (browserName !== 'chromium') {
     assert.deepEqual(errors, []);
