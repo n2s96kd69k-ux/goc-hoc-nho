@@ -35,9 +35,27 @@ const fixtureService=`
    await page.route('**/js/cloud.js',r=>r.fulfill({contentType:'application/javascript',body:fixtureCloud(role)}));
    await page.route('**/js/admin/announcements.js',r=>r.fulfill({contentType:'application/javascript',body:`const items=[];export const listAnnouncements=async()=>items;export const publishAnnouncement=async(id,content)=>{items.push({id,content,createdAt:{toDate:()=>new Date()}})};export const deleteAnnouncement=async(id)=>{items.splice(items.findIndex(i=>i.id===id),1)};`}));
    await page.route('**/js/admin/service.js',r=>r.fulfill({contentType:'application/javascript',body:fixtureService}));
-   await page.route('https://www.gstatic.com/**',r=>r.fulfill({contentType:'application/javascript',body:`export const query=x=>x,orderBy=()=>({}),limit=()=>({});export const collection=()=>({}),doc=()=>({}),getDocs=async()=>({docs:[]}),getDocFromServer=async()=>({exists:()=>false}),setDoc=async()=>{},deleteDoc=async()=>{},onSnapshot=()=>()=>{};`}));
+   await page.route('https://www.gstatic.com/**',r=>r.fulfill({contentType:'application/javascript',body:`
+    const published=new Map();
+    export const query=x=>x,orderBy=()=>({}),limit=()=>({});
+    export const collection=(db,...parts)=>parts.join('/'),doc=collection;
+    export const getDocs=async ref=>({docs:ref==='vactMethods'?[...published.values()].map(data=>({data:()=>data})):[]});
+    export const getDocFromServer=async()=>({exists:()=>false}),setDoc=async()=>{},deleteDoc=async()=>{},onSnapshot=()=>()=>{};
+    export const serverTimestamp=()=>({toDate:()=>new Date()});
+    export async function runTransaction(db,fn) {
+      const tx={
+        get:async ref=>({exists:()=>published.has(ref),data:()=>published.get(ref)}),
+        set:(ref,data)=>published.set(ref,data),
+      };
+      await fn(tx);
+      if(window.__dropVactResponse) {
+        window.__dropVactResponse=false;
+        throw Object.assign(new Error('Mất phản hồi'),{code:'unavailable'});
+      }
+    }
+   `}));
    await page.route('https://fonts.**',r=>r.abort());
-   await page.goto('http://127.0.0.1:4319/#/admin');
+   await page.goto('http://127.0.0.1:4319/#/admin'+(role==='member'?'?tab=vact':''));
    if(role==='member'){
     await page.waitForURL('**/#/');assert.equal(await page.locator('.nav-admin').count(),0);assert.equal(await page.locator('.admin-shell').count(),0);console.log('PASS: member direct route redirects and management menu stays hidden');
    }else{
@@ -55,6 +73,37 @@ const fixtureService=`
     await page.locator('.modal [data-act="ok"]').click();
     await page.locator('#announcement-list .admin-empty').filter({hasText:'Chưa có thông báo'}).waitFor();
     console.log('PASS: publish announcement, safely render content and confirm deletion');
+    await page.locator('.admin-nav a[href="#/admin?tab=vact"]').click();
+    const vactForm = page.locator('#admin-vact-form');
+    await vactForm.getByLabel('Phần thi').selectOption('math');
+    await vactForm.getByLabel('Loại nội dung').selectOption('method');
+    for (const [name,value] of Object.entries({
+      title:'Tính nhanh <b>tỉ lệ</b>', type:'Ước lượng kiểm thử', recognition:'So phần trăm.',
+      stepsText:'Chọn giá trị mốc.\nTính phần thay đổi.', conditions:'Mốc dương.', mistakes:'Nhầm mẫu số.',
+      exampleQuestion:'100 tăng lên 125.', exampleStepsText:'125 − 100 = 25.\n25 / 100 = 25%.', exampleAnswer:'25%.',
+    })) await vactForm.locator(`[name="${name}"]`).fill(value);
+    await page.evaluate(()=>window.__dropVactResponse=true);
+    await vactForm.getByRole('button',{name:'Đăng nội dung'}).click();
+    await vactForm.getByRole('alert').filter({hasText:'Mất phản hồi'}).waitFor();
+    assert.equal(await vactForm.getByLabel('Tên mục').inputValue(),'Tính nhanh <b>tỉ lệ</b>');
+    await vactForm.getByRole('button',{name:'Thử đăng lại'}).click();
+    await vactForm.getByRole('status').filter({hasText:'Đã đăng'}).waitFor();
+    await page.getByRole('link',{name:'Mở ngân hàng'}).click();
+    const catalog = page.getByRole('region',{name:'Danh mục V-ACT'});
+    const method = catalog.getByRole('radio',{name:'Phương pháp',exact:true});
+    await method.focus();await page.keyboard.press('Space');
+    await catalog.getByRole('combobox',{name:'Phần thi'}).selectOption('math');
+    await catalog.getByRole('combobox',{name:'Dạng câu'}).selectOption('Ước lượng kiểm thử');
+    await catalog.getByLabel('Tìm trong danh mục').fill('tinh nhanh');
+    const entry = catalog.getByRole('button',{name:/Tính nhanh/});
+    await entry.click();
+    assert.equal(await entry.count(),1);
+    await page.locator('#vact-detail #vact-detail-title').filter({hasText:'Tính nhanh <b>tỉ lệ</b>'}).waitFor();
+    assert.equal(await page.locator('#vact-detail b').count(),0);
+    assert.deepEqual(await page.locator('.vact-example ol li').allTextContents(),['125 − 100 = 25.','25 / 100 = 25%.']);
+    console.log('PASS: publish V-ACT, retry without duplication, filter and safely read the new method');
+    await page.locator('.nav-admin').click();
+
     await page.locator('.admin-nav a[href="#/admin?tab=users"]').click();
     await page.locator('.admin-table tbody tr').first().waitFor();
     await page.locator('[data-index="1"][data-action="coins"]').click();await page.locator('#admin-change [name="amount"]').fill('80');await page.locator('#admin-change [name="reason"]').fill('Điều chỉnh kiểm thử');await page.locator('#admin-change [type="submit"]').click();await page.locator('.admin-table .admin-number').filter({hasText:'80'}).waitFor();

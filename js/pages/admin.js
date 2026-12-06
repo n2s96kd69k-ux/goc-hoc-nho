@@ -1,4 +1,5 @@
 import { listAnnouncements, publishAnnouncement, deleteAnnouncement } from '../admin/announcements.js';
+import { renderVactAdmin } from '../admin/vact.js';
 import { requireAdmin, getCurrentUser, getAccountAccess } from '../cloud.js';
 import { navigate, currentRoute } from '../router.js';
 import { escapeHtml as esc } from '../utils.js';
@@ -7,7 +8,7 @@ import { toast } from '../components/toast.js';
 import { listUsers, resolveUser, changeUser, listActivity, adminError } from '../admin/service.js';
 import { canChangeAccess, validateReason, coinChange } from '../admin/policy.js';
 
-const tabs = { users: 'Người dùng', coins: 'Phát xu', announcements: 'Thông báo', activity: 'Nhật ký', connection: 'Kết nối ví' };
+const tabs = { users: 'Người dùng', coins: 'Phát xu', announcements: 'Thông báo', vact: 'Nội dung V-ACT', activity: 'Nhật ký', connection: 'Kết nối ví' };
 const typeNames = { 'coins-add': 'Cộng xu', 'coins-set': 'Sửa số dư', role: 'Đổi quyền', status: 'Khóa / mở khóa' };
 let generation = 0;
 let activeModal = null;
@@ -33,7 +34,7 @@ export async function renderAdmin(root, params = {}) {
         <div class="admin-nav-foot"><span class="admin-status-dot"></span> Quản trị viên<a href="#/">Trở về góc học ↗</a></div>
       </aside>
       <div class="admin-content">
-        <header class="admin-page-head"><div><p class="admin-eyebrow">QUẢN LÝ / ${tabs[tab].toUpperCase()}</p><h1>${tabs[tab]}</h1><p>${tab === 'users' ? 'Tra cứu tài khoản, phân quyền và quản lý trạng thái truy cập.' : tab === 'coins' ? 'Phát xu sự kiện cho từng tài khoản, có xác nhận và lịch sử.' : tab === 'announcements' ? 'Soạn và phát thông báo chung cho Góc Học Nhỏ.' : tab === 'connection' ? 'Kiểm tra kết nối Firebase và API ví máy chủ.' : 'Lịch sử các thay đổi quản trị đã được lưu trên máy chủ.'}</p></div><span class="admin-badge">${getAccountAccess().owner ? 'Chủ hệ thống' : 'Quản trị viên'}</span></header>
+        <header class="admin-page-head"><div><p class="admin-eyebrow">QUẢN LÝ / ${tabs[tab].toUpperCase()}</p><h1>${tabs[tab]}</h1><p>${tab === 'users' ? 'Tra cứu tài khoản, phân quyền và quản lý trạng thái truy cập.' : tab === 'coins' ? 'Phát xu sự kiện cho từng tài khoản, có xác nhận và lịch sử.' : tab === 'announcements' ? 'Soạn và phát thông báo chung cho Góc Học Nhỏ.' : tab === 'vact' ? 'Thêm mẹo và phương pháp vào ngân hàng Luyện thi.' : tab === 'connection' ? 'Kiểm tra kết nối Firebase và API ví máy chủ.' : 'Lịch sử các thay đổi quản trị đã được lưu trên máy chủ.'}</p></div><span class="admin-badge">${getAccountAccess().owner ? 'Chủ hệ thống' : 'Quản trị viên'}</span></header>
         <div class="admin-view" id="admin-view"></div>
       </div>
     </section>`;
@@ -42,6 +43,7 @@ export async function renderAdmin(root, params = {}) {
   if (tab === 'users') usersView(view, alive);
   else if (tab === 'coins') coinsView(view, alive);
   else if (tab === 'announcements') announcementsView(view, alive);
+  else if (tab === 'vact') renderVactAdmin(view, alive);
   else if (tab === 'connection') connectionView(view, alive);
   else activityView(view, alive);
 }

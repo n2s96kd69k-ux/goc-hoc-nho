@@ -20,6 +20,12 @@ npx firebase deploy --project goc-hoc-48ad4 --only firestore:rules
 
 Không có thông tin đăng nhập Firebase quản trị trong repo. Không đưa service account JSON hoặc Admin SDK credentials vào mã trình duyệt.
 
+## Đăng nội dung V-ACT
+
+Dùng [Quản lý → Nội dung V-ACT](https://gochocnho.id.vn/#/admin?tab=vact) sau khi Publish toàn bộ [firestore.rules](../firestore.rules). Điền phần thi, loại nội dung, dạng câu, cách làm và ví dụ. Nhập mỗi bước trên một dòng. Sau khi nhận thông báo đăng thành công, mở ngân hàng để tìm mục mới theo tên, phần thi và loại nội dung.
+
+Firestore tự tạo collection `vactMethods` ở lần đăng đầu tiên. Khách có thể đọc nội dung đã đăng và chỉ quản trị viên còn quyền mới có thể tạo mục. Các ví dụ có sẵn được tải cùng trang; nội dung đăng từ Quản lý được tải khi mở ngân hàng.
+
 ## Cấu trúc
 
 ```text

@@ -44,6 +44,29 @@ test('banned account cannot read or write private state; banned admin has no adm
  await assertFails(updateDoc(doc(dbFor('banned'),'users','banned'),{status:'active'}));
  await assertFails(getDocs(collection(dbFor('bannedAdmin'),'users')));
 });
+test('V-ACT entries are public and only active admins can publish a valid new entry',async()=>{
+ const name='test-vact-entry';
+ const ref=(uid,id=name)=>doc(dbFor(uid),'vactMethods',id);
+ const data=()=>({
+  section:'math', kind:'tip', type:'Tỉ lệ', title:'So nhanh tỉ lệ',
+  recognition:'Đề hỏi phần trăm.', stepsText:'Chọn số gốc.\nTính phần thay đổi.',
+  conditions:'Số gốc dương.', mistakes:'Chia cho giá trị mới.',
+  exampleQuestion:'100 tăng thành 125.', exampleStepsText:'Lấy 125 trừ 100.\nChia cho 100.',
+  exampleAnswer:'25%.', createdAt:serverTimestamp(),
+ });
+ for(const uid of [null,'student','bannedAdmin']) await assertFails(setDoc(ref(uid),data()));
+ for(const patch of [{section:'unknown'},{kind:'unknown'},{title:''},{title:'a'.repeat(121)},
+  {stepsText:['bước']},{isOfficial:true},{createdAt:Timestamp.fromMillis(0)}]) {
+  await assertFails(setDoc(ref('admin'),{...data(),...patch}));
+ }
+ await assertSucceeds(setDoc(ref('admin'),data()));
+ await assertSucceeds(getDoc(ref(null)));
+ const rows=await assertSucceeds(getDocs(collection(dbFor(null),'vactMethods')));
+ assert.equal(rows.size,1);
+ assert.equal(rows.docs[0].data().exampleAnswer,'25%.');
+ await assertFails(updateDoc(ref('admin'),{title:'Sửa/xóa ngoài biểu mẫu thêm'}));
+ await assertFails(deleteDoc(ref('admin')));
+});
 test('only active admin can change shared school/exam data',async()=>{
  await assertSucceeds(getDoc(doc(dbFor(null),'universities','schedule')));
  await assertFails(setDoc(doc(dbFor('student'),'universities','new'),{name:'School'}));

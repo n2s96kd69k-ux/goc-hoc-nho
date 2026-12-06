@@ -1,13 +1,7 @@
 import { escapeHtml } from '../utils.js';
 import { methods } from '../vact/methods.js';
-
-const sections = {
-  vi: { label: 'Tiếng Việt', tone: 'peach' },
-  en: { label: 'Tiếng Anh', tone: 'sky' },
-  math: { label: 'Toán học', tone: 'matcha' },
-  science: { label: 'Tư duy khoa học', tone: 'lavender' },
-};
-const kinds = { tip: 'Mẹo', method: 'Phương pháp' };
+import { sections, kinds } from '../vact/catalog.js';
+import { listPublishedContent } from '../vact/firestore.js';
 
 const structureSource = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/cau-truc-de-thi-dgnl-nam-2026-nhu-the-nao-p-43.html';
 const latestAnnouncement = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/ky-thi-danh-gia-nang-luc-dhqghcm-nam-2027-tiep-tuc-to-chuc-02-dot-truoc-ky-thi-tot-nghiep-thpt-p-407.html';
@@ -17,11 +11,13 @@ function normalizeSearch(text) {
   return text.toLocaleLowerCase('vi').normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
 }
 
-const searchIndex = methods.map(item => normalizeSearch([
-  sections[item.section].label, item.type, item.title, item.recognition,
-  ...item.steps, item.conditions, item.mistakes,
-  item.example.question, ...item.example.steps, item.example.answer,
-].join(' ')));
+function searchText(item) {
+  return normalizeSearch([
+    sections[item.section].label, item.type, item.title, item.recognition,
+    ...item.steps, item.conditions, item.mistakes,
+    item.example.question, ...item.example.steps, item.example.answer,
+  ].join(' '));
+}
 
 function numberedSteps(steps) {
   return `<ol>${steps.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>`;
@@ -96,15 +92,8 @@ export function renderPractice(root) {
             </fieldset>
           </div>
           <p class="muted small vact-status" id="vact-status" role="status"></p>
-          <ul class="vact-results" id="vact-results">
-            ${methods.map(item => `
-              <li>
-                <button type="button" class="vact-entry" aria-controls="vact-detail">
-                  <strong>${escapeHtml(item.title)}</strong>
-                  <small>${sections[item.section].label} · ${escapeHtml(item.type)}</small>
-                </button>
-              </li>`).join('')}
-          </ul>
+          <ul class="vact-results" id="vact-results"></ul>
+          <p class="muted small" id="vact-load-status" role="status" hidden></p>
         </section>
 
         <article class="paper vact-detail" id="vact-detail" aria-labelledby="vact-detail-title" tabindex="0">
@@ -121,14 +110,18 @@ export function renderPractice(root) {
   const kindOptions = root.querySelectorAll('[name="vact-kind"]');
   const status = root.querySelector('#vact-status');
   const detail = root.querySelector('#vact-detail');
-  const entries = root.querySelectorAll('.vact-entry');
+  const list = root.querySelector('#vact-results');
+  const loadStatus = root.querySelector('#vact-load-status');
+  const items = [];
+  const searchIndex = [];
+  const entries = [];
   const stacked = matchMedia('(max-width: 850px)');
   let kind = 'tip';
   let selected = null;
 
   function updateTypes() {
     const previous = type.value;
-    const types = [...new Set(methods
+    const types = [...new Set(items
       .filter(item => item.kind === kind && (!section.value || item.section === section.value))
       .map(item => item.type))].sort(typeOrder.compare);
     type.replaceChildren(new Option('Tất cả dạng câu', ''), ...types.map(label => new Option(label, label)));
@@ -145,7 +138,7 @@ export function renderPractice(root) {
 
     const entry = entries[index];
     entry.setAttribute('aria-current', 'true');
-    detail.innerHTML = itemDetail(methods[index]);
+    detail.innerHTML = itemDetail(items[index]);
     const heading = detail.querySelector('#vact-detail-title');
     if (stacked.matches) {
       heading.focus({preventScroll: true});
@@ -162,7 +155,7 @@ export function renderPractice(root) {
   function filterItems() {
     const terms = normalizeSearch(search.value).trim().split(/\s+/).filter(Boolean);
     let count = 0;
-    methods.forEach((item, index) => {
+    items.forEach((item, index) => {
       const matches = item.kind === kind
         && (!section.value || item.section === section.value)
         && (!type.value || item.type === type.value)
@@ -174,9 +167,37 @@ export function renderPractice(root) {
     status.textContent = count ? `${count} ${kinds[kind].toLocaleLowerCase('vi')}` : 'Không tìm thấy mục phù hợp.';
   }
 
-  updateTypes();
-  filterItems();
-  entries.forEach((entry, index) => entry.addEventListener('click', () => showItem(index)));
+  function appendItems(additions) {
+    if (!additions.length) return;
+    const start = items.length;
+    items.push(...additions);
+    searchIndex.push(...additions.map(searchText));
+    const batch = document.createElement('template');
+    batch.innerHTML = additions.map(item => `
+      <li>
+        <button type="button" class="vact-entry" aria-controls="vact-detail">
+          <strong>${escapeHtml(item.title)}</strong>
+          <small>${sections[item.section].label} · ${escapeHtml(item.type)}</small>
+        </button>
+      </li>`).join('');
+    batch.content.querySelectorAll('.vact-entry').forEach((entry, index) => {
+      entries.push(entry);
+      entry.addEventListener('click', () => showItem(start + index));
+    });
+    list.append(batch.content);
+    updateTypes();
+    filterItems();
+  }
+
+  appendItems(methods);
+  listPublishedContent().then(additions => {
+    if (list.isConnected) appendItems(additions);
+  }).catch(() => {
+    if (list.isConnected) {
+      loadStatus.textContent = 'Chưa tải được bài V-ACT đăng thêm. Hãy mở lại trang để thử lại.';
+      loadStatus.hidden = false;
+    }
+  });
   search.addEventListener('input', filterItems);
   type.addEventListener('change', filterItems);
   section.addEventListener('change', () => {

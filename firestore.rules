@@ -394,7 +394,44 @@ service cloud.firestore {
 
 
     // ============================================================
-    // 13. MẶC ĐỊNH CHẶN CÁC ĐƯỜNG DẪN CHƯA CẤP QUYỀN
+    // 13. NỘI DUNG V-ACT DO QUẢN TRỊ ĐĂNG
+    // Đường dẫn: /vactMethods/{id}
+    // Ví dụ và cách làm là văn bản; mỗi dòng ghi một bước.
+    // ============================================================
+
+    match /vactMethods/{id} {
+      function validText(value, maximum) {
+        return value is string && value.size() > 0 && value.size() <= maximum;
+      }
+
+      function validContent(d) {
+        return d.keys().hasOnly([
+          'section', 'kind', 'type', 'title', 'recognition', 'stepsText',
+          'conditions', 'mistakes', 'exampleQuestion', 'exampleStepsText',
+          'exampleAnswer', 'createdAt'
+        ])
+        && d.section in ['vi', 'en', 'math', 'science']
+        && d.kind in ['tip', 'method']
+        && validText(d.type, 80)
+        && validText(d.title, 120)
+        && validText(d.recognition, 700)
+        && validText(d.stepsText, 2400)
+        && validText(d.conditions, 700)
+        && validText(d.mistakes, 700)
+        && validText(d.exampleQuestion, 1400)
+        && validText(d.exampleStepsText, 2400)
+        && validText(d.exampleAnswer, 500)
+        && d.createdAt == request.time;
+      }
+
+      allow read: if true;
+      allow create: if admin() && validContent(request.resource.data);
+      allow update, delete: if false;
+    }
+
+
+    // ============================================================
+    // 14. MẶC ĐỊNH CHẶN CÁC ĐƯỜNG DẪN CHƯA CẤP QUYỀN
     //
     // Firestore cho phép nếu BẤT KỲ match phù hợp nào cho phép.
     // "false" ở đây không phủ định quyền đã được cấp ở mục khác.
