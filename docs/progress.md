@@ -93,3 +93,6 @@ Quét lại Chi tiết ngày trên Chromium ở 1.280 px và 390 px không còn 
 
 
 Ngày 06/12/2026. Quyền ghi GitHub đã được khôi phục và GitHub Pages triển khai `a2b2ff3`. Đã đối chiếu các tệp trên website và dùng Chromium ở chế độ khách để xác minh đổi tuần giữ focus, Escape từ Chi tiết ngày trả focus về nút lịch. CI của `a2b2ff3` phát hiện bài kiểm thử giả định thứ Hai luôn nằm trong tháng đang mở. Bài kiểm thử đã đổi sang chọn một ngày có trên lịch, sau đó tạo nhiệm vụ đúng ngày đó. [GitHub Pages](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/runs/47655390280) · [CI phát hiện lỗi kiểm thử](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/runs/47655391499)
+
+
+CI tiếp theo xác nhận lỗi ngày đã được xử lý. Firefox và WebKit phát hiện một thứ tự focus khác khi mở biểu mẫu sửa từ lịch. Biểu mẫu giờ yêu cầu focus ô tên ngay khi hộp thoại mở, bỏ bộ hẹn giờ focus riêng. [CI phát hiện lỗi focus](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/runs/47656045948)

@@ -8,7 +8,7 @@ export function closeAllModals() {
   for (const dismiss of [...openDialogs.values()]) dismiss();
 }
 
-export function openModal({ title = '', content = '', size = 'md', onClose = null, hideClose = false, returnFocus = null } = {}) {
+export function openModal({ title = '', content = '', size = 'md', onClose = null, hideClose = false, returnFocus = null, initialFocus = null } = {}) {
   const previousFocus = document.activeElement;
   let closed = false;
   const wrap = h(`
@@ -65,7 +65,12 @@ export function openModal({ title = '', content = '', size = 'md', onClose = nul
   }
   const closeBtn = wrap.querySelector('.modal-close');
   if (closeBtn) closeBtn.addEventListener('click', close);
-  requestAnimationFrame(() => { if (!closed) { wrap.classList.add('open'); (focusable()[0] || wrap).focus(); } });
+  requestAnimationFrame(() => {
+    if (closed) return;
+    wrap.classList.add('open');
+    const target = initialFocus ? wrap.querySelector(initialFocus) : null;
+    (target || focusable()[0] || wrap).focus();
+  });
   return { el: wrap, body, close };
 }
 

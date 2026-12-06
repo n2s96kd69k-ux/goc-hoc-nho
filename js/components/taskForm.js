@@ -28,6 +28,7 @@ export function openTaskForm({ date = todayKey(), taskId = null, subjectId = nul
     title: isEdit ? '✏️ Sửa nhiệm vụ' : '🌷 Thêm nhiệm vụ',
     size: 'md',
     returnFocus,
+    initialFocus: '[name="title"]',
     content: `
       <form class="task-form" id="task-form" autocomplete="off">
         <label class="field">
@@ -80,7 +81,6 @@ export function openTaskForm({ date = todayKey(), taskId = null, subjectId = nul
   });
 
   const form = m.body.querySelector('#task-form');
-  setTimeout(() => form.title.focus(), 60);
 
   let saving = false;
   async function save(action) {
