@@ -642,7 +642,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .vact-detail-heading h2 { font-size: clamp(1.15rem, 2vw, 1.55rem); overflow-wrap: anywhere; }
 #vact-detail-title { scroll-margin-top: calc(var(--header-h) + 14px); }
 .vact-method-meta { margin: 0 0 5px; font-size: .78rem; font-weight: 800; color: var(--brown-dark); }
-.vact-back { display: none; margin-top: 10px; }
+.vact-back { display: inline-flex; margin-top: 10px; }
 .vact-method-body { border-top: 1px solid var(--line); padding: 14px 18px 18px; overflow-wrap: anywhere; }
 .vact-method-body h3 { font-size: .91rem; margin: 12px 0 4px; }
 .vact-method-body h3:first-child { margin-top: 0; }
@@ -726,3 +726,47 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .vact-format-mark-pink { background: var(--vact-pink-fill); }
 .vact-format-color-purple, .vact-format-mark-purple { color: var(--vact-purple); }
 .vact-format-mark-purple { background: var(--vact-purple-fill); }
+
+.vact-reader { grid-area: detail; min-width: 0; }
+.vact-workbench { padding: clamp(12px, 2vw, 22px); }
+.vact-workbench [hidden] { display: none; }
+#vact-workbench-title { scroll-margin-top: calc(var(--header-h) + 14px); }
+.vact-tools, .vact-calc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.vact-tools button[aria-pressed="true"] { background: var(--matcha); color: var(--brown-dark); }
+.vact-workbench textarea { resize: vertical; width: 100%; }
+.vact-note-status { min-height: 1.4em; }
+.vact-mobile-workbench { display: none; }
+.vact-calculator { width: 100%; max-width: 520px; margin-inline: auto; }
+.vact-calc-scientific {
+  margin-top: 10px; padding: clamp(8px, 2vw, 18px); border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--cream-2);
+}
+.vact-calc-display {
+  display: grid; gap: 4px; padding: 10px; border: 1px solid var(--line);
+  border-radius: var(--radius-sm); background: var(--surface);
+}
+.vact-calc-display input { width: 100%; min-width: 0; padding: 6px; }
+.vact-calc-display :is(input, output), .vact-calc-mode pre { font-family: ui-monospace, monospace; }
+.vact-calc-display output { min-height: 1.6em; text-align: right; font-size: 1.2rem; overflow-wrap: anywhere; }
+.vact-calc-indicators { display: flex; gap: 8px; font-size: .72rem; color: var(--brown); }
+.vact-calc-pad { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px; margin-top: 10px; }
+.vact-calc-pad button {
+  display: grid; align-content: center; justify-items: center; gap: 2px; min-height: 42px;
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 2px 0 var(--line);
+  background: var(--surface-raised); color: var(--brown-dark); font-weight: 800; font-size: clamp(.68rem, 2vw, .94rem);
+}
+.vact-calc-pad button small { color: var(--vact-purple); font-size: .69em; }
+.vact-calc-pad button small:empty { display: none; }
+.vact-calc-pad button:is([data-key="SHIFT"],[data-key="DEG"]) { background: var(--lavender); }
+.vact-calc-pad button:is([data-key="AC"],[data-key="DEL"]) { background: var(--vact-pink-fill); }
+.vact-calc-pad button[data-key="="] { grid-column: span 2; background: var(--matcha); }
+.vact-calc-pad button[aria-pressed="true"] { outline: 2px solid var(--vact-purple); outline-offset: -2px; }
+.vact-calc-pad button:active { box-shadow: none; transform: translateY(1px); }
+.vact-calc-mode { display: grid; gap: 10px; margin-top: 12px; }
+.vact-calc-mode pre { background: var(--cream-2); border-radius: 8px; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.vact-calc-mode pre:empty { display: none; }
+.vact-sheet-scroll { max-width: 100%; overflow: auto; margin-block: 10px; }
+.vact-sheet { border-collapse: collapse; font-size: .85rem; }
+.vact-sheet :is(th, td) { padding: 4px; border: 1px solid var(--line); }
+.vact-sheet input { width: 80px; padding: 3px; }
+.vact-sheet td span { display: block; }

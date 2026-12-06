@@ -1,7 +1,8 @@
 import { escapeHtml } from '../utils.js';
 import { methods } from '../vact/methods.js';
 import { sections, kinds } from '../vact/catalog.js';
-import { itemDetail } from '../vact/detail.js?v=vact-format-2';
+import { itemDetail } from '../vact/detail.js?v=vact-workbench';
+import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-workbench';
 import { plainContent } from '../vact/format.js?v=vact-format-2';
 import { listPublishedContent } from '../vact/firestore.js';
 
@@ -22,7 +23,6 @@ function searchText(item) {
 }
 
 export function renderPractice(root) {
-  const emptyDetail = '<h2 class="vact-empty" id="vact-detail-title">Chọn một mục trong danh mục để xem cách làm.</h2>';
   root.innerHTML = `
     <section class="page vact-page" aria-labelledby="vact-title">
       <div class="page-head">
@@ -35,6 +35,7 @@ export function renderPractice(root) {
       <div class="vact-layout">
         <section class="paper vact-catalog" aria-labelledby="vact-catalog-title">
           <h2 id="vact-catalog-title">Danh mục V-ACT</h2>
+          <button class="btn btn-soft btn-sm vact-mobile-workbench" type="button">Về bàn nháp</button>
           <div class="vact-filters">
             <label class="field">
               <span>Tìm trong danh mục</span>
@@ -67,9 +68,10 @@ export function renderPractice(root) {
           <p class="muted small" id="vact-load-status" role="status" hidden></p>
         </section>
 
-        <article class="paper vact-detail" id="vact-detail" aria-labelledby="vact-detail-title" tabindex="0">
-          ${emptyDetail}
-        </article>
+        <div class="vact-reader">
+          ${workbench}
+          <article class="paper vact-detail" id="vact-detail" aria-labelledby="vact-detail-title" hidden></article>
+        </div>
       </div>
 
       <p class="muted small vact-sources">ĐHQG-HCM · <a href="${structureSource}">Cấu trúc đề 2026</a> · <a href="${latestAnnouncement}">Thông báo kỳ thi 2027</a></p>
@@ -81,6 +83,9 @@ export function renderPractice(root) {
   const kindOptions = root.querySelectorAll('[name="vact-kind"]');
   const status = root.querySelector('#vact-status');
   const detail = root.querySelector('#vact-detail');
+  const bench = root.querySelector('#vact-workbench');
+  const benchTitle = root.querySelector('#vact-workbench-title');
+  bindWorkbench(bench);
   const list = root.querySelector('#vact-results');
   const loadStatus = root.querySelector('#vact-load-status');
   const items = [];
@@ -102,8 +107,10 @@ export function renderPractice(root) {
   function showItem(index) {
     if (selected !== null) entries[selected].removeAttribute('aria-current');
     selected = index;
+    detail.hidden = index === null;
+    bench.hidden = index !== null;
     if (index === null) {
-      detail.innerHTML = emptyDetail;
+      detail.replaceChildren();
       return;
     }
 
@@ -117,11 +124,15 @@ export function renderPractice(root) {
     } else {
       heading.scrollIntoView({block: 'nearest'});
     }
-    detail.querySelector('.vact-back').onclick = () => {
-      entry.focus({preventScroll: true});
-      entry.scrollIntoView({block: 'center'});
-    };
+    detail.querySelector('.vact-back').onclick = showWorkbench;
   }
+
+  function showWorkbench() {
+    showItem(null);
+    benchTitle.focus({preventScroll:true});
+    benchTitle.scrollIntoView({block:'start'});
+  }
+  root.querySelector('.vact-mobile-workbench').onclick = showWorkbench;
 
   function filterItems() {
     const terms = normalizeSearch(search.value).trim().split(/\s+/).filter(Boolean);

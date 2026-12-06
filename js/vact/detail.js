@@ -13,7 +13,7 @@ export function itemDetail(item, {preview = false} = {}) {
     <header class="vact-detail-heading tone-${tone}">
       <p class="vact-method-meta">${kinds[item.kind]} · ${label} · ${escapeHtml(item.type)}</p>
       <h2 ${preview ? '' : 'id="vact-detail-title" tabindex="-1"'}>${formatContent(item.title)}</h2>
-      ${preview ? '' : '<button type="button" class="btn btn-soft btn-sm vact-back">↑ Về danh mục</button>'}
+      ${preview ? '' : '<button type="button" class="btn btn-soft btn-sm vact-back">✕ Đóng bài</button>'}
     </header>
     <div class="vact-method-body">
       <h3>Dấu hiệu nhận biết</h3>

@@ -154,7 +154,7 @@
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas: "catalog" "detail";
   }
-  .vact-back { display: inline-flex; }
+  .vact-mobile-workbench { display: inline-flex; margin-bottom: 8px; }
   .vact-filters .field :is(input[type="search"], select) {
     height: 32px;
     font-size: 1rem;

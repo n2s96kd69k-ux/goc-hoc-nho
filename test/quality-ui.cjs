@@ -298,9 +298,39 @@ const fixtureCloud=role=>`
   const type = catalog.getByRole('combobox', {name:'Dạng câu',exact:true});
   const items = catalog.locator('#vact-results button:visible');
   const reader = page.locator('#vact-detail');
+  const bench = page.locator('#vact-workbench');
   const detailTitle = reader.locator('h2');
   const tip = items.filter({hasText:'Lấy 100 làm mốc'});
-  assert.ok((await catalog.boundingBox()).x > (await reader.boundingBox()).x);
+  assert.ok((await catalog.boundingBox()).x > (await bench.boundingBox()).x);
+
+  const note = bench.getByLabel('Ghi chú tạm');
+  await note.fill('Nháp: kiểm tra phần trăm');
+  await bench.getByRole('button',{name:'Lưu',exact:true}).click();
+  await bench.getByText('Đã lưu trên trình duyệt này.').waitFor();
+  await bench.getByRole('button',{name:'Máy tính',exact:true}).click();
+  const expression = bench.getByRole('textbox',{name:'Biểu thức'});
+  const result = bench.getByLabel('Kết quả',{exact:true});
+  const key = name => bench.getByRole('button',{name,exact:true});
+  await key('1').click();
+  await key('Nhập phân số').click();
+  await key('3').click();
+  await key('+').click();
+  await key('1').click();
+  await key('Nhập phân số').click();
+  await key('6').click();
+  await key('Tính kết quả').click();
+  assert.equal(await result.textContent(),'1/2');
+  await key('Đổi phân số và thập phân').click();
+  assert.equal(await result.textContent(),'0.5');
+  await key('Đổi phân số và thập phân').click();
+  await key('SHIFT').click();
+  await key('sin⁻¹').click();
+  await key('0').click();
+  await key('.').click();
+  await key('5').click();
+  await key(')').click();
+  await expression.press('Enter');
+  assert.equal(await result.textContent(),'30');
 
   const total = await items.count();
   for (const part of ['vi','en','math','science']) {
@@ -323,10 +353,15 @@ const fixtureCloud=role=>`
   for (const label of ['Dấu hiệu nhận biết', 'Cách làm nhanh', 'Điều kiện áp dụng', 'Lỗi dễ gặp', 'Ví dụ']) {
     await reader.getByText(label, {exact:true}).waitFor();
   }
+  await reader.getByRole('button',{name:/Đóng bài/}).click();
+  assert.equal(await result.textContent(),'30');
+  assert.equal(await search.inputValue(),'lay 100 lam moc');
+  await key('Ghi chú').click();
+  assert.equal(await note.inputValue(),'Nháp: kiểm tra phần trăm');
   await section.selectOption('en');
   assert.equal(await items.count(), 0);
   assert.equal(await page.locator('#vact-status').textContent(), 'Không tìm thấy mục phù hợp.');
-  assert.match(await detailTitle.textContent(), /Chọn một mục/);
+  assert.equal(await bench.isVisible(), true);
 
   await search.fill('');
   await section.selectOption('math');
@@ -347,14 +382,29 @@ const fixtureCloud=role=>`
   await practiceLink.click();
   await practiceHeading.waitFor();
   assert.equal(await menu.getAttribute('aria-expanded'), 'false');
-  assert.ok((await catalog.boundingBox()).y < (await reader.boundingBox()).y);
+  assert.ok((await catalog.boundingBox()).y < (await bench.boundingBox()).y);
+  assert.equal(await note.inputValue(),'Nháp: kiểm tra phần trăm');
+  await bench.getByRole('button',{name:'Xóa',exact:true}).click();
+  assert.equal(await note.inputValue(),'');
+  await bench.getByRole('button',{name:'Máy tính',exact:true}).click();
+  await expression.waitFor();
+  const mode = bench.getByLabel('Chế độ tính');
+  await mode.selectOption('equation');
+  await key('Thử ví dụ').click();
+  await key('Tính').click();
+  assert.match(await bench.getByLabel('Kết quả chế độ').textContent(),/2[\s\S]*3|3[\s\S]*2/);
+  await mode.selectOption('spreadsheet');
+  await bench.getByLabel('Ô A1',{exact:true}).fill('2');
+  await bench.getByLabel('Ô B1',{exact:true}).fill('=A1^3');
+  await key('Tính bảng').click();
+  assert.equal(await bench.locator('[data-cell="B1"] + span').textContent(),'8');
   await section.selectOption('math');
   await search.fill('lay 100 lam moc');
   await tip.click();
   await reader.getByText('Ví dụ', {exact:true}).waitFor();
   assert.equal(await detailTitle.evaluate(heading => document.activeElement === heading), true);
-  await reader.getByRole('button', {name:/Về danh mục/}).click();
-  assert.equal(await tip.evaluate(button => document.activeElement === button), true);
+  await reader.getByRole('button', {name:/Đóng bài/}).click();
+  assert.equal(await bench.getByRole('heading').evaluate(heading => document.activeElement === heading), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await page.setViewportSize({width:1280,height:720});
   await page.evaluate(() => { location.hash = '/'; });
@@ -388,7 +438,7 @@ const fixtureCloud=role=>`
   for (const [path, selector] of [
     ['/', '.day-card'], ['/week', '.day-card'], ['/subjects', '.subject-card'],
     ['/pomodoro', '.pomo-card'], ['/goals', '#goal-form'], ['/stats', '.chart-grid .paper'],
-    ['/room', '.room-panel'], ['/practice', '#vact-detail'],
+    ['/room', '.room-panel'], ['/practice', '#vact-workbench'],
   ]) {
     assert.equal(await background(await openRoute(path, selector)), surface, `Dark surface for ${path}`);
   }
