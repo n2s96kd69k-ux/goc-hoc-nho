@@ -90,3 +90,6 @@ Ngày 23/11/2026. Nút chuyển tuần giữ focus sau khi cập nhật. Trong C
 Ngày 23/11/2026. Axe-core phát hiện tiêu đề nhiệm vụ hoàn thành ở khoảng 3,35:1 và nhãn tâm trạng được chọn ở khoảng 3,97:1. Bỏ độ mờ của hàng hoàn thành, giữ dấu gạch ngang và ô đánh dấu. Dùng màu chữ đậm hơn cho nhãn tâm trạng đang chọn. Bài kiểm tra giao diện xác nhận ngưỡng 4,5:1 cho hai trạng thái.
 
 Quét lại Chi tiết ngày trên Chromium ở 1.280 px và 390 px không còn vi phạm axe-core trong phạm vi đã kiểm tra. Bộ kiểm thử giao diện Chromium và bộ kiểm tra nhanh Firefox, WebKit đều đạt cục bộ. Chưa có CI, triển khai hoặc xác minh trên website thật cho bản sửa này.
+
+
+Ngày 06/12/2026. Quyền ghi GitHub đã được khôi phục và GitHub Pages triển khai `a2b2ff3`. Đã đối chiếu các tệp trên website và dùng Chromium ở chế độ khách để xác minh đổi tuần giữ focus, Escape từ Chi tiết ngày trả focus về nút lịch. CI của `a2b2ff3` phát hiện bài kiểm thử giả định thứ Hai luôn nằm trong tháng đang mở. Bài kiểm thử đã đổi sang chọn một ngày có trên lịch, sau đó tạo nhiệm vụ đúng ngày đó. [GitHub Pages](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/runs/47655390280) · [CI phát hiện lỗi kiểm thử](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/runs/47655391499)

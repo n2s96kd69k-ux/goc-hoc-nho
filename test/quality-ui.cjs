@@ -219,14 +219,13 @@ const fixtureCloud=role=>`
   assert.notEqual(await currentWeek.textContent(), initialWeekLabel);
   assert.equal(await nextWeek.evaluate(button => document.activeElement === button), true);
   await currentWeek.click();
-  const calendarDate = await page.evaluate(async () => {
-    const {getState} = await import('/js/state.js');
+  const calendarCells = page.locator('#side-calendar .cal-cell[data-date]');
+  const calendarDate = await calendarCells.first().getAttribute('data-date');
+  await page.evaluate(async date => {
     const {addTask} = await import('/js/tasks.js');
-    const date = getState().ui.viewWeek;
     addTask({date, title:'Nhiệm vụ thử bàn phím'});
-    return date;
-  });
-  const calendarDay = page.locator(`.cal-cell[data-date="${calendarDate}"]`);
+  }, calendarDate);
+  const calendarDay = page.locator(`#side-calendar .cal-cell[data-date="${calendarDate}"]`);
   await calendarDay.focus();
   await page.keyboard.press('Enter');
   const detail = page.getByRole('dialog').filter({has:page.locator('.day-detail')});
