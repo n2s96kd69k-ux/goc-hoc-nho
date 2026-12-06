@@ -155,4 +155,8 @@
     grid-template-areas: "catalog" "detail";
   }
   .vact-back { display: inline-flex; }
+  .vact-filters .field :is(input[type="search"], select) {
+    height: 32px;
+    font-size: 1rem;
+  }
 }
