@@ -2,9 +2,9 @@ import { doc, runTransaction, serverTimestamp } from 'https://www.gstatic.com/fi
 import { firebaseDb, requireAdmin } from '../cloud.js';
 import { sections, kinds, contentFields, validateContent } from '../vact/catalog.js';
 import { adminError } from './service.js';
-import { bindVactFormat, formatToolbar, formatPreview } from './vact-format.js';
-import { plainContent } from '../vact/format.js';
-import { bindTextMenu } from './text-menu.js?v=vact-menu-2';
+import { bindVactFormat, formatToolbar, formatPreview, richField } from './vact-format.js?v=vact-format-2';
+import { plainContent } from '../vact/format.js?v=vact-format-2';
+import { bindTextMenu } from './text-menu.js?v=vact-format-2';
 
 async function publishContent(id, content) {
   if (!await requireAdmin()) throw new Error('Bạn không có quyền quản trị.');
@@ -30,7 +30,7 @@ export function renderVactAdmin(view, alive) {
     <section class="admin-panel">
       <div class="admin-panel-head">
         <h2>Thêm vào ngân hàng V-ACT</h2>
-        <a class="admin-button secondary" href="#/practice">Mở ngân hàng</a>
+        <a class="admin-button secondary vact-open-bank" href="#/practice">Mở ngân hàng</a>
       </div>
       <form class="admin-form" id="admin-vact-form" spellcheck="false">
         <fieldset class="admin-form field">
@@ -40,11 +40,9 @@ export function renderVactAdmin(view, alive) {
             <label>Loại nội dung<select name="kind">${kindOptions}</select></label>
           </div>
           ${contentFields.map(({name,label,max,rows,placeholder}) => `
-            <label>${label}
-              ${rows
-                ? `<textarea spellcheck="false" autocorrect="off" data-vact-format-field name="${name}" rows="${rows}" maxlength="${max}" ${placeholder ? `placeholder="${placeholder}"` : ''} required></textarea>`
-                : `<input spellcheck="false" autocorrect="off" ${name === 'type' ? '' : 'data-vact-format-field'} name="${name}" maxlength="${max}" required>`}
-            </label>`).join('')}
+            ${name === 'type'
+              ? `<label>${label}<input spellcheck="false" name="${name}" maxlength="${max}" required></label>`
+              : richField({name,label,rows,placeholder})}`).join('')}
         </fieldset>
         <p class="admin-error" role="alert"></p>
         <p id="admin-vact-status" class="admin-caption" role="status" hidden></p>
@@ -82,6 +80,7 @@ export function renderVactAdmin(view, alive) {
     if (pending?.signature !== signature) pending = {id: crypto.randomUUID(), signature};
 
     fields.disabled = button.disabled = true;
+    form.querySelectorAll('[data-vact-editor]').forEach(editor => { editor.contentEditable = 'false'; });
     button.textContent = 'Đang đăng…';
     try {
       await publishContent(pending.id, content);
@@ -95,8 +94,9 @@ export function renderVactAdmin(view, alive) {
     } finally {
       if (alive()) {
         fields.disabled = button.disabled = false;
+        form.querySelectorAll('[data-vact-editor]').forEach(editor => { editor.contentEditable = 'true'; });
         button.textContent = pending ? 'Thử đăng lại' : 'Đăng nội dung';
-        if (!pending) form.elements.title.focus();
+        if (!pending) form.querySelector('[data-vact-editor=title]').focus();
       }
     }
   });

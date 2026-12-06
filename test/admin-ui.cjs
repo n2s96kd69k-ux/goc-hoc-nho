@@ -97,7 +97,7 @@ const fixtureService=`
     await titleField.click({position:{x:18,y:20}});
     assert.equal(await textMenu.isVisible(),false);
     await titleField.dblclick({position:{x:18,y:20}});
-    assert.deepEqual(await titleField.evaluate(field=>[field.selectionStart,field.selectionEnd]),[0,3]);
+    assert.deepEqual(await titleField.evaluate(()=>getSelection().toString()),'Mẹo');
     await textMenu.getByRole('button',{name:'Sao chép'}).click();
     assert.equal(await page.evaluate(()=>window.__testClipboard),'Mẹo');
 
@@ -114,12 +114,12 @@ const fixtureService=`
 
     await titleField.click({button:'right'});
     await textMenu.getByRole('button',{name:'Chọn tất cả'}).click();
-    assert.deepEqual(await titleField.evaluate(field=>[field.selectionStart,field.selectionEnd]),[0,3]);
+    assert.deepEqual(await titleField.evaluate(()=>getSelection().toString()),'Mẹo');
     await page.evaluate(()=>{window.__denyClipboard=true;});
     await titleField.press('Shift+F10');
     await textMenu.getByRole('button',{name:'Dán',exact:true}).click();
     await page.getByText(/Trình duyệt chưa cấp quyền clipboard/).waitFor();
-    assert.equal(await titleField.inputValue(),'Mẹo');
+    assert.equal(await titleField.textContent(),'Mẹo');
     await titleField.press('Shift+F10');
     await page.keyboard.press('Escape');
     assert.equal(await textMenu.isVisible(),false);
@@ -132,27 +132,37 @@ const fixtureService=`
       title:'Tính nhanh <b>tỉ lệ</b>', type:'Ước lượng kiểm thử', recognition:'So phần trăm.',
       stepsText:'Chọn giá trị mốc.\nTính phần thay đổi.', conditions:'Mốc dương.', mistakes:'Nhầm mẫu số.',
       exampleQuestion:'100 tăng lên 125.', exampleStepsText:'125 − 100 = 25.\n25 / 100 = 25%.', exampleAnswer:'25%.',
-    })) await vactForm.locator(`[name="${name}"]`).fill(value);
+    })) await vactForm.locator(`[data-vact-editor="${name}"],input[name="${name}"]:not([type=hidden])`).fill(value);
     const answerField = vactForm.getByLabel('Đáp án ví dụ',{exact:true});
     const preview = page.locator('#vact-preview-body');
     await answerField.selectText();
     await vactForm.getByRole('button',{name:'Đậm',exact:true}).click();
     await vactForm.getByRole('button',{name:'Nghiêng',exact:true}).click();
-    await vactForm.getByLabel('Màu chữ',{exact:true}).selectOption('green');
-    await vactForm.getByLabel('Tô nền',{exact:true}).selectOption('gold');
-    const formatted = '.vact-format-mark-gold .vact-format-color-green em strong';
-    assert.equal(await preview.locator(formatted).textContent(),'25%.');
+    const chooseColor = async (label, hex) => {
+      const palette = vactForm.locator('details').filter({has:page.locator('summary').getByText(label,{exact:true})});
+      await palette.locator('summary').click();
+      await palette.getByRole('button',{name:label+' '+hex,exact:true}).first().click();
+    };
+    await chooseColor('Màu chữ','#4472C4');
+    await chooseColor('Tô nền','#FFC000');
+    assert.equal(await answerField.textContent(),'25%.');
+    assert.equal(await answerField.evaluate(field=>getComputedStyle(field.querySelector('font[color], [style*="color:"]')).color),'rgb(68, 114, 196)');
+    assert.equal(await preview.locator('[data-vact-tone="mark"] [data-vact-tone="color"], [data-vact-tone="color"] [data-vact-tone="mark"]').textContent(),'25%.');
+    assert.equal(await preview.locator('strong em, em strong').textContent(),'25%.');
     await vactForm.getByRole('button',{name:'Xóa định dạng',exact:true}).click();
-    assert.equal(await answerField.inputValue(),'25%.');
-    await vactForm.getByLabel('Màu chữ',{exact:true}).selectOption('green');
+    assert.equal(await answerField.textContent(),'25%.');
+    assert.equal(await preview.locator('[data-vact-tone]').count(),0);
+    const textPalette = vactForm.locator('details').filter({has:page.locator('summary').getByText('Màu chữ',{exact:true})});
+    await textPalette.locator('summary').click();
+    await textPalette.locator('input[type=color]').fill('#a83760');
+    await textPalette.getByRole('button',{name:'Áp dụng',exact:true}).click();
     await page.locator('#vact-preview-theme').selectOption('dark');
-    assert.equal(await preview.locator('.vact-format-color-green').evaluate(el=>getComputedStyle(el).color),'rgb(177, 224, 173)');
+    assert.equal(await preview.locator('[data-vact-tone="color"]').evaluate(el=>getComputedStyle(el).color),'rgb(168, 55, 96)');
     await page.locator('#vact-preview-theme').selectOption('light');
-    assert.equal(await preview.locator('.vact-format-color-green').evaluate(el=>getComputedStyle(el).color),'rgb(39, 89, 56)');
     await page.evaluate(()=>window.__dropVactResponse=true);
     await vactForm.getByRole('button',{name:'Đăng nội dung'}).click();
     await vactForm.getByRole('alert').filter({hasText:'Mất phản hồi'}).waitFor();
-    assert.equal(await vactForm.getByLabel('Tên mục').inputValue(),'Tính nhanh <b>tỉ lệ</b>');
+    assert.equal(await vactForm.getByLabel('Tên mục').textContent(),'Tính nhanh <b>tỉ lệ</b>');
     await vactForm.getByRole('button',{name:'Thử đăng lại'}).click();
     await vactForm.getByRole('status').filter({hasText:'Đã đăng'}).waitFor();
     await page.getByRole('link',{name:'Mở ngân hàng'}).click();
@@ -167,7 +177,9 @@ const fixtureService=`
     assert.equal(await entry.count(),1);
     await page.locator('#vact-detail #vact-detail-title').filter({hasText:'Tính nhanh <b>tỉ lệ</b>'}).waitFor();
     assert.equal(await page.locator('#vact-detail b').count(),0);
-    assert.equal(await page.locator('#vact-detail .vact-format-color-green').textContent(),'25%.');
+    const publishedColor = page.locator('#vact-detail [data-vact-tone="color"]');
+    assert.equal(await publishedColor.textContent(),'25%.');
+    assert.equal(await publishedColor.evaluate(el=>getComputedStyle(el).color),'rgb(168, 55, 96)');
     assert.deepEqual(await page.locator('.vact-example ol li').allTextContents(),['125 − 100 = 25.','25 / 100 = 25%.']);
     console.log('PASS: publish V-ACT, retry without duplication, filter and safely read the new method');
     await page.locator('.nav-admin').click();
@@ -196,7 +208,7 @@ const fixtureService=`
     await textMenu.waitFor();
     assert.equal(await textMenu.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(48, 43, 59)');
     await textMenu.getByRole('button',{name:'Dán',exact:true}).click();
-    await page.waitForFunction(()=>document.querySelector('#admin-vact-form textarea[name="stepsText"]').value==='Bước 1\nBước 2');
+    await page.waitForFunction(()=>document.querySelector('#admin-vact-form input[name="stepsText"]').value==='Bước 1\nBước 2');
     console.log('PASS: dark mode in management, modal and text menu with multiline paste');
     await page.evaluate(()=>{Object.defineProperty(HTMLElement.prototype,'showPopover',{configurable:true,value:undefined});});
     await page.locator('.admin-nav a[href="#/admin?tab=activity"]').click();

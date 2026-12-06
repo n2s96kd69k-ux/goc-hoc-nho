@@ -1,8 +1,8 @@
 import { escapeHtml } from '../utils.js';
 import { methods } from '../vact/methods.js';
 import { sections, kinds } from '../vact/catalog.js';
-import { itemDetail } from '../vact/detail.js';
-import { plainContent } from '../vact/format.js';
+import { itemDetail } from '../vact/detail.js?v=vact-format-2';
+import { plainContent } from '../vact/format.js?v=vact-format-2';
 import { listPublishedContent } from '../vact/firestore.js';
 
 const structureSource = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/cau-truc-de-thi-dgnl-nam-2026-nhu-the-nao-p-43.html';

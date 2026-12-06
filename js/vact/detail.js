@@ -1,6 +1,6 @@
 import { escapeHtml } from '../utils.js';
 import { sections, kinds } from './catalog.js';
-import { formatContent } from './format.js';
+import { formatContent } from './format.js?v=vact-format-2';
 
 function numberedSteps(steps) {
   return `<ol>${steps.map(step => `<li>${formatContent(step)}</li>`).join('')}</ol>`;
