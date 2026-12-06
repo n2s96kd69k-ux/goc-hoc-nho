@@ -75,6 +75,50 @@ const fixtureService=`
     console.log('PASS: publish announcement, safely render content and confirm deletion');
     await page.locator('.admin-nav a[href="#/admin?tab=vact"]').click();
     const vactForm = page.locator('#admin-vact-form');
+    await page.evaluate(() => {
+      window.__testClipboard = '';
+      Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{
+        writeText: async text => { window.__testClipboard = text; },
+        readText: async () => {
+          if (window.__denyClipboard) throw new DOMException('Denied', 'NotAllowedError');
+          return window.__testClipboard;
+        },
+      }});
+    });
+    const textMenu = vactForm.getByRole('group',{name:'Thao tác văn bản'});
+    const titleField = vactForm.getByLabel('Tên mục',{exact:true});
+    await titleField.fill('Mẹo');
+    await titleField.click({position:{x:18,y:20}});
+    assert.equal(await textMenu.isVisible(),false);
+    await titleField.dblclick({position:{x:18,y:20}});
+    assert.deepEqual(await titleField.evaluate(field=>[field.selectionStart,field.selectionEnd]),[0,3]);
+    await textMenu.getByRole('button',{name:'Sao chép'}).click();
+    assert.equal(await page.evaluate(()=>window.__testClipboard),'Mẹo');
+
+    await titleField.press('Shift+F10');
+    const cut = textMenu.getByRole('button',{name:'Cắt',exact:true});
+    assert.equal(await cut.evaluate(button=>document.activeElement===button),true);
+    await cut.press('Enter');
+    await page.waitForFunction(()=>document.querySelector('#admin-vact-form input[name="title"]').value==='');
+
+    await titleField.click({button:'right'});
+    await textMenu.getByRole('button',{name:'Dán',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#admin-vact-form input[name="title"]').value==='Mẹo');
+
+    await titleField.click({button:'right'});
+    await textMenu.getByRole('button',{name:'Chọn tất cả'}).click();
+    assert.deepEqual(await titleField.evaluate(field=>[field.selectionStart,field.selectionEnd]),[0,3]);
+    await page.evaluate(()=>{window.__denyClipboard=true;});
+    await titleField.press('Shift+F10');
+    await textMenu.getByRole('button',{name:'Dán',exact:true}).click();
+    await page.getByText(/Trình duyệt chưa cấp quyền clipboard/).waitFor();
+    assert.equal(await titleField.inputValue(),'Mẹo');
+    await titleField.press('Shift+F10');
+    await page.keyboard.press('Escape');
+    assert.equal(await textMenu.isVisible(),false);
+    assert.equal(await titleField.evaluate(field=>document.activeElement===field),true);
+    console.log('PASS: V-ACT text menu on text selection, right click, keyboard and denied clipboard');
+
     await vactForm.getByLabel('Phần thi').selectOption('math');
     await vactForm.getByLabel('Loại nội dung').selectOption('method');
     for (const [name,value] of Object.entries({
@@ -121,7 +165,15 @@ const fixtureService=`
     assert.equal(await page.locator('.modal').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(48, 43, 59)');
     await page.keyboard.press('Escape');
     await page.locator('#admin-change').waitFor({state:'detached'});
-    console.log('PASS: dark mode in management and its modal');
+    await page.locator('.admin-nav a[href="#/admin?tab=vact"]').click();
+    const stepsField = vactForm.getByLabel('Cách làm nhanh',{exact:true});
+    await page.evaluate(()=>{window.__denyClipboard=false;window.__testClipboard='Bước 1\r\nBước 2';});
+    await stepsField.press('Shift+F10');
+    await textMenu.waitFor();
+    assert.equal(await textMenu.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(48, 43, 59)');
+    await textMenu.getByRole('button',{name:'Dán',exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector('#admin-vact-form textarea[name="stepsText"]').value==='Bước 1\nBước 2');
+    console.log('PASS: dark mode in management, modal and text menu with multiline paste');
 
     await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
     await page.evaluate(()=>window.__testRevoke());await page.waitForURL('**/#/');console.log('PASS: admin menu, edit coins, event grant confirmation, audit display, mobile layout, revocation redirect');

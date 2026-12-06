@@ -78,3 +78,21 @@
 .admin-shell input:focus, .admin-shell textarea:focus, .admin-shell select:focus { border-color: var(--matcha-dark); }
 .admin-mode .modal .admin-form input::placeholder, .admin-mode .modal .admin-form textarea::placeholder { color: var(--placeholder-ink); }
 @media (prefers-reduced-motion: reduce) { .admin-button { transition: none; } }
+
+.admin-text-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 4px;
+  max-width: calc(100vw - 16px);
+  color: var(--brown-dark);
+  background: var(--surface-raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-lg);
+}
+.admin-text-menu:popover-open { display: flex; flex-wrap: wrap; gap: 3px; }
+.admin-text-menu button { padding: 6px 9px; min-height: 32px; border-radius: 7px; font-size: .82rem; font-weight: 700; }
+.admin-text-menu button:hover:not(:disabled),
+.admin-text-menu button:focus-visible { background: var(--cream-3); }
+.admin-text-menu button:disabled { opacity: .5; cursor: default; }

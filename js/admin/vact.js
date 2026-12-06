@@ -2,6 +2,7 @@ import { doc, runTransaction, serverTimestamp } from 'https://www.gstatic.com/fi
 import { firebaseDb, requireAdmin } from '../cloud.js';
 import { sections, kinds, contentFields, validateContent } from '../vact/catalog.js';
 import { adminError } from './service.js';
+import { bindTextMenu } from './text-menu.js';
 
 async function publishContent(id, content) {
   if (!await requireAdmin()) throw new Error('Bạn không có quyền quản trị.');
@@ -28,7 +29,7 @@ export function renderVactAdmin(view, alive) {
         <h2>Thêm vào ngân hàng V-ACT</h2>
         <a class="admin-button secondary" href="#/practice">Mở ngân hàng</a>
       </div>
-      <form class="admin-form" id="admin-vact-form">
+      <form class="admin-form" id="admin-vact-form" spellcheck="false">
         <fieldset class="admin-form field">
           <div class="field-row">
             <label>Phần thi<select name="section">${sectionOptions}</select></label>
@@ -44,10 +45,17 @@ export function renderVactAdmin(view, alive) {
         <p class="admin-error" role="alert"></p>
         <p id="admin-vact-status" class="admin-caption" role="status" hidden></p>
         <button type="submit" class="admin-button">Đăng nội dung</button>
+        <div class="admin-text-menu" popover="auto" role="group" aria-label="Thao tác văn bản">
+          <button type="button" data-text-action="cut">Cắt</button>
+          <button type="button" data-text-action="copy">Sao chép</button>
+          <button type="button" data-text-action="paste">Dán</button>
+          <button type="button" data-text-action="select">Chọn tất cả</button>
+        </div>
       </form>
     </section>`;
 
   const form = view.querySelector('form');
+  bindTextMenu(form);
   const fields = form.querySelector('fieldset');
   const error = form.querySelector('[role="alert"]');
   const status = form.querySelector('[role="status"]');
