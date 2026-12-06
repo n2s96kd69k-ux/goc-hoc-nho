@@ -3,7 +3,7 @@
 .right-content > .notification-banner { width:100%; min-width:0; flex-shrink:0; }
 .notification-bell { position: relative; flex-shrink: 0; }
 .notification-count { position: absolute; top: -3px; right: -4px; min-width: 16px; padding: 1px 4px; border-radius: 99px; background: #c94c57; color: white; font-size: 10px; font-weight: 800; }
-.notification-panel { position: fixed; z-index: 80; top: calc(var(--header-h) + 8px); right: 20px; width: min(370px, calc(100vw - 24px)); max-height: min(65vh,520px); overflow-y: auto; background: #fffdf9; color: var(--brown-dark); border-radius: 20px; box-shadow: var(--shadow-lg); padding: 16px; }
+.notification-panel { position: fixed; z-index: 80; top: calc(var(--header-h) + 8px); right: 20px; width: min(370px, calc(100vw - 24px)); max-height: min(65vh,520px); overflow-y: auto; background: var(--surface-raised); color: var(--brown-dark); border-radius: 20px; box-shadow: var(--shadow-lg); padding: 16px; }
 .notification-heading h2 { font-size: 1rem; }
 .notification-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .notification-panel li { padding: 14px 4px; border-bottom: 1px solid var(--line); overflow-wrap:anywhere; }
@@ -14,13 +14,13 @@
 .notification-banner.visible { grid-template-rows:1fr; opacity:1; }
 .notification-banner-inner { overflow:hidden; min-height:0; }
 
-.notification-banner-bar { margin:8px 28px 0; padding:8px 10px; min-height:46px; display:grid; grid-template-columns:30px auto minmax(0,1fr) 28px; align-items:center; gap:10px; background:linear-gradient(100deg,rgba(254,230,164,.92),#fff4e8 56%,rgba(255,227,170,.84)); color:#573315; border:1px solid rgba(231,175,67,.65); border-left:4px solid #e5a13d; border-radius:14px; box-shadow:0 3px 10px rgba(153,101,31,.09); }
-.notification-banner-icon { display:grid; place-items:center; width:30px; height:30px; color:#fff; background:#d99531; border-radius:9px; box-shadow:0 2px 5px rgba(157,96,21,.15); animation:banner-nudge 4s ease-in-out 2; }
-.notification-banner-label { justify-self:start; padding:3px 10px; border-radius:999px; background:rgba(248,210,121,.65); color:#704215; font-size:11px; font-weight:900; letter-spacing:.07em; white-space:nowrap; }
+.notification-banner-bar { margin:8px 28px 0; padding:8px 10px; min-height:46px; display:grid; grid-template-columns:30px auto minmax(0,1fr) 28px; align-items:center; gap:10px; background:linear-gradient(100deg,var(--banner-from),var(--banner-mid) 56%,var(--banner-to)); color:var(--banner-ink); border:1px solid var(--banner-line); border-left:4px solid var(--banner-accent); border-radius:14px; box-shadow:0 3px 10px rgba(153,101,31,.09); }
+.notification-banner-icon { display:grid; place-items:center; width:30px; height:30px; color:#fff; background:var(--banner-icon); border-radius:9px; box-shadow:0 2px 5px rgba(157,96,21,.15); animation:banner-nudge 4s ease-in-out 2; }
+.notification-banner-label { justify-self:start; padding:3px 10px; border-radius:999px; background:var(--banner-label); color:var(--banner-label-ink); font-size:11px; font-weight:900; letter-spacing:.07em; white-space:nowrap; }
 .notification-banner-content { min-width:0; overflow-wrap:anywhere; white-space:pre-wrap; font-size:14px; font-weight:700; line-height:1.5; }
-.notification-banner-close { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; color:#8a551e; font-size:21px; line-height:1; transition:background .2s,color .2s; }
-.notification-banner-close:hover { background:rgba(248,210,121,.7); color:#4c2a10; }
-.notification-banner-close:focus-visible { outline:2px solid #9c601c; outline-offset:2px; }
+.notification-banner-close { display:grid; place-items:center; width:28px; height:28px; border-radius:50%; color:var(--banner-ink); font-size:21px; line-height:1; transition:background .2s,color .2s; }
+.notification-banner-close:hover { background:var(--banner-label); color:var(--banner-label-ink); }
+.notification-banner-close:focus-visible { outline:2px solid var(--banner-focus); outline-offset:2px; }
 .notification-banner:not(.visible) button { visibility:hidden; }
 @keyframes banner-nudge { 0%,12%,100% { transform:rotate(0); } 3%,9% { transform:rotate(-8deg); } 6% { transform:rotate(8deg); } }
 @media(max-width:1200px) { .notification-banner-bar { margin-inline:18px; } }

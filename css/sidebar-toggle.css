@@ -40,7 +40,7 @@
   grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 10px;
-  background: rgba(255, 255, 255, .9);
+  background: rgb(var(--surface-rgb) / .9);
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 8px 10px;
@@ -49,7 +49,7 @@
 .phase-switch { display: inline-flex; align-items: center; gap: 2px; }
 .phase-switch button {
   width: 22px; height: 22px; padding: 0; border-radius: 999px;
-  border: 1px solid var(--line); background: #fff; color: var(--brown-dark);
+  border: 1px solid var(--line); background: var(--surface); color: var(--brown-dark);
   font-weight: 800; line-height: 1; cursor: pointer;
 }
 .phase-switch button:disabled { opacity: .35; cursor: default; }
@@ -78,8 +78,8 @@
   margin: 0;
   padding: 5px 10px;
   border-radius: 999px;
-  background: #f6e7c1;
-  border: 1px solid #e4d2a6;
+  background: var(--exam-bg);
+  border: 1px solid var(--exam-border);
   color: var(--brown-dark);
   font-weight: 800;
   font-size: .78rem;
@@ -90,14 +90,14 @@
 .side-counts li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: .75rem; font-weight: 700; }
 .side-counts strong { color: var(--lavender-dark); font-family: var(--font-head); font-size: .95rem; white-space: nowrap; }
 .exam-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.exam-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: rgba(255,255,255,.72); border-radius: 10px; padding: 7px 10px; font-size: .84rem; }
+.exam-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: rgb(var(--surface-rgb) / .72); border-radius: 10px; padding: 7px 10px; font-size: .84rem; }
 .exam-list strong { font-variant-numeric: tabular-nums; }
-.exam-list input { border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; background: #fff; }
+.exam-list input { border: 1px solid var(--line); border-radius: 8px; padding: 4px 6px; background: var(--surface); }
 .exam-count { padding: 14px; }
 .count-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 8px; }
 .count-card { background: var(--cream-2, #fff8ef); border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; min-height: 96px; }
 .count-card small { display: block; color: var(--brown-soft); font-size: .75rem; font-weight: 800; line-height: 1.2; white-space: nowrap; }
-.count-card strong { font-family: var(--font-head); font-size: 1rem; color: #665184; white-space: nowrap; }
+.count-card strong { font-family: var(--font-head); font-size: 1rem; color: var(--purple-ink); white-space: nowrap; }
 .side-goal .goal-name { text-align: center; font-size: 1.15rem; }
 .uni-progress { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .uni-progress .bar { flex: 1; height: 8px; }

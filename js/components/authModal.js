@@ -45,17 +45,17 @@ export function openAuthModal({ welcome = false } = {}) {
       onClose: () => { activeAuthModal = null; },
       content: `
         <div style="display:flex;flex-direction:column;gap:12px;">
-          <div style="padding:12px;border-radius:12px;background:rgba(255,255,255,0.7);border:1px solid rgba(0,0,0,0.06);">
+          <div style="padding:12px;border-radius:12px;background:rgb(var(--surface-rgb) / .7);border:1px solid var(--line);">
             <div style="font-weight:700;font-size:15px;">${label}</div>
             ${email ? `<div style="font-size:13px;opacity:0.75;">${email}</div>` : ''}
-            <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgba(255,248,236,0.9);border:1px dashed rgba(111,85,71,0.25);">
+            <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;background:rgb(var(--cream-rgb) / .9);border:1px dashed var(--line);">
               <div>
                 <div style="font-size:11px;letter-spacing:.04em;opacity:.65;">ID TÀI KHOẢN</div>
                 <div id="account-id" style="font-weight:800;font-size:16px;letter-spacing:.08em;">${pid}</div>
               </div>
               <button class="btn btn-ghost btn-sm" id="copy-account-id" type="button">Sao chép</button>
             </div>
-            <div style="font-size:12px;margin-top:6px;color:#2e7d32;">✓ Tự động lưu dữ liệu lên đám mây</div>
+            <div style="font-size:12px;margin-top:6px;color:var(--success-ink);">✓ Tự động lưu dữ liệu lên đám mây</div>
           </div>
           ${isCurrentAdmin() ? '<a class="btn btn-primary" href="#/admin" id="open-admin">Mở trang Quản Lý</a>' : ''}
           <div class="modal-actions" style="justify-content:space-between;">
@@ -131,13 +131,13 @@ export function openAuthModal({ welcome = false } = {}) {
         <form id="auth-email-form" style="display:flex;flex-direction:column;gap:10px;">
           <input class="input" id="auth-email" type="email" aria-label="Email của bạn" autocomplete="email" placeholder="Email của bạn" required />
           <input class="input" id="auth-pass" type="password" aria-label="Mật khẩu" placeholder="Mật khẩu (từ 6 ký tự)" minlength="6" required />
-          <div id="auth-err" style="color:#c62828;font-size:12px;display:none;"></div>
+          <div id="auth-err" style="color:var(--danger-ink);font-size:12px;display:none;"></div>
           <button class="btn btn-primary" id="auth-submit-btn" type="submit" style="width:100%;justify-content:center;">Đăng nhập</button>
         </form>
         <button class="btn btn-ghost" id="auth-toggle-mode" type="button" style="font-size:12px;justify-content:center;">
           Chưa có tài khoản? Đăng ký mới
         </button>
-        <div style="border-top:1px dashed rgba(0,0,0,0.1);padding-top:10px;text-align:center;">
+        <div style="border-top:1px dashed var(--line);padding-top:10px;text-align:center;">
           <button class="btn btn-ghost" id="auth-skip-btn" type="button" style="width:100%;justify-content:center;font-size:12.5px;">
             Bỏ qua đăng nhập, dùng thử ngay →
           </button>

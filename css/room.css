@@ -6,7 +6,7 @@
 .scene {
   position: relative; aspect-ratio: 4 / 3; width: 100%;
   border-radius: var(--radius); overflow: hidden;
-  background: var(--wall);
+  background: color-mix(in srgb, var(--wall), var(--cream) var(--scene-shade));
   box-shadow: var(--shadow-lg), inset 0 0 0 1px var(--line);
   user-select: none; -webkit-user-select: none; touch-action: none;
   transition: filter 2s ease;
@@ -21,17 +21,17 @@
 /* ---- L1 tường ---- */
 .wall-paper {
   position: absolute; inset: 0 0 calc(100% - var(--floor-y)) 0;
-  background: linear-gradient(180deg, var(--wall), var(--wall2));
-  background-image: linear-gradient(180deg, var(--wall), var(--wall2)), repeating-linear-gradient(90deg, transparent 0 46px, rgba(255, 255, 255, .28) 46px 48px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--wall), var(--cream) var(--scene-shade)), color-mix(in srgb, var(--wall2), var(--cream) var(--scene-shade)));
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--wall), var(--cream) var(--scene-shade)), color-mix(in srgb, var(--wall2), var(--cream) var(--scene-shade))), repeating-linear-gradient(90deg, transparent 0 46px, rgba(255, 255, 255, .28) 46px 48px);
   background-blend-mode: normal, soft-light;
 }
-.wall-base { position: absolute; left: 0; right: 0; top: calc(var(--floor-y) - 10px); height: 10px; background: rgba(255, 255, 255, .55); border-bottom: 1px solid rgba(111, 85, 71, .12); }
+.wall-base { position: absolute; left: 0; right: 0; top: calc(var(--floor-y) - 10px); height: 10px; background: rgb(var(--surface-rgb) / .55); border-bottom: 1px solid rgba(111, 85, 71, .12); }
 
 /* ---- L3 sàn ---- */
 .floor-board {
   position: absolute; left: 0; right: 0; top: var(--floor-y); bottom: 0;
-  background: linear-gradient(180deg, var(--floor), var(--floor2));
-  background-image: linear-gradient(180deg, var(--floor), var(--floor2)), repeating-linear-gradient(90deg, rgba(111, 85, 71, .09) 0 1px, transparent 1px 64px), repeating-linear-gradient(180deg, transparent 0 22px, rgba(111, 85, 71, .05) 22px 23px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--floor), var(--cream) var(--scene-shade)), color-mix(in srgb, var(--floor2), var(--cream) var(--scene-shade)));
+  background-image: linear-gradient(180deg, color-mix(in srgb, var(--floor), var(--cream) var(--scene-shade)), color-mix(in srgb, var(--floor2), var(--cream) var(--scene-shade))), repeating-linear-gradient(90deg, rgba(111, 85, 71, .09) 0 1px, transparent 1px 64px), repeating-linear-gradient(180deg, transparent 0 22px, rgba(111, 85, 71, .05) 22px 23px);
 }
 .baseboard { position: absolute; left: 0; right: 0; top: var(--floor-y); height: 3px; background: rgba(0, 0, 0, .08); }
 
@@ -39,7 +39,7 @@
 .window {
   position: absolute; left: 7%; top: 9%; width: 27%; aspect-ratio: 1 / .95;
   border-radius: 10px; overflow: hidden; border: 0; padding: 0; cursor: pointer;
-  box-shadow: 0 10px 24px rgba(111, 85, 71, .14), inset 0 0 0 6px #fff;
+  box-shadow: 0 10px 24px rgba(111, 85, 71, .14), inset 0 0 0 6px var(--surface);
   background: #C8DDEE;
 }
 .sky { position: absolute; inset: 6px; background: linear-gradient(180deg, #DDEBF7, #C8DDEE); transition: background 2s ease; overflow: hidden; }
@@ -57,12 +57,12 @@
 @keyframes rainFall { to { transform: translateY(700%); } }
 .frame { position: absolute; inset: 6px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 5px; pointer-events: none; }
 .frame i { border: 0; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .5); }
-.frame::before, .frame::after { content: ''; position: absolute; background: #fff; }
+.frame::before, .frame::after { content: ''; position: absolute; background: var(--surface); }
 .frame::before { left: 50%; top: 0; bottom: 0; width: 5px; transform: translateX(-50%); }
 .frame::after { top: 50%; left: 0; right: 0; height: 5px; transform: translateY(-50%); }
-.sill { position: absolute; left: -4%; right: -4%; bottom: 0; height: 6px; background: #fff; box-shadow: 0 3px 6px rgba(111, 85, 71, .15); }
+.sill { position: absolute; left: -4%; right: -4%; bottom: 0; height: 6px; background: var(--surface); box-shadow: 0 3px 6px rgba(111, 85, 71, .15); }
 .curtain {
-  position: absolute; top: 6.5%; width: 7%; height: 40%; background: var(--curtain);
+  position: absolute; top: 6.5%; width: 7%; height: 40%; background: color-mix(in srgb, var(--curtain), var(--cream) var(--scene-shade));
   border-radius: 6px 6px 40% 40% / 6px 6px 12% 12%; opacity: .9;
   transform-origin: top center; animation: curtainSway 6s ease-in-out infinite;
   background-image: repeating-linear-gradient(90deg, rgba(255, 255, 255, .25) 0 3px, transparent 3px 9px);
@@ -194,7 +194,7 @@
 .ghost .item-emoji { display: grid; place-items: center; width: 100%; height: 100%; font-size: clamp(14px, 4.2cqw, 56px); }
 .ghost.ok { filter: drop-shadow(0 0 0 2px rgba(145, 181, 138, .9)); }
 .ghost.bad { opacity: .35; filter: grayscale(.6) drop-shadow(0 0 0 2px rgba(227, 162, 158, .9)); }
-.scene-empty { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); text-align: center; font-size: 1.8rem; display: flex; flex-direction: column; gap: 4px; align-items: center; background: rgba(255, 248, 236, .85); padding: 14px 20px; border-radius: 16px; backdrop-filter: blur(4px); }
+.scene-empty { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); text-align: center; font-size: 1.8rem; display: flex; flex-direction: column; gap: 4px; align-items: center; background: rgb(var(--cream-rgb) / .85); padding: 14px 20px; border-radius: 16px; backdrop-filter: blur(4px); }
 .scene-empty strong { font-size: .95rem; font-family: var(--font-head); color: var(--brown-dark); }
 .scene-empty span { font-size: .75rem; color: var(--brown-soft); }
 

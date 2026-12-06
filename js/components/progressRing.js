@@ -1,5 +1,5 @@
 // ===== Vòng tròn tiến độ pastel (SVG) =====
-export function progressRing(percent, { size = 72, stroke = 7, color = 'var(--matcha-dark)', track = 'rgba(111,85,71,.1)', label = true } = {}) {
+export function progressRing(percent, { size = 72, stroke = 7, color = 'var(--matcha-dark)', track = 'rgb(var(--ink-rgb) / .15)', label = true } = {}) {
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
   const off = c - (c * Math.max(0, Math.min(100, percent))) / 100;

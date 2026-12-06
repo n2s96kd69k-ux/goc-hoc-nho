@@ -38,7 +38,7 @@ export function renderPomodoro(root) {
           </div>
           <div class="pomo-ring">
             <svg viewBox="0 0 200 200" width="240" height="240">
-              <circle cx="100" cy="100" r="88" fill="none" stroke="rgba(111,85,71,.1)" stroke-width="12"/>
+              <circle cx="100" cy="100" r="88" fill="none" stroke="rgb(var(--ink-rgb) / .15)" stroke-width="12"/>
               <circle id="pomo-arc" cx="100" cy="100" r="88" fill="none" stroke="var(--peach-dark)" stroke-width="12" stroke-linecap="round"
                 stroke-dasharray="552.9" stroke-dashoffset="0" transform="rotate(-90 100 100)"/>
             </svg>

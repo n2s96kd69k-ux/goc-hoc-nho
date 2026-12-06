@@ -108,3 +108,9 @@ Ngày 06/12/2026. Thêm Luyện thi dưới Môn học và mở tại `#/practic
 Bố cục Luyện thi dùng danh mục bên phải và vùng đọc bên trái trên desktop. Danh mục có hai nhóm riêng, 10 mẹo nhận dạng hoặc rút ngắn thao tác và 12 phương pháp giải theo bước. Trên màn hình nhỏ, danh mục nằm phía trên. Chọn mục đưa focus đến tiêu đề bài, và nút Về danh mục đưa focus về mục vừa chọn. Bộ kiểm thử giao diện bao gồm thứ tự hai vùng, chuyển nhóm, lọc, tìm kiếm, thay nội dung và kiểm tra tràn ngang ở 320 px.
 
 Ngày 07/12/2026. **Quản lý → Nội dung V-ACT** có biểu mẫu đăng Mẹo và Phương pháp. Sau khi đăng, mục mới có thể tìm từ trang Luyện thi. Firestore emulator xác minh quyền đọc công khai, tạo mục hợp lệ chỉ cho admin và từ chối thành viên hoặc admin bị khóa. Chromium kiểm tra điền biểu mẫu, thử lại sau mất phản hồi mà không tạo bản trùng, lọc và đọc mục đã đăng bằng giao diện. Để kích hoạt trên Firebase thật, Publish bản Rules đầy đủ. [Hướng dẫn đăng nội dung](admin-setup.md#đăng-nội-dung-v-act)
+
+## Chế độ tối
+
+Cài đặt có công tắc **Chế độ tối**, áp dụng cho toàn bộ giao diện ngay khi đổi. Trang đọc lựa chọn của trình duyệt trước khi hiển thị, và các tab cùng trình duyệt nhận thay đổi. Màu nền, chữ, biểu mẫu, thông báo, cửa hàng, lịch, Quản lý và V-ACT dùng bảng màu theo giao diện. Các tông ngày học vẫn có màu riêng. Cảnh Góc học giảm độ sáng và giữ màu của phong cách phòng đã chọn.
+
+Kiểm tra cục bộ gồm chuyển sáng/tối bằng bàn phím, tải lại, chuyển qua các trang học, bảng quản trị và hộp thoại, bố cục 320 px và quét tương phản bằng axe-core cho các màn hình học chính.

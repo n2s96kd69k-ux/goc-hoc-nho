@@ -110,6 +110,19 @@ const fixtureService=`
     await page.locator('.admin-nav a[href="#/admin?tab=coins"]').click();await page.locator('#admin-grant [name="target"]').fill('student@example.test');await page.locator('#admin-grant [name="amount"]').fill('20');await page.locator('#admin-grant [name="reason"]').fill('Thưởng sự kiện');await page.locator('#admin-grant [type="submit"]').click();await page.locator('#admin-change [type="submit"]').click();await page.waitForFunction(()=>!document.querySelector('#admin-change'));
     await page.locator('.admin-nav a[href="#/admin?tab=activity"]').click();await page.locator('.admin-table tbody tr').first().waitFor();assert.equal(await page.locator('.admin-table tbody tr').count(),2);
 
+    await page.evaluate(() => { location.hash = '/settings'; });
+    const darkToggle = page.getByRole('switch',{name:'Chế độ tối',exact:true});
+    await darkToggle.focus();await page.keyboard.press('Space');
+    await page.locator('.nav-admin').click();
+    await page.locator('.admin-table tbody tr').first().waitFor();
+    assert.equal(await page.locator('.admin-panel').first().evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(41, 37, 51)');
+    await page.locator('[data-index="1"][data-action="coins"]').click();
+    await page.locator('#admin-change').waitFor();
+    assert.equal(await page.locator('.modal').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(48, 43, 59)');
+    await page.keyboard.press('Escape');
+    await page.locator('#admin-change').waitFor({state:'detached'});
+    console.log('PASS: dark mode in management and its modal');
+
     await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
     await page.evaluate(()=>window.__testRevoke());await page.waitForURL('**/#/');console.log('PASS: admin menu, edit coins, event grant confirmation, audit display, mobile layout, revocation redirect');
    }

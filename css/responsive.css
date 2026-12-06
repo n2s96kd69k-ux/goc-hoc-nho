@@ -48,7 +48,7 @@
     box-shadow: var(--shadow-lg);
   }
   body.drawer-open .sidebar { transform: none; }
-  .drawer-backdrop { display: block; position: fixed; inset: 0; background: rgba(79, 60, 52, .35); z-index: 55; opacity: 0; pointer-events: none; transition: opacity .25s; }
+  .drawer-backdrop { display: block; position: fixed; inset: 0; background: rgb(var(--veil-rgb) / .35); z-index: 55; opacity: 0; pointer-events: none; transition: opacity .25s; }
   body.drawer-open .drawer-backdrop { opacity: 1; pointer-events: auto; }
   .sidebar-inner { padding-top: 18px; }
 
@@ -74,7 +74,7 @@
   /* Thanh chọn ngày */
   .day-tabs {
     display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin-bottom: 12px;
-    background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 5px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 5px;
   }
   .day-tab {
     display: flex; flex-direction: column; align-items: center; padding: 6px 0 4px; border-radius: 12px;
@@ -82,9 +82,9 @@
     line-height: 1.1;
   }
   .day-tab small { font-size: .68rem; font-weight: 700; opacity: .8; }
-  .day-tab.today { color: #9B4944; }
-  .day-tab.active { background: var(--brown-dark); color: #fff; }
-  .tab-done { position: absolute; top: -4px; right: 2px; font-size: .55rem; background: var(--matcha-dark); color: #fff; border-radius: 50%; width: 13px; height: 13px; display: grid; place-items: center; font-style: normal; }
+  .day-tab.today { color: var(--danger-ink); }
+  .day-tab.active { background: var(--strong-bg); color: var(--strong-ink); }
+  .tab-done { position: absolute; top: -4px; right: 2px; font-size: .55rem; background: var(--matcha-dark); color: var(--on-highlight); border-radius: 50%; width: 13px; height: 13px; display: grid; place-items: center; font-style: normal; }
 
   /* Chỉ hiện 1 card ngày */
   .week-grid { display: block; }
@@ -104,7 +104,7 @@
   .bottom-nav {
     display: grid; grid-template-columns: repeat(5, 1fr);
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 45;
-    background: rgba(255, 248, 236, .96); border-top: 1px solid var(--line);
+    background: rgb(var(--cream-rgb) / .96); border-top: 1px solid var(--line);
     padding: 6px 6px calc(6px + env(safe-area-inset-bottom)); backdrop-filter: blur(8px);
   }
   .bnav-item { display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 6px 2px; border-radius: 12px; font-size: 1.25rem; color: var(--brown-soft); transition: all .2s; }

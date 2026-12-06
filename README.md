@@ -18,7 +18,7 @@ Góc Học Nhỏ là ứng dụng web lập kế hoạch ôn thi và theo dõi v
 | `#/room` | Góc học | Tương tác với Mochi và phòng 2.5D. Dùng xu mua đồ, lấy đồ từ kho để trang trí, lưu bố cục và hoàn tác thao tác. Ánh sáng thay đổi theo giờ, thời tiết có chế độ tự động. |
 | `#/stats` | Nhìn lại một chút | Xem thời gian học, số phiên Pomodoro, nhiệm vụ, chuỗi học, tiến độ theo môn và tâm trạng. |
 | `#/goals` | Mục tiêu | Đặt mốc thi và điểm mục tiêu, xem đếm ngược và thông tin trường đại học. |
-| `#/settings` | Cài đặt | Chỉnh hồ sơ, đồng hồ và âm thanh, xuất hoặc nhập bản sao JSON. |
+| `#/settings` | Cài đặt | Chỉnh hồ sơ, đồng hồ và âm thanh, đổi chế độ sáng/tối trên thiết bị, xuất hoặc nhập bản sao JSON. |
 | `#/admin` | Quản lý | Xem người dùng, phân quyền và khóa tài khoản, phát/đặt xu, quản lý thông báo, đăng nội dung V-ACT, xem nhật ký và kiểm tra kết nối ví. Cần quyền quản trị. |
 
 Thanh trên cùng hiển thị chuỗi học, số xu, chuông thông báo và số người trong phòng học chung. Bộ đếm cộng nền mô phỏng theo giờ Việt Nam với số tài khoản đang tập trung nhận từ Firestore. Banner thông báo chung xuất hiện trong Tổng quan; chuông dùng được ở các trang khác. [Cách đếm và đồng bộ](docs/study-presence.md) · [Thông báo](docs/notifications.md)

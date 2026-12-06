@@ -361,6 +361,50 @@ const fixtureCloud=role=>`
   await page.locator('#today-bar').waitFor();
   console.log('PASS: V-ACT catalog and reader, independent categories, search, keyboard selection and 320px layout');
 
+  const surface = 'rgb(41, 37, 51)';
+  const background = locator => locator.evaluate(element => getComputedStyle(element).backgroundColor);
+  const openRoute = async (path, selector) => {
+    await page.evaluate(route => { location.hash = route; }, path);
+    const target = page.locator(selector).first();
+    await target.waitFor();
+    return target;
+  };
+  await openRoute('/settings', '#theme-toggle');
+  const darkToggle = page.getByRole('switch', {name:'Chế độ tối',exact:true});
+  assert.equal(await darkToggle.isChecked(), false);
+  await darkToggle.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  await page.waitForFunction(color => getComputedStyle(document.querySelector('#settings-form')).backgroundColor === color, surface);
+  assert.equal(await page.locator('html').evaluate(root => getComputedStyle(root).colorScheme), 'dark');
+  const sectionColors = await page.locator('html').evaluate(root =>
+    ['--matcha', '--peach', '--sky', '--butter', '--lavender'].map(name => getComputedStyle(root).getPropertyValue(name)));
+  assert.equal(new Set(sectionColors).size, 5);
+
+  await page.reload({waitUntil:'domcontentloaded'});
+  await darkToggle.waitFor();
+  assert.equal(await darkToggle.isChecked(), true);
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  for (const [path, selector] of [
+    ['/', '.day-card'], ['/week', '.day-card'], ['/subjects', '.subject-card'],
+    ['/pomodoro', '.pomo-card'], ['/goals', '#goal-form'], ['/stats', '.chart-grid .paper'],
+    ['/room', '.room-panel'], ['/practice', '#vact-detail'],
+  ]) {
+    assert.equal(await background(await openRoute(path, selector)), surface, `Dark surface for ${path}`);
+  }
+
+  await page.setViewportSize({width:320,height:740});
+  await openRoute('/settings', '#theme-toggle');
+  assert.equal(await darkToggle.isChecked(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await darkToggle.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('#settings-form')).backgroundColor === 'rgb(255, 255, 255)');
+  await page.setViewportSize({width:1280,height:720});
+  await openRoute('/', '#today-bar');
+  console.log('PASS: dark mode switch, persisted reload, page surfaces, palette and 320px layout');
+
   if (browserName !== 'chromium') {
     assert.deepEqual(errors, []);
     return;

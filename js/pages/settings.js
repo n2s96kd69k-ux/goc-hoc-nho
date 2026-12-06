@@ -43,6 +43,12 @@ export function renderSettings(root) {
             <span class="switch-track"></span>
             <span>🔊 Âm thanh: <strong id="sound-label">${s.settings.sound ? 'BẬT' : 'TẮT'}</strong></span>
           </label>
+          <label class="switch">
+            <input id="theme-toggle" type="checkbox" role="switch" ${document.documentElement.dataset.theme === 'dark' ? 'checked' : ''}>
+            <span class="switch-track" aria-hidden="true"></span>
+            <span>Chế độ tối</span>
+          </label>
+          <p class="small muted" id="theme-save-status" role="status"></p>
           <div class="modal-actions"><button class="btn btn-primary" type="submit">Lưu cài đặt</button></div>
         </form>
 
