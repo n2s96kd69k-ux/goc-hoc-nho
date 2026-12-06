@@ -30,7 +30,7 @@ export function renderStats(root) {
         <div class="stat-card paper tone-butter"><span class="stat-icon">⏱</span><strong>${minutesToText(o.totalMinutes)}</strong><span>tổng thời gian học</span></div>
         <div class="stat-card paper tone-peach"><span class="stat-icon">🍅</span><strong>${o.totalPomos}</strong><span>Pomodoro</span></div>
         <div class="stat-card paper tone-matcha"><span class="stat-icon">✅</span><strong>${o.doneTasks}<small>/${o.totalTasks}</small></strong><span>nhiệm vụ hoàn thành</span></div>
-        <div class="stat-card paper tone-rose"><span class="stat-icon">🔥</span><strong>${o.streak}</strong><span>chuỗi cố gắng hiện tại</span></div>
+        <div class="stat-card paper tone-rose"><img src="assets/streak-fire.gif" width="24" height="24" alt=""><strong>${o.streak}</strong><span>chuỗi cố gắng hiện tại</span></div>
         <div class="stat-card paper tone-lavender"><span class="stat-icon">🏅</span><strong>${o.longest}</strong><span>chuỗi dài nhất</span></div>
         <div class="stat-card paper tone-sky"><span class="stat-icon">${o.topSubject ? o.topSubject.icon : '📘'}</span><strong>${o.topSubject ? escapeHtml(o.topSubject.name) : '–'}</strong><span>môn học nhiều nhất</span></div>
       </div>

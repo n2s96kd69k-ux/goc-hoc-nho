@@ -62,7 +62,7 @@ const fixtureCloud=role=>`
   assert.deepEqual(deferredPages, []);
   let releaseStats;
   const delayedStats = new Promise(resolve => { releaseStats = resolve; });
-  await page.route('**/js/pages/stats.js', async route => {
+  await page.route(url => url.pathname === '/js/pages/stats.js', async route => {
     await delayedStats;
     return route.continue();
   });
@@ -70,7 +70,7 @@ const fixtureCloud=role=>`
   await page.locator('#main[aria-busy=true]').waitFor();
   await page.evaluate(() => { location.hash = '/'; });
   await page.locator('#today-bar').waitFor();
-  const statsResponse = page.waitForResponse(response => response.url().endsWith('/js/pages/stats.js'));
+  const statsResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/js/pages/stats.js');
   releaseStats();
   await statsResponse;
   await page.waitForFunction(() => document.querySelector('#today-bar') && !document.querySelector('#main').hasAttribute('aria-busy'));

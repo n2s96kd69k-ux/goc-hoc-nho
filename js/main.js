@@ -7,7 +7,7 @@ import { applyAdminCredits } from './sync.js';
 // ===== Khởi động ứng dụng =====
 import { initState, subscribe, getState, syncCloudForUser, selectAccountState, update, retrySave } from './state.js';
 import { registerRoute, startRouter, onRoute, currentRoute } from './router.js';
-import { renderHeader, refreshHeaderStats, refreshHeaderAuth, setHeaderMascotState } from './components/header.js';
+import { renderHeader, refreshHeaderStats, refreshHeaderAuth, setHeaderMascotState } from './components/header.js?v=streak-fire';
 import { renderSidebar, renderBottomNav, setSidebarMascotState } from './components/sidebar.js';
 import { mascot } from './mascot.js';
 import { onTimer, getTimer, restoreTimer, startTimerAccount } from './timer.js';
@@ -39,7 +39,7 @@ const PAGES = {
 const lazyPages = {
   '/practice': { load: () => import('./pages/practice.js?v=vact-format-2').then(({renderPractice}) => ({render:renderPractice})) },
   '/room': { load: () => import('./pages/room.js').then(({renderRoom, disposeRoom}) => ({render:renderRoom, dispose:disposeRoom})) },
-  '/stats': { load: () => import('./pages/stats.js').then(({renderStats}) => ({render:renderStats})) },
+  '/stats': { load: () => import('./pages/stats.js?v=streak-fire').then(({renderStats}) => ({render:renderStats})) },
   '/goals': { load: () => import('./pages/goals.js').then(({renderGoals}) => ({render:renderGoals})) },
   '/admin': { load: () => import('./pages/admin.js?v=vact-format-2').then(({renderAdmin, disposeAdmin}) => ({render:renderAdmin, dispose:disposeAdmin})) },
 };

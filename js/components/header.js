@@ -36,7 +36,7 @@ export function renderHeader() {
       <span class="live-copy">Đang có <strong class="live-count" data-live-count>${liveTotal()}</strong> bạn đang học bài</span>
     </button>
     <div class="header-right">
-      <button class="pill glass header-streak" id="streak-btn" type="button" title="Xem việc cần làm để giữ chuỗi">🔥 ${streakTotals().current} ngày</button>
+      <button class="pill glass header-streak" id="streak-btn" type="button" title="Xem việc cần làm để giữ chuỗi"><img class="streak-fire" src="assets/streak-fire.gif" width="18" height="18" alt=""> <span data-streak-count>${streakTotals().current} ngày</span></button>
       <span class="pill glass header-coins" title="Xu của bạn">🪙 ${balance ?? '…'} xu</span>
       <button class="pill glass header-auth" id="auth-btn" type="button" title="Tài khoản & Đồng bộ">${authButtonText(user)}</button>
       <button class="header-mascot mascot-wrap mascot-${mascot.state}" id="header-mascot" type="button" aria-label="Mochi" title="${s.mascot.name}">${mascotSVG(34)}</button>
@@ -96,8 +96,8 @@ let coinRaf = null;
 export function refreshHeaderStats() {
   const s = getState();
   const c = document.querySelector('.header-coins');
-  const st = document.querySelector('.header-streak');
-  if (st) st.textContent = `🔥 ${streakTotals().current} ngày`;
+  const st = document.querySelector('[data-streak-count]');
+  if (st) st.textContent = `${streakTotals().current} ngày`;
   if (!c) return;
   const target = displayedBalance(s.wallet.coins);
   if (target === null) {
