@@ -1,5 +1,5 @@
 import { listAnnouncements, publishAnnouncement, deleteAnnouncement } from '../admin/announcements.js';
-import { renderVactAdmin } from '../admin/vact.js?v=vact-menu-2';
+import { renderVactAdmin } from '../admin/vact.js?v=vact-format-1';
 import { requireAdmin, getCurrentUser, getAccountAccess } from '../cloud.js';
 import { navigate, currentRoute } from '../router.js';
 import { escapeHtml as esc } from '../utils.js';

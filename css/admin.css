@@ -97,3 +97,19 @@
 .admin-text-menu button:hover:not(:disabled),
 .admin-text-menu button:focus-visible { background: var(--cream-3); }
 .admin-text-menu button:disabled { opacity: .5; cursor: default; }
+
+.vact-editor-layout { display:grid; grid-template-columns:minmax(0, 1.1fr) minmax(0, 1fr); gap:16px; align-items:start; }
+.vact-format-tools { display:flex; align-items:end; flex-wrap:wrap; gap:7px; padding:10px; border:1px solid var(--line); border-radius:12px; background:var(--cream-2); }
+.vact-format-tools label { gap:3px; }
+.vact-format-tools select { min-height:36px; padding:5px 8px; }
+.vact-format-tools button { min-height:36px; }
+#vact-format-status:empty { display:none; }
+#vact-format-status { width:100%; margin:0; }
+.vact-preview { color:var(--brown); min-width:0; }
+.vact-preview .admin-panel-head select { margin-top:4px; }
+#vact-preview-body { border:1px solid var(--line); border-radius:var(--radius); overflow:hidden; }
+@media (min-width:1251px) {
+  .admin-shell:has(.vact-editor-layout) { overflow: clip; }
+  .vact-preview { position:sticky; top:calc(var(--header-h) + 14px); max-height:calc(100dvh - var(--header-h) - 28px); overflow:auto; }
+}
+@media (max-width:1250px) { .vact-editor-layout { grid-template-columns:minmax(0, 1fr); } }

@@ -2,7 +2,13 @@
    🌷 GÓC HỌC NHỎ — Cute Cozy Study Planner
    ============================================================ */
 
-:root {
+:root, .vact-preview[data-theme="light"] {
+  color-scheme: light;
+  --vact-green: #275938; --vact-green-fill: #e4f0e3;
+  --vact-blue: #285781; --vact-blue-fill: #e3edf9;
+  --vact-gold: #795416; --vact-gold-fill: #f9edcc;
+  --vact-pink: #8f3f59; --vact-pink-fill: #f9e5ee;
+  --vact-purple: #654589; --vact-purple-fill: #eee5f7;
   --surface: #fff;
   --surface-raised: #fffdf9;
   --cream-rgb: 255 248 236;
@@ -708,3 +714,14 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .save-feedback { position: fixed; bottom: 76px; left: 50%; transform: translateX(-50%); z-index: 3000; width: min(620px, calc(100% - 24px)); padding: 14px 18px; border-radius: 20px; background: var(--save-bg); color: var(--save-ink); box-shadow: 0 6px 24px #57433826; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .save-feedback[hidden] { display: none; }
 .save-feedback span { flex: 1 1 260px; }
+
+.vact-format-color-green, .vact-format-mark-green { color: var(--vact-green); }
+.vact-format-mark-green { background: var(--vact-green-fill); }
+.vact-format-color-blue, .vact-format-mark-blue { color: var(--vact-blue); }
+.vact-format-mark-blue { background: var(--vact-blue-fill); }
+.vact-format-color-gold, .vact-format-mark-gold { color: var(--vact-gold); }
+.vact-format-mark-gold { background: var(--vact-gold-fill); }
+.vact-format-color-pink, .vact-format-mark-pink { color: var(--vact-pink); }
+.vact-format-mark-pink { background: var(--vact-pink-fill); }
+.vact-format-color-purple, .vact-format-mark-purple { color: var(--vact-purple); }
+.vact-format-mark-purple { background: var(--vact-purple-fill); }

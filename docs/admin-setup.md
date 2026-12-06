@@ -24,6 +24,8 @@ Không có thông tin đăng nhập Firebase quản trị trong repo. Không đ�
 
 Dùng [Quản lý → Nội dung V-ACT](https://gochocnho.id.vn/#/admin?tab=vact) sau khi Publish toàn bộ [firestore.rules](../firestore.rules). Điền phần thi, loại nội dung, dạng câu, cách làm và ví dụ. Nhập mỗi bước trên một dòng. Sau khi nhận thông báo đăng thành công, mở ngân hàng để tìm mục mới theo tên, phần thi và loại nội dung.
 
+Bôi đen chữ trong ô nội dung, rồi chọn Đậm, Nghiêng, Màu chữ hoặc Tô nền. Xóa định dạng áp dụng cho đoạn đang chọn. Khung Xem trước hiển thị bài như bên Luyện thi và cho phép xem theo hai chế độ sáng/tối. Trong ô soạn, định dạng được lưu dưới dạng ký hiệu văn bản.
+
 Firestore tự tạo collection `vactMethods` ở lần đăng đầu tiên. Khách có thể đọc nội dung đã đăng và chỉ quản trị viên còn quyền mới có thể tạo mục. Các ví dụ có sẵn được tải cùng trang; nội dung đăng từ Quản lý được tải khi mở ngân hàng.
 
 ## Cấu trúc

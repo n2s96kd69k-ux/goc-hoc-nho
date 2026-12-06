@@ -2,6 +2,8 @@ import { doc, runTransaction, serverTimestamp } from 'https://www.gstatic.com/fi
 import { firebaseDb, requireAdmin } from '../cloud.js';
 import { sections, kinds, contentFields, validateContent } from '../vact/catalog.js';
 import { adminError } from './service.js';
+import { bindVactFormat, formatToolbar, formatPreview } from './vact-format.js';
+import { plainContent } from '../vact/format.js';
 import { bindTextMenu } from './text-menu.js?v=vact-menu-2';
 
 async function publishContent(id, content) {
@@ -24,13 +26,15 @@ export function renderVactAdmin(view, alive) {
   const sectionOptions = Object.entries(sections).map(([key, {label}]) => `<option value="${key}">${label}</option>`).join('');
   const kindOptions = Object.entries(kinds).map(([key, label]) => `<option value="${key}">${label}</option>`).join('');
   view.innerHTML = `
-    <section class="admin-panel admin-form-panel">
+    <div class="vact-editor-layout">
+    <section class="admin-panel">
       <div class="admin-panel-head">
         <h2>Thêm vào ngân hàng V-ACT</h2>
         <a class="admin-button secondary" href="#/practice">Mở ngân hàng</a>
       </div>
       <form class="admin-form" id="admin-vact-form" spellcheck="false">
         <fieldset class="admin-form field">
+          ${formatToolbar}
           <div class="field-row">
             <label>Phần thi<select name="section">${sectionOptions}</select></label>
             <label>Loại nội dung<select name="kind">${kindOptions}</select></label>
@@ -38,8 +42,8 @@ export function renderVactAdmin(view, alive) {
           ${contentFields.map(({name,label,max,rows,placeholder}) => `
             <label>${label}
               ${rows
-                ? `<textarea spellcheck="false" autocorrect="off" name="${name}" rows="${rows}" maxlength="${max}" ${placeholder ? `placeholder="${placeholder}"` : ''} required></textarea>`
-                : `<input spellcheck="false" autocorrect="off" name="${name}" maxlength="${max}" required>`}
+                ? `<textarea spellcheck="false" autocorrect="off" data-vact-format-field name="${name}" rows="${rows}" maxlength="${max}" ${placeholder ? `placeholder="${placeholder}"` : ''} required></textarea>`
+                : `<input spellcheck="false" autocorrect="off" ${name === 'type' ? '' : 'data-vact-format-field'} name="${name}" maxlength="${max}" required>`}
             </label>`).join('')}
         </fieldset>
         <p class="admin-error" role="alert"></p>
@@ -52,10 +56,13 @@ export function renderVactAdmin(view, alive) {
           <button type="button" data-text-action="select">Chọn tất cả</button>
         </div>
       </form>
-    </section>`;
+    </section>
+    ${formatPreview}
+    </div>`;
 
   const form = view.querySelector('form');
   bindTextMenu(form);
+  bindVactFormat(form, view.querySelector('.vact-preview'));
   const fields = form.querySelector('fieldset');
   const error = form.querySelector('[role="alert"]');
   const status = form.querySelector('[role="status"]');
@@ -81,7 +88,7 @@ export function renderVactAdmin(view, alive) {
       if (!alive()) return;
       pending = null;
       form.reset();
-      status.textContent = `Đã đăng “${content.title}” vào danh mục V-ACT.`;
+      status.textContent = `Đã đăng “${plainContent(content.title)}” vào danh mục V-ACT.`;
       status.hidden = false;
     } catch (err) {
       if (alive()) error.textContent = adminError(err);

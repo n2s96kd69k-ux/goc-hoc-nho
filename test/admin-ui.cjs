@@ -133,6 +133,22 @@ const fixtureService=`
       stepsText:'Chọn giá trị mốc.\nTính phần thay đổi.', conditions:'Mốc dương.', mistakes:'Nhầm mẫu số.',
       exampleQuestion:'100 tăng lên 125.', exampleStepsText:'125 − 100 = 25.\n25 / 100 = 25%.', exampleAnswer:'25%.',
     })) await vactForm.locator(`[name="${name}"]`).fill(value);
+    const answerField = vactForm.getByLabel('Đáp án ví dụ',{exact:true});
+    const preview = page.locator('#vact-preview-body');
+    await answerField.selectText();
+    await vactForm.getByRole('button',{name:'Đậm',exact:true}).click();
+    await vactForm.getByRole('button',{name:'Nghiêng',exact:true}).click();
+    await vactForm.getByLabel('Màu chữ',{exact:true}).selectOption('green');
+    await vactForm.getByLabel('Tô nền',{exact:true}).selectOption('gold');
+    const formatted = '.vact-format-mark-gold .vact-format-color-green em strong';
+    assert.equal(await preview.locator(formatted).textContent(),'25%.');
+    await vactForm.getByRole('button',{name:'Xóa định dạng',exact:true}).click();
+    assert.equal(await answerField.inputValue(),'25%.');
+    await vactForm.getByLabel('Màu chữ',{exact:true}).selectOption('green');
+    await page.locator('#vact-preview-theme').selectOption('dark');
+    assert.equal(await preview.locator('.vact-format-color-green').evaluate(el=>getComputedStyle(el).color),'rgb(177, 224, 173)');
+    await page.locator('#vact-preview-theme').selectOption('light');
+    assert.equal(await preview.locator('.vact-format-color-green').evaluate(el=>getComputedStyle(el).color),'rgb(39, 89, 56)');
     await page.evaluate(()=>window.__dropVactResponse=true);
     await vactForm.getByRole('button',{name:'Đăng nội dung'}).click();
     await vactForm.getByRole('alert').filter({hasText:'Mất phản hồi'}).waitFor();
@@ -151,6 +167,7 @@ const fixtureService=`
     assert.equal(await entry.count(),1);
     await page.locator('#vact-detail #vact-detail-title').filter({hasText:'Tính nhanh <b>tỉ lệ</b>'}).waitFor();
     assert.equal(await page.locator('#vact-detail b').count(),0);
+    assert.equal(await page.locator('#vact-detail .vact-format-color-green').textContent(),'25%.');
     assert.deepEqual(await page.locator('.vact-example ol li').allTextContents(),['125 − 100 = 25.','25 / 100 = 25%.']);
     console.log('PASS: publish V-ACT, retry without duplication, filter and safely read the new method');
     await page.locator('.nav-admin').click();

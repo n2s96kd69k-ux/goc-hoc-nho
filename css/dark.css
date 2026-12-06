@@ -1,4 +1,9 @@
-:root[data-theme="dark"] {
+:root[data-theme="dark"], .vact-preview[data-theme="dark"] {
+  --vact-green: #b1e0ad; --vact-green-fill: #314438;
+  --vact-blue: #b9dcfa; --vact-blue-fill: #2a4156;
+  --vact-gold: #f5d693; --vact-gold-fill: #4b3c28;
+  --vact-pink: #ffc0d6; --vact-pink-fill: #512e42;
+  --vact-purple: #dec5ff; --vact-purple-fill: #403354;
   color-scheme: dark;
   --cream: #191721;
   --cream-2: #211e29;

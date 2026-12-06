@@ -1,6 +1,8 @@
 import { escapeHtml } from '../utils.js';
 import { methods } from '../vact/methods.js';
 import { sections, kinds } from '../vact/catalog.js';
+import { itemDetail } from '../vact/detail.js';
+import { plainContent } from '../vact/format.js';
 import { listPublishedContent } from '../vact/firestore.js';
 
 const structureSource = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/cau-truc-de-thi-dgnl-nam-2026-nhu-the-nao-p-43.html';
@@ -16,38 +18,7 @@ function searchText(item) {
     sections[item.section].label, item.type, item.title, item.recognition,
     ...item.steps, item.conditions, item.mistakes,
     item.example.question, ...item.example.steps, item.example.answer,
-  ].join(' '));
-}
-
-function numberedSteps(steps) {
-  return `<ol>${steps.map(step => `<li>${escapeHtml(step)}</li>`).join('')}</ol>`;
-}
-
-function itemDetail(item) {
-  const {label, tone} = sections[item.section];
-  const {example} = item;
-  return `
-    <header class="vact-detail-heading tone-${tone}">
-      <p class="vact-method-meta">${kinds[item.kind]} · ${label} · ${escapeHtml(item.type)}</p>
-      <h2 id="vact-detail-title" tabindex="-1">${escapeHtml(item.title)}</h2>
-      <button type="button" class="btn btn-soft btn-sm vact-back">↑ Về danh mục</button>
-    </header>
-    <div class="vact-method-body">
-      <h3>Dấu hiệu nhận biết</h3>
-      <p>${escapeHtml(item.recognition)}</p>
-      <h3>Cách làm nhanh</h3>
-      ${numberedSteps(item.steps)}
-      <h3>Điều kiện áp dụng</h3>
-      <p>${escapeHtml(item.conditions)}</p>
-      <h3>Lỗi dễ gặp</h3>
-      <p>${escapeHtml(item.mistakes)}</p>
-      <div class="vact-example">
-        <h3>Ví dụ</h3>
-        <p>${escapeHtml(example.question)}</p>
-        ${numberedSteps(example.steps)}
-        <p><strong>Đáp án</strong> ${escapeHtml(example.answer)}</p>
-      </div>
-    </div>`;
+  ].map(plainContent).join(' '));
 }
 
 export function renderPractice(root) {
@@ -176,7 +147,7 @@ export function renderPractice(root) {
     batch.innerHTML = additions.map(item => `
       <li>
         <button type="button" class="vact-entry" aria-controls="vact-detail">
-          <strong>${escapeHtml(item.title)}</strong>
+          <strong>${escapeHtml(plainContent(item.title))}</strong>
           <small>${sections[item.section].label} · ${escapeHtml(item.type)}</small>
         </button>
       </li>`).join('');
