@@ -541,6 +541,66 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .score-list li span { flex: 1; }
 .score-list li small { color: var(--brown-soft); }
 
+/* ---------- Luyện thi V-ACT ---------- */
+.vact-page #vact-bank-title { margin-top: 4px; font-size: 1.08rem; }
+.vact-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.vact-filters .field { min-width: 0; }
+.vact-filters :is(input, select):focus-visible { outline: 2px solid var(--brown); outline-offset: 2px; }
+.vact-status { margin: 12px 0; }
+.vact-results {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+  gap: 16px;
+}
+.vact-method.paper { padding: 0; border-top: 4px solid var(--tone-dark); }
+.vact-method-summary {
+  position: relative;
+  display: grid;
+  gap: 5px;
+  border-radius: var(--radius);
+  padding: 14px 44px 16px 16px;
+  cursor: pointer;
+  list-style: none;
+}
+.vact-method-summary::-webkit-details-marker { display: none; }
+.vact-method-summary:hover { background: var(--cream); }
+.vact-method-meta {
+  justify-self: start;
+  font-size: .77rem;
+  font-weight: 800;
+  background: var(--tone);
+  padding: 3px 9px;
+  border-radius: 999px;
+  color: var(--brown-dark);
+}
+.vact-method-title { font: 700 1.04rem var(--font-head); color: var(--brown-dark); }
+.vact-method-recognition { color: var(--brown-soft); font-size: .9rem; }
+.vact-disclosure {
+  position: absolute;
+  top: 21px;
+  right: 19px;
+  width: 9px;
+  height: 9px;
+  border: solid var(--brown);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+.vact-method[open] .vact-disclosure { transform: rotate(225deg); top: 25px; }
+.vact-method-body { border-top: 1px solid var(--line); padding: 14px 16px 16px; overflow-wrap: anywhere; }
+.vact-method-body h3 { font-size: .91rem; margin: 12px 0 4px; }
+.vact-method-body h3:first-child { margin-top: 0; }
+.vact-method-body p { margin: 4px 0 0; }
+.vact-method-body ol { list-style: decimal; padding-inline-start: 1.25em; margin: 6px 0; }
+.vact-method-body li + li { margin-top: 4px; }
+.vact-example { margin-top: 14px; background: var(--cream); border-radius: var(--radius-sm); padding: 12px; }
+.vact-sources { margin: 16px 0 0; }
+.vact-sources a { text-decoration: underline; text-underline-offset: .15em; }
+
 /* ---------- Room (scene & panel chi tiết: room.css + motion.css) ---------- */
 @keyframes sway { 50% { transform: rotate(3deg); } }
 @keyframes twinkle { 50% { opacity: .3; transform: scale(.7); } }

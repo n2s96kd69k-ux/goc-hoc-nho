@@ -56,7 +56,7 @@ const fixtureCloud=role=>`
   const deferredPages = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
-    if (/^\/js\/pages\/(admin|room|goals|stats)\.js$/.test(path)) deferredPages.push(path);
+    if (/^\/js\/pages\/(admin|room|goals|stats|practice)\.js$/.test(path) || path === '/js/vact/methods.js') deferredPages.push(path);
   });
   await page.goto(url,{waitUntil:'domcontentloaded',timeout:15000});await page.waitForSelector('#settings-btn');
   assert.deepEqual(deferredPages, []);
@@ -266,7 +266,7 @@ const fixtureCloud=role=>`
   await title.waitFor();
   assert.equal(await title.inputValue(), 'Nhiệm vụ thử bàn phím');
   await detail.waitFor({state:'detached'});
-  assert.equal(await title.evaluate(field => document.activeElement === field), true);
+  await page.waitForFunction(() => document.activeElement === document.querySelector('#task-form [name="title"]'));
   await page.keyboard.press('Escape');
   await taskForm.waitFor({state:'detached'});
   assert.equal(await calendarDay.evaluate(button => document.activeElement === button), true);
@@ -282,6 +282,64 @@ const fixtureCloud=role=>`
   await page.setViewportSize({width:1280,height:720});
   console.log('PASS: week navigation and day details retain keyboard focus; editable tasks, completion, mood and notes are labelled');
 
+  const practiceLink = page.locator('#sidebar a[href="#/practice"]');
+  assert.equal(await practiceLink.evaluate(link => link.previousElementSibling?.hash), '#/subjects');
+  await practiceLink.click();
+  const practiceHeading = page.getByRole('heading', {name:'V-ACT',level:1,exact:true});
+  await practiceHeading.waitFor();
+  await page.getByRole('heading', {name:'Ngân hàng mẹo và phương pháp giải nhanh',level:2}).waitFor();
+  assert.equal(await practiceLink.getAttribute('aria-current'), 'page');
+  assert.ok(deferredPages.includes('/js/pages/practice.js'));
+  assert.ok(deferredPages.includes('/js/vact/methods.js'));
+
+  const search = page.getByLabel('Tìm phương pháp', {exact:true});
+  const section = page.getByRole('combobox', {name:'Phần thi',exact:true});
+  const type = page.getByRole('combobox', {name:'Dạng câu',exact:true});
+  const cards = page.locator('#vact-results details:visible');
+  const total = await cards.count();
+  for (const part of ['vi','en','math','science']) {
+    await section.selectOption(part);
+    const count = await cards.count();
+    assert.ok(count > 0 && count < total, `Methods in ${part}: ${count}/${total}`);
+  }
+  await section.selectOption('math');
+  const mathTotal = await cards.count();
+  const firstMathType = await type.locator('option:not([value=""])').first().getAttribute('value');
+  await type.selectOption(firstMathType);
+  const typeTotal = await cards.count();
+  assert.ok(typeTotal > 0 && typeTotal < mathTotal);
+  await type.selectOption('');
+  await search.fill('Lấy 100 làm mốc');
+  assert.equal(await cards.count(), 1);
+  await search.fill('lay 100 lam moc');
+  assert.equal(await cards.count(), 1);
+  const summary = cards.locator('summary').filter({hasText:'Lấy 100 làm mốc'});
+  await summary.focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await cards.evaluate(card => card.open), true);
+  for (const label of ['Cách làm nhanh', 'Điều kiện áp dụng', 'Lỗi dễ gặp', 'Ví dụ']) {
+    await cards.getByText(label, {exact:true}).waitFor();
+  }
+  await section.selectOption('en');
+  assert.equal(await cards.count(), 0);
+  assert.equal(await page.locator('#vact-status').textContent(), 'Không tìm thấy phương pháp phù hợp.');
+
+  await page.setViewportSize({width:320,height:720});
+  await page.evaluate(() => { location.hash = '/'; });
+  await page.locator('#today-bar').waitFor();
+  await menu.click();
+  await practiceLink.click();
+  await practiceHeading.waitFor();
+  assert.equal(await menu.getAttribute('aria-expanded'), 'false');
+  await section.selectOption('math');
+  await search.fill('lay 100 lam moc');
+  await summary.click();
+  await cards.getByText('Ví dụ', {exact:true}).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await page.setViewportSize({width:1280,height:720});
+  await page.evaluate(() => { location.hash = '/'; });
+  await page.locator('#today-bar').waitFor();
+  console.log('PASS: V-ACT lazy route, sidebar navigation, method filters, keyboard disclosure and 320px layout');
 
   if (browserName !== 'chromium') {
     assert.deepEqual(errors, []);

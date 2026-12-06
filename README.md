@@ -13,6 +13,7 @@ Góc Học Nhỏ là ứng dụng web lập kế hoạch ôn thi và theo dõi v
 | `#/` | Tổng quan | Xem việc hôm nay và kế hoạch tuần, ghi tâm trạng, mở Pomodoro và xem banner thông báo chung. |
 | `#/week` | Kế hoạch tuần | Chuyển tuần, lọc theo môn hoặc trạng thái, thêm/sửa/xóa nhiệm vụ, đánh dấu hoàn thành và kéo thả đổi thứ tự hoặc ngày. Trên điện thoại có thể chuyển giữa từng ngày. |
 | `#/subjects` · `#/subjects?id=<id>` | Môn học | Quản lý môn, chương và điểm kiểm tra. Xem nhiệm vụ, số phiên Pomodoro và thời gian theo môn. |
+| `#/practice` | Luyện thi · V-ACT | Tra cứu mẹo và phương pháp giải nhanh theo phần thi, dạng câu hoặc từ khóa. |
 | `#/pomodoro` | Pomodoro | Chọn 25/5, 50/10 hoặc thời lượng riêng. Gắn nhiệm vụ, tạm dừng, tiếp tục hoặc đặt lại. Đồng hồ vẫn xuất hiện khi chuyển sang trang khác. |
 | `#/room` | Góc học | Tương tác với Mochi và phòng 2.5D. Dùng xu mua đồ, lấy đồ từ kho để trang trí, lưu bố cục và hoàn tác thao tác. Ánh sáng thay đổi theo giờ, thời tiết có chế độ tự động. |
 | `#/stats` | Nhìn lại một chút | Xem thời gian học, số phiên Pomodoro, nhiệm vụ, chuỗi học, tiến độ theo môn và tâm trạng. |
@@ -44,10 +45,11 @@ Frontend dùng HTML, CSS và JavaScript ES modules, nên có thể chạy trực
 | Vị trí | Vai trò |
 | --- | --- |
 | `index.html`, `css/` | Khung trang, giao diện pastel, bố cục responsive, chuyển động và đồ họa phòng. |
-| `js/main.js`, `js/router.js`, `js/pages/`, `js/components/` | Khởi động, điều hướng theo hash và giao diện. Góc học, Mục tiêu, Nhìn lại và Quản lý tải khi mở trang tương ứng. |
+| `js/main.js`, `js/router.js`, `js/pages/`, `js/components/` | Khởi động, điều hướng theo hash và giao diện. Luyện thi, Góc học, Mục tiêu, Nhìn lại và Quản lý tải khi mở trang tương ứng. |
 | `js/state.js`, `js/storage.js`, `js/cloud.js`, `js/sync.js` | Trạng thái, lưu cục bộ, Firebase Auth và đồng bộ Firestore. |
 | `js/tasks.js`, `js/timer.js`, `js/studyPresence.js`, `js/studyBaseline.js` | Nhiệm vụ, đồng hồ, phiên học trực tuyến và nền mô phỏng của bộ đếm. |
 | `js/room.js`, `js/items.js`, `js/placement.js`, `js/catBrain.js` | Kho đồ, danh mục, quy tắc sắp xếp và hành vi Mochi. |
+| `js/vact/methods.js` | Nội dung ngân hàng phương pháp V-ACT, tách khỏi giao diện và bộ lọc. |
 | `js/admin/`, `js/notifications/` | Quản trị, thông báo chung và thông báo theo tài khoản. |
 | `firestore.rules`, `firebase.json` | Quyền truy cập Firestore và cấu hình emulator. |
 | `server/`, `worker/`, `scripts/` | Nghiệp vụ ví máy chủ, API Cloudflare và công cụ diễn tập chuyển dữ liệu. |

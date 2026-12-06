@@ -30,6 +30,7 @@ export const NAV = [
   { path: '/', icon: '🏠', label: 'Tổng quan', short: 'Hôm nay' },
   { path: '/week', icon: '📅', label: 'Kế hoạch tuần', short: 'Tuần' },
   { path: '/subjects', icon: '📚', label: 'Môn học' },
+  { path: '/practice', icon: '📝', label: 'Luyện thi' },
   { path: '/pomodoro', icon: '🍅', label: 'Pomodoro', short: 'Tập trung' },
   { path: '/room', icon: '🏡', label: 'Góc học', short: 'Góc học' },
   { path: '/stats', icon: '📊', label: 'Nhìn lại một chút', short: 'Nhìn lại' },

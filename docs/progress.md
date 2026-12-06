@@ -96,3 +96,11 @@ Ngày 06/12/2026. Quyền ghi GitHub đã được khôi phục và GitHub Pages
 
 
 CI tiếp theo xác nhận lỗi ngày đã được xử lý. Firefox và WebKit phát hiện một thứ tự focus khác khi mở biểu mẫu sửa từ lịch. Biểu mẫu giờ yêu cầu focus ô tên ngay khi hộp thoại mở, bỏ bộ hẹn giờ focus riêng. [CI phát hiện lỗi focus](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions/runs/47656045948)
+
+## Luyện thi V-ACT
+
+Ngày 06/12/2026. Thêm Luyện thi dưới Môn học và mở tại `#/practice` trên desktop và menu điện thoại. Ngân hàng khởi đầu có 22 phương pháp và ví dụ tự biên soạn. Tiếng Việt và Tiếng Anh mỗi nhóm có 5 phương pháp. Toán học và Tư duy khoa học mỗi nhóm có 6 phương pháp. Cách chia nhóm tra cứu tách Tiếng Việt và Tiếng Anh trong phần Sử dụng ngôn ngữ. ĐHQG-HCM dự kiến giữ cấu trúc hiện hành trong năm 2027. [Cấu trúc 2026](https://cetqa.vnuhcm.edu.vn/tin-tuc/cau-truc-de-thi-dgnl-nam-2026-nhu-the-nao-p-43.html) · [Thông báo 2027](https://cetqa.vnuhcm.edu.vn/tin-tuc/ky-thi-danh-gia-nang-luc-dhqghcm-nam-2027-tiep-tuc-to-chuc-02-dot-truoc-ky-thi-tot-nghiep-thpt-p-407.html)
+
+- Đã rà công thức, điều kiện và lời giải của cả 22 ví dụ. Trang và dữ liệu tải khi mở Luyện thi.
+- Kiểm thử cục bộ trên Chromium, Firefox và WebKit đã kiểm tra vị trí menu, tìm có dấu và không dấu, bộ lọc kết hợp, trạng thái rỗng, mở thẻ bằng Enter và bố cục 320 px. Axe-core không phát hiện vi phạm trong trang mẫu có thẻ mở ở 320 px. `npm test` đạt 72/72.
+- Theo dõi CI và triển khai của bản cập nhật tại [GitHub Actions](https://github.com/n2s96kd69k-ux/goc-hoc-nho/actions) và [GitHub Pages](https://github.com/n2s96kd69k-ux/goc-hoc-nho/deployments).

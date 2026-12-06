@@ -37,6 +37,7 @@ const PAGES = {
 };
 
 const lazyPages = {
+  '/practice': { load: () => import('./pages/practice.js').then(({renderPractice}) => ({render:renderPractice})) },
   '/room': { load: () => import('./pages/room.js').then(({renderRoom, disposeRoom}) => ({render:renderRoom, dispose:disposeRoom})) },
   '/stats': { load: () => import('./pages/stats.js').then(({renderStats}) => ({render:renderStats})) },
   '/goals': { load: () => import('./pages/goals.js').then(({renderGoals}) => ({render:renderGoals})) },
@@ -113,6 +114,7 @@ function onStateChange(state, meta) {
   if (type === 'mascot') { renderHeader(); }
   renderSidebar();
   const route = currentRoute();
+  if (route?.path === '/practice') return;
   // Trang Pomodoro tự quản lý timer; chỉ vẽ lại khi dữ liệu liên quan đổi
   if (route && route.path === '/pomodoro' && !['task-add', 'task-update', 'task-delete', 'task-toggle', 'settings', 'replace', 'pomodoro-complete'].includes(type)) return;
   // Trang Góc học tự đồng bộ qua subscribe riêng (giữ mèo & scene sống), chỉ vẽ lại khi thay thế toàn bộ dữ liệu
