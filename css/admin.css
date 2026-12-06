@@ -114,6 +114,7 @@
 }
 @media (max-width:1250px) { .vact-editor-layout { grid-template-columns:minmax(0, 1fr); } }
 
+#admin-vact-form { margin-top:12px; }
 .vact-open-bank { font-size:10.2px; padding:8.5px 12.75px; min-height:36px; }
 .vact-editor-field { display:grid; gap:8px; min-width:0; }
 .vact-field-label { font-size:13px; font-weight:700; }
