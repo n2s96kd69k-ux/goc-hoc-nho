@@ -2,17 +2,26 @@ import { toast } from '../components/toast.js';
 
 export function bindTextMenu(form) {
   const menu = form.querySelector('.admin-text-menu');
-  if (typeof menu?.showPopover !== 'function') {
-    if (menu) menu.hidden = true;
-    return;
+  const nativePopover = typeof menu.showPopover === 'function';
+  if (!nativePopover) {
+    menu.removeAttribute('popover');
+    menu.hidden = true;
   }
 
   const actions = [...menu.querySelectorAll('button')];
   const fieldFrom = element =>
     element.matches('textarea, input:not([type]), input[type="text"]') && !element.matches(':disabled, [readonly]')
       ? element : null;
-  const isOpen = () => menu.matches(':popover-open');
-  const close = () => { if (isOpen()) menu.hidePopover(); };
+  const isOpen = () => nativePopover ? menu.matches(':popover-open') : !menu.hidden;
+  const outside = event => { if (!menu.contains(event.target)) close(); };
+  function close() {
+    if (!isOpen()) return;
+    if (nativePopover) menu.hidePopover();
+    else {
+      menu.hidden = true;
+      document.removeEventListener('pointerdown', outside, true);
+    }
+  }
   let selection;
 
   function open(field, x, y, focusMenu = false) {
@@ -24,7 +33,13 @@ export function bindTextMenu(form) {
       button.disabled = start === end && ['cut', 'copy'].includes(button.dataset.textAction);
     });
 
-    if (!isOpen()) menu.showPopover();
+    if (!isOpen()) {
+      if (nativePopover) menu.showPopover();
+      else {
+        menu.hidden = false;
+        document.addEventListener('pointerdown', outside, true);
+      }
+    }
     const {width, height} = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(8, Math.min(x, innerWidth - width - 8))}px`;
     menu.style.top = `${Math.max(8, Math.min(y, innerHeight - height - 8))}px`;
@@ -43,10 +58,10 @@ export function bindTextMenu(form) {
 
   form.addEventListener('contextmenu', event => {
     const field = fieldFrom(event.target);
-    if (!field || event.pointerType === 'touch') return;
+    if (!field) return;
     event.preventDefault();
     open(field, event.clientX, event.clientY);
-  });
+  }, {capture: true});
 
   form.addEventListener('keydown', event => {
     const field = fieldFrom(event.target);

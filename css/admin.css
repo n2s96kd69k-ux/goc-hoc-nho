@@ -91,7 +91,8 @@
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-lg);
 }
-.admin-text-menu:popover-open { display: flex; flex-wrap: wrap; gap: 3px; }
+.admin-text-menu { display: flex; flex-wrap: wrap; gap: 3px; z-index: 100; }
+.admin-text-menu[popover]:not(:popover-open) { display: none; }
 .admin-text-menu button { padding: 6px 9px; min-height: 32px; border-radius: 7px; font-size: .82rem; font-weight: 700; }
 .admin-text-menu button:hover:not(:disabled),
 .admin-text-menu button:focus-visible { background: var(--cream-3); }

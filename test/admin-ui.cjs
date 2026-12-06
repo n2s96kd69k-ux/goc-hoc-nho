@@ -87,6 +87,12 @@ const fixtureService=`
     });
     const textMenu = vactForm.getByRole('group',{name:'Thao tác văn bản'});
     const titleField = vactForm.getByLabel('Tên mục',{exact:true});
+    assert.equal(await titleField.getAttribute('spellcheck'),'false');
+    assert.equal(await vactForm.getByLabel('Cách làm nhanh',{exact:true}).getAttribute('spellcheck'),'false');
+    await titleField.evaluate(field => {
+      field.addEventListener('contextmenu',event=>{window.__vactNativeMenuCancelled=event.defaultPrevented;});
+    });
+
     await titleField.fill('Mẹo');
     await titleField.click({position:{x:18,y:20}});
     assert.equal(await textMenu.isVisible(),false);
@@ -102,6 +108,7 @@ const fixtureService=`
     await page.waitForFunction(()=>document.querySelector('#admin-vact-form input[name="title"]').value==='');
 
     await titleField.click({button:'right'});
+    assert.equal(await page.evaluate(()=>window.__vactNativeMenuCancelled),true);
     await textMenu.getByRole('button',{name:'Dán',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#admin-vact-form input[name="title"]').value==='Mẹo');
 
@@ -174,6 +181,15 @@ const fixtureService=`
     await textMenu.getByRole('button',{name:'Dán',exact:true}).click();
     await page.waitForFunction(()=>document.querySelector('#admin-vact-form textarea[name="stepsText"]').value==='Bước 1\nBước 2');
     console.log('PASS: dark mode in management, modal and text menu with multiline paste');
+    await page.evaluate(()=>{Object.defineProperty(HTMLElement.prototype,'showPopover',{configurable:true,value:undefined});});
+    await page.locator('.admin-nav a[href="#/admin?tab=activity"]').click();
+    await page.locator('.admin-nav a[href="#/admin?tab=vact"]').click();
+    await titleField.click({button:'right'});
+    await textMenu.waitFor();
+    await page.keyboard.press('Escape');
+    await textMenu.waitFor({state:'hidden'});
+    console.log('PASS: text menu also opens without the browser popover API');
+
 
     await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth+1));
     await page.evaluate(()=>window.__testRevoke());await page.waitForURL('**/#/');console.log('PASS: admin menu, edit coins, event grant confirmation, audit display, mobile layout, revocation redirect');

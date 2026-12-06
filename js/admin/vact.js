@@ -2,7 +2,7 @@ import { doc, runTransaction, serverTimestamp } from 'https://www.gstatic.com/fi
 import { firebaseDb, requireAdmin } from '../cloud.js';
 import { sections, kinds, contentFields, validateContent } from '../vact/catalog.js';
 import { adminError } from './service.js';
-import { bindTextMenu } from './text-menu.js';
+import { bindTextMenu } from './text-menu.js?v=vact-menu-2';
 
 async function publishContent(id, content) {
   if (!await requireAdmin()) throw new Error('Bạn không có quyền quản trị.');
@@ -38,8 +38,8 @@ export function renderVactAdmin(view, alive) {
           ${contentFields.map(({name,label,max,rows,placeholder}) => `
             <label>${label}
               ${rows
-                ? `<textarea name="${name}" rows="${rows}" maxlength="${max}" ${placeholder ? `placeholder="${placeholder}"` : ''} required></textarea>`
-                : `<input name="${name}" maxlength="${max}" required>`}
+                ? `<textarea spellcheck="false" autocorrect="off" name="${name}" rows="${rows}" maxlength="${max}" ${placeholder ? `placeholder="${placeholder}"` : ''} required></textarea>`
+                : `<input spellcheck="false" autocorrect="off" name="${name}" maxlength="${max}" required>`}
             </label>`).join('')}
         </fieldset>
         <p class="admin-error" role="alert"></p>
