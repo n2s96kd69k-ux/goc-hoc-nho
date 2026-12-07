@@ -12,20 +12,20 @@
 .vact-board-controls { grid-area: drawing; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .vact-board-group { display: flex; align-items: center; flex-wrap: wrap; gap: 3px; min-width: 0; }
 .vact-board-group + .vact-board-group { padding-inline-start: 8px; border-inline-start: 1px solid var(--line); }
-.vact-board-group button:not(.btn) {
+.vact-board-group > button:not(.btn) {
   display: inline-grid; place-items: center; width: 33px; height: 34px; flex: 0 0 auto;
   color: var(--brown-dark); border: 1px solid transparent; border-radius: 9px;
 }
-.vact-board-group svg { width: 19px; height: 19px; }
-.vact-board-group button:hover:not(:disabled) { background: var(--cream-2); }
-.vact-board-group button:is([aria-pressed="true"],[aria-expanded="true"]):not(.vact-board-swatch) {
+.vact-board-group > svg { width: 19px; height: 19px; }
+.vact-board-group > button:hover:not(:disabled) { background: var(--cream-2); }
+.vact-board-group > button:is([aria-pressed="true"],[aria-expanded="true"]):not(.vact-board-swatch) {
   background: var(--matcha); color: var(--brown-dark); border-color: var(--matcha-dark);
 }
-.vact-board-group button:disabled { opacity: .38; cursor: default; }
-.vact-board-group input[type="color"] { width: 28px; height: 30px; padding: 1px; border-radius: 8px; }
-.vact-board-group input[type="range"] { width: 66px; margin-inline-start: 5px; accent-color: var(--matcha-dark); }
-.vact-board-group output { font-size: .72rem; min-width: 32px; }
-.vact-board-group button.vact-board-swatch, .vact-board-group button.vact-board-swatch:hover {
+.vact-board-group > button:disabled { opacity: .38; cursor: default; }
+.vact-board-group > input[type="color"] { width: 28px; height: 30px; padding: 1px; border-radius: 8px; }
+.vact-board-group > input[type="range"] { width: 66px; margin-inline-start: 5px; accent-color: var(--matcha-dark); }
+.vact-board-group > output { font-size: .72rem; min-width: 32px; }
+.vact-board-group > button.vact-board-swatch, .vact-board-group > button.vact-board-swatch:hover {
   width: 23px; height: 23px; border: 2px solid var(--surface); border-radius: 50%; background: var(--ink);
   box-shadow: 0 0 0 1px var(--line);
 }

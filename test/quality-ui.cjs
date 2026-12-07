@@ -314,6 +314,7 @@ const fixtureCloud=role=>`
   await catalog.locator('h2').waitFor();
   const panelTop = await catalog.evaluate(element => element.offsetTop);
   const panelBox = await catalog.boundingBox();
+  assert.ok(await items.first().evaluate(button=>button.offsetWidth >= button.parentElement.clientWidth-1));
   assert.ok(panelBox.x > (await bench.boundingBox()).x);
   assert.equal(await catalog.evaluate(panel=>panel.offsetLeft+panel.offsetWidth-panel.parentElement.offsetWidth),0);
   assert.equal(panelTop,0);
