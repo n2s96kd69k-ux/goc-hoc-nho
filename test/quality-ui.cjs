@@ -304,14 +304,14 @@ const fixtureCloud=role=>`
   const tip = items.filter({hasText:'Lấy 100 làm mốc'});
   await page.locator('#vact-catalog').waitFor({state:'hidden'});
   const benchWidth = await bench.evaluate(element => element.offsetWidth);
-  const toggleBox = await catalogToggle.boundingBox();
+
   await catalogToggle.press('Enter');
   assert.equal(await catalogToggle.isVisible(),false);
   await catalog.locator('h2').waitFor();
   const panelTop = await catalog.evaluate(element => element.offsetTop);
   const panelBox = await catalog.boundingBox();
   assert.ok(panelBox.x > (await bench.boundingBox()).x);
-  assert.ok(Math.abs(panelBox.x+panelBox.width-toggleBox.x-toggleBox.width)<2);
+  assert.equal(await catalog.evaluate(panel=>panel.offsetLeft+panel.offsetWidth-panel.parentElement.offsetWidth),0);
   assert.equal(panelTop,0);
   assert.equal(await bench.evaluate(element => element.offsetWidth),benchWidth);
   assert.equal(await search.evaluate(input => document.activeElement === input),true);
@@ -322,6 +322,35 @@ const fixtureCloud=role=>`
   await bench.getByRole('heading').click();
   await page.locator('#vact-catalog').waitFor({state:'hidden'});
 
+  const surfaceCanvas = bench.locator('.vact-board-canvas');
+  const savedBoard = () => page.evaluate(() => JSON.parse(localStorage.getItem('goc-hoc-nho.vact-board.v1')));
+  const drawButton = name => bench.getByRole('button',{name,exact:true});
+  const boardBox = await surfaceCanvas.boundingBox();
+  await page.mouse.move(boardBox.x+45,boardBox.y+44);
+  await page.mouse.down();
+  await page.mouse.move(boardBox.x+200,boardBox.y+80,{steps:8});
+  await page.mouse.up();
+  assert.equal((await savedBoard()).objects[0].kind,'pen');
+  await drawButton('Hoàn tác').click();
+  assert.equal((await savedBoard()).objects.length,0);
+  await drawButton('Làm lại').click();
+  assert.equal((await savedBoard()).objects.length,1);
+  await drawButton('Cài đặt bảng').click();
+  const boardSettings = bench.getByRole('region',{name:'Cài đặt bảng trắng'});
+  await boardSettings.getByRole('button',{name:'Ô vuông',exact:true}).click();
+  assert.equal((await savedBoard()).background,'grid');
+  await boardSettings.getByRole('button',{name:'Kanban',exact:true}).click();
+  assert.ok((await savedBoard()).objects.some(item=>item.text==='Cần làm'));
+  await drawButton('Cài đặt bảng').click();
+  await drawButton('Thêm chữ').click();
+  await surfaceCanvas.click({position:{x:95,y:138}});
+  await bench.getByLabel('Chữ trên bảng').fill('Nhớ kiểm tra miền xác định');
+  await drawButton('Chèn').click();
+  assert.ok((await savedBoard()).objects.some(item=>item.text==='Nhớ kiểm tra miền xác định'));
+  await surfaceCanvas.press('Control+z');
+  assert.ok(!(await savedBoard()).objects.some(item=>item.text==='Nhớ kiểm tra miền xác định'));
+
+  await drawButton('Ghi chú').click();
   const note = bench.getByLabel('Ghi chú tạm');
   await note.fill('Nháp: kiểm tra phần trăm');
   await bench.getByRole('button',{name:'Lưu',exact:true}).click();
@@ -405,6 +434,8 @@ const fixtureCloud=role=>`
   await practiceHeading.waitFor();
   assert.equal(await menu.getAttribute('aria-expanded'), 'false');
   await page.locator('#vact-catalog').waitFor({state:'hidden'});
+  assert.equal((await savedBoard()).background,'grid');
+  await drawButton('Ghi chú').click();
   assert.equal(await note.inputValue(),'Nháp: kiểm tra phần trăm');
   await bench.getByRole('button',{name:'Xóa',exact:true}).click();
   assert.equal(await note.inputValue(),'');
@@ -466,7 +497,7 @@ const fixtureCloud=role=>`
   for (const [path, selector] of [
     ['/', '.day-card'], ['/week', '.day-card'], ['/subjects', '.subject-card'],
     ['/pomodoro', '.pomo-card'], ['/goals', '#goal-form'], ['/stats', '.chart-grid .paper'],
-    ['/room', '.room-panel'], ['/practice', '#vact-workbench'],
+    ['/room', '.room-panel'], ['/practice', '.vact-board-toolbar'],
   ]) {
     assert.equal(await background(await openRoute(path, selector)), surface, `Dark surface for ${path}`);
   }

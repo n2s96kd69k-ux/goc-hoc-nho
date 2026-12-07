@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils.js';
 import { methods } from '../vact/methods.js';
 import { sections, kinds } from '../vact/catalog.js';
 import { itemDetail } from '../vact/detail.js?v=vact-workbench';
-import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-workbench';
+import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-whiteboard';
 import { plainContent } from '../vact/format.js?v=vact-format-2';
 import { listPublishedContent } from '../vact/firestore.js';
 
@@ -101,7 +101,7 @@ export function renderPractice(root) {
   const detail = root.querySelector('#vact-detail');
   const bench = root.querySelector('#vact-workbench');
   const benchTitle = root.querySelector('#vact-workbench-title');
-  bindWorkbench(bench);
+  bindWorkbench(bench, catalogEvents.signal);
   const list = root.querySelector('#vact-results');
   const loadStatus = root.querySelector('#vact-load-status');
   const items = [];
