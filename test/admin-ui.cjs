@@ -175,7 +175,7 @@ const fixtureService=`
     await catalog.getByLabel('Tìm trong danh mục').fill('tinh nhanh');
     const entry = catalog.getByRole('button',{name:/Tính nhanh/});
     await entry.click();
-    assert.equal(await catalog.isVisible(),false);
+    await page.locator('#vact-catalog').waitFor({state:'hidden'});
     await page.locator('#vact-detail #vact-detail-title').filter({hasText:'Tính nhanh <b>tỉ lệ</b>'}).waitFor();
     assert.equal(await page.locator('#vact-detail b').count(),0);
     const publishedColor = page.locator('#vact-detail [data-vact-tone="color"]');

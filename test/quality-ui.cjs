@@ -302,14 +302,17 @@ const fixtureCloud=role=>`
   const bench = page.locator('#vact-workbench');
   const detailTitle = reader.locator('h2');
   const tip = items.filter({hasText:'Lấy 100 làm mốc'});
-  assert.equal(await catalog.isVisible(),false);
+  await page.locator('#vact-catalog').waitFor({state:'hidden'});
   const benchWidth = await bench.evaluate(element => element.offsetWidth);
-  await catalogToggle.press('Enter');
-  const panelBox = await catalog.boundingBox();
   const toggleBox = await catalogToggle.boundingBox();
+  await catalogToggle.press('Enter');
+  assert.equal(await catalogToggle.isVisible(),false);
+  await catalog.locator('h2').waitFor();
+  const panelTop = await catalog.evaluate(element => element.offsetTop);
+  const panelBox = await catalog.boundingBox();
   assert.ok(panelBox.x > (await bench.boundingBox()).x);
   assert.ok(Math.abs(panelBox.x+panelBox.width-toggleBox.x-toggleBox.width)<2);
-  assert.ok(panelBox.y >= toggleBox.y+toggleBox.height);
+  assert.equal(panelTop,0);
   assert.equal(await bench.evaluate(element => element.offsetWidth),benchWidth);
   assert.equal(await search.evaluate(input => document.activeElement === input),true);
   await page.keyboard.press('Escape');
@@ -317,7 +320,7 @@ const fixtureCloud=role=>`
   assert.equal(await catalogToggle.evaluate(button => document.activeElement === button),true);
   await catalogToggle.click();
   await bench.getByRole('heading').click();
-  assert.equal(await catalog.isVisible(),false);
+  await page.locator('#vact-catalog').waitFor({state:'hidden'});
 
   const note = bench.getByLabel('Ghi chú tạm');
   await note.fill('Nháp: kiểm tra phần trăm');
@@ -366,7 +369,7 @@ const fixtureCloud=role=>`
   await tip.focus();
   await page.keyboard.press('Enter');
   assert.match(await page.locator('#vact-results [aria-current]').textContent(),/Lấy 100 làm mốc/);
-  assert.equal(await catalog.isVisible(),false);
+  await page.locator('#vact-catalog').waitFor({state:'hidden'});
   assert.equal(await detailTitle.textContent(), 'Lấy 100 làm mốc');
   for (const label of ['Dấu hiệu nhận biết', 'Cách làm nhanh', 'Điều kiện áp dụng', 'Lỗi dễ gặp', 'Ví dụ']) {
     await reader.getByText(label, {exact:true}).waitFor();
@@ -391,7 +394,7 @@ const fixtureCloud=role=>`
   assert.equal(await tip.count(), 0);
   const viet = items.filter({hasText:'Dùng tổng và tích để bỏ qua bước giải nghiệm'});
   await viet.click();
-  assert.equal(await catalog.isVisible(),false);
+  await page.locator('#vact-catalog').waitFor({state:'hidden'});
   assert.equal(await detailTitle.textContent(), 'Dùng tổng và tích để bỏ qua bước giải nghiệm');
 
   await page.setViewportSize({width:320,height:720});
@@ -401,7 +404,7 @@ const fixtureCloud=role=>`
   await practiceLink.click();
   await practiceHeading.waitFor();
   assert.equal(await menu.getAttribute('aria-expanded'), 'false');
-  assert.equal(await catalog.isVisible(),false);
+  await page.locator('#vact-catalog').waitFor({state:'hidden'});
   assert.equal(await note.inputValue(),'Nháp: kiểm tra phần trăm');
   await bench.getByRole('button',{name:'Xóa',exact:true}).click();
   assert.equal(await note.inputValue(),'');

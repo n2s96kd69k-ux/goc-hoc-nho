@@ -41,7 +41,7 @@ export function renderPractice(root) {
             <span>Danh mục V-ACT</span>
             <svg class="vact-catalog-chevron" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
           </button>
-          <section class="paper vact-catalog" id="vact-catalog" aria-labelledby="vact-catalog-title" hidden>
+          <section class="paper vact-catalog" id="vact-catalog" aria-labelledby="vact-catalog-title" inert>
             <div class="vact-catalog-head">
               <h2 id="vact-catalog-title">Danh mục V-ACT</h2>
               <button class="vact-catalog-close" type="button" aria-label="Đóng danh mục">×</button>
@@ -115,19 +115,19 @@ export function renderPractice(root) {
   const closeCatalog = catalog.querySelector('.vact-catalog-close');
 
   function setCatalog(open, focusTarget) {
-    catalog.hidden = !open;
+    catalog.inert = !open;
     toggle.setAttribute('aria-expanded', String(open));
     focusTarget?.focus({preventScroll: true});
   }
 
-  toggle.onclick = event => setCatalog(catalog.hidden, catalog.hidden ? (event.detail ? closeCatalog : search) : toggle);
+  toggle.onclick = event => setCatalog(catalog.inert, catalog.inert ? (event.detail ? closeCatalog : search) : toggle);
   closeCatalog.onclick = () => setCatalog(false, toggle);
   const eventOptions = {signal: catalogEvents.signal};
   document.addEventListener('pointerdown', event => {
-    if (!catalog.hidden && !catalog.contains(event.target) && !toggle.contains(event.target)) setCatalog(false);
+    if (!catalog.inert && !catalog.contains(event.target) && !toggle.contains(event.target)) setCatalog(false);
   }, eventOptions);
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !catalog.hidden && !event.defaultPrevented) {
+    if (event.key === 'Escape' && !catalog.inert && !event.defaultPrevented) {
       event.preventDefault();
       setCatalog(false, toggle);
     }
