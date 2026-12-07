@@ -1,7 +1,7 @@
 import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates, pixelsPerCm } from './board-model.js?v=vact-ruler-length';
 import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-length';
 
-import { bindDocuments } from './document-panel.js?v=vact-documents-3';
+import { bindDocuments } from './document-panel.js?v=vact-document-tools';
 
 const templateKey = 'goc-hoc-nho.vact-board-templates.v1';
 
@@ -358,6 +358,21 @@ export function bindWhiteboard(root, signal) {
   for (const button of root.querySelectorAll('[data-ink]')) button.onclick=()=>palette(button.dataset.ink);
   for (const button of root.querySelectorAll('[data-zoom]')) button.onclick=()=>zoom(Number(button.dataset.zoom));
   q('[data-reset-view]').onclick=()=>{Object.assign(view,{x:0,y:0,zoom:documentPage?minimumZoom():1});updateView();};
+  const fitWidth=q('[data-fit-width]');
+  fitWidth.onclick=()=>{
+    Object.assign(view,{x:0,y:0,zoom:Math.max(1,pixels.width-24)/worldWidth});
+    updateView();
+  };
+  canvas.addEventListener('wheel',event=>{
+    if (!documentPage || active || event.ctrlKey || event.metaKey) return;
+    const multiplier=event.deltaMode===1?16:event.deltaMode===2?pixels.height:1;
+    const next=clamp(view.y+event.deltaY*multiplier/view.zoom,0,Math.max(0,worldHeight-pixels.height/view.zoom));
+    if(next!==view.y && worldHeight>pixels.height/view.zoom) {
+      event.preventDefault();
+      view.y=next;
+      updateView();
+    }
+  },{passive:false,signal});
   undoButton.onclick=()=>history(past,future);
   redoButton.onclick=()=>history(future,past);
 
@@ -474,6 +489,7 @@ export function bindWhiteboard(root, signal) {
       button.setAttribute('aria-pressed',String(button.dataset.background===board.background));
     }
     root.toggleAttribute('data-document-open',!!page);
+    fitWidth.hidden=!page;
     Object.assign(view,{x:0,y:0,zoom:page?minimumZoom():1});
     updateView();
   }

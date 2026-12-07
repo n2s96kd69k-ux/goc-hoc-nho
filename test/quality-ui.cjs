@@ -525,6 +525,15 @@ const fixtureCloud=role=>`
   await bench.locator('[data-doc-file]').setInputFiles({name:'vact-test.pdf',mimeType:'application/pdf',buffer:Buffer.from(sourcePdf)});
   try { await page.locator('#vact-workbench[data-document-open]').waitFor({timeout:45000}); }
   catch (error) {throw new Error(`PDF import failed: ${await page.locator('[data-board-status]').textContent()}`,{cause:error});}
+  assert.equal(await bench.locator('.vact-document-tools').evaluate(group=>{
+    const importer=group.querySelector('[data-doc-import]');
+    const pages=group.querySelector('[data-doc-pages]');
+    return importer.scrollWidth<=importer.clientWidth &&
+      importer.getBoundingClientRect().right<pages.getBoundingClientRect().left;
+  }),true);
+  const oldZoom=await bench.locator('[data-reset-view]').textContent();
+  await drawButton('Vừa ngang').click();
+  assert.ok(parseInt(await bench.locator('[data-reset-view]').textContent(),10)>parseInt(oldZoom,10));
   await docToggle.click();
   await docPanel.getByRole('button',{name:'Trang 1',exact:true}).waitFor();
   assert.equal(await docPanel.locator('[data-page]').count(),2);
@@ -536,16 +545,24 @@ const fixtureCloud=role=>`
   await boardText.press('Enter');
   await page.locator('[data-board-status]').filter({hasText:'Đã lưu ghi chú'}).waitFor();
   const marks=await page.evaluate(async ()=>{
-    const {loadWorkspaceState,loadAnnotations}=await import('/js/vact/document-storage.js?v=vact-documents-3');
+    const {loadWorkspaceState,loadAnnotations}=await import('/js/vact/document-storage.js?v=vact-document-tools');
     const {id}=await loadWorkspaceState();
-    return [await loadAnnotations(id,0) || [],await loadAnnotations(id,1) || []];
+    return {id,first:await loadAnnotations(id,0) || [],second:await loadAnnotations(id,1) || []};
   });
-  assert.equal(marks[0].length,0);
-  assert.equal(marks[1].at(-1).text,'Ghi chú chỉ ở trang hai');
+  assert.equal(marks.first.length,0);
+  assert.equal(marks.second.at(-1).text,'Ghi chú chỉ ở trang hai');
   await docToggle.click();
   await docPanel.getByRole('button',{name:'Về bảng nháp',exact:true}).click();
   assert.equal(await bench.getAttribute('data-document-open'),null);
   assert.equal((await savedBoard()).background,'grid');
+  await docToggle.click();
+  await docPanel.getByRole('button',{name:'Mở tài liệu',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[data-doc-pages]')?.textContent==='Trang 2/2');
+  await docToggle.click();
+  page.once('dialog',dialog=>dialog.dismiss());
+  await docPanel.getByRole('button',{name:'Xóa tài liệu',exact:true}).click();
+  assert.equal(await bench.getAttribute('data-document-open'),'');
+  await docPanel.getByRole('button',{name:'Về bảng nháp',exact:true}).click();
   for (const extension of ['docx','pptx']) {
     const fixture=path.join(__dirname,'fixtures','vact',`hai-trang.${extension}`);
     await bench.locator('[data-doc-file]').setInputFiles(fixture);
@@ -566,7 +583,20 @@ const fixtureCloud=role=>`
     }
     await docPanel.getByRole('button',{name:'Về bảng nháp',exact:true}).click();
   }
-  console.log('PASS: PDF, Word and PowerPoint import, rendered thumbnails, separate annotations and scratch board restoration');
+  await docToggle.click();
+  const savedDocuments=docPanel.getByLabel('Tài liệu đã lưu');
+  await savedDocuments.selectOption(marks.id);
+  await docPanel.locator('[data-doc-name]').filter({hasText:'vact-test.pdf'}).waitFor();
+  page.once('dialog',dialog=>dialog.accept());
+  await docPanel.getByRole('button',{name:'Xóa tài liệu',exact:true}).click();
+  await docPanel.getByText('Đã xóa tài liệu và ghi chú đã lưu.',{exact:true}).waitFor();
+  assert.equal(await bench.getAttribute('data-document-open'),null);
+  assert.deepEqual(await page.evaluate(async id=>{
+    const {loadDocument,loadLibrary,loadAnnotations}=await import('/js/vact/document-storage.js?v=vact-document-tools');
+    return {document:await loadDocument(id) ?? null,marks:await loadAnnotations(id,1) ?? null,other:(await loadLibrary()).length};
+  },marks.id),{document:null,marks:null,other:2});
+  await docPanel.getByRole('button',{name:'Đóng danh sách trang',exact:true}).click();
+  console.log('PASS: document toolbar spacing, fit width, reopen saved page and delete one document with confirmation');
   await page.evaluate(() => { location.hash = '/'; });
   await page.locator('#today-bar').waitFor();
   console.log('PASS: V-ACT catalog and reader, independent categories, search, keyboard selection and 320px layout');

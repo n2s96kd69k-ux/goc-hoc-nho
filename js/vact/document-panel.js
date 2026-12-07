@@ -1,4 +1,4 @@
-import { loadDocument, loadLibrary, loadWorkspaceState, loadAnnotations, saveAnnotations, saveWorkspaceState, storeDocument } from './document-storage.js?v=vact-documents-3';
+import { loadDocument, loadLibrary, loadWorkspaceState, loadAnnotations, saveAnnotations, saveWorkspaceState, storeDocument, deleteDocument } from './document-storage.js?v=vact-document-tools';
 import { drawObject } from './board-paint.js?v=vact-ruler-cm';
 
 async function decodePage(blob) {
@@ -27,10 +27,12 @@ export function bindDocuments(root, signal, {message, showPage, showScratch, get
   const caption=q('[data-doc-name]');
   const commands=q('.vact-document-commands');
   const save=q('[data-doc-save]');
+  const open=q('[data-doc-open]');
+  const remove=q('[data-doc-delete]');
   const pdf=q('[data-doc-pdf]');
   const scratch=q('[data-doc-scratch]');
   const panelStatus=q('[data-doc-status]');
-  let doc=null, image=null, index=-1, urls=[], version=0, busy=false;
+  let doc=null, image=null, index=-1, lastPage=0, urls=[], version=0, busy=false;
   const pendingMarks=new Map();
   const markKey=(id,page)=>`${id}:${page}`;
 
@@ -58,6 +60,7 @@ export function bindDocuments(root, signal, {message, showPage, showScratch, get
     }
     caption.textContent=doc ? `${doc.name} · ${doc.pages.length} trang` : 'Chưa mở tài liệu.';
     toggle.textContent=index>=0 ? `Trang ${index+1}/${doc.pages.length}` : 'Các trang';
+    open.hidden=index>=0;
     save.disabled=index<0;
     scratch.disabled=index<0;
   }
@@ -108,7 +111,7 @@ export function bindDocuments(root, signal, {message, showPage, showScratch, get
     if (signal.aborted || current!==version) {bitmap.close?.();return;}
     const changed=doc?.id!==document.id;
     doc=document;
-    index=page;
+    index=lastPage=page;
     image?.close?.();
     image=bitmap;
     showPage({image,width:entry.width,height:entry.height},objects ?? []);
@@ -204,6 +207,35 @@ export function bindDocuments(root, signal, {message, showPage, showScratch, get
       if (selected && !signal.aborted && current===version) await openPage(selected,0);
     } catch {if(!signal.aborted)report('Chưa đọc được tài liệu đã lưu.');}
   };
+  open.onclick=async()=>{
+    if (!doc || busy) return;
+    try {
+      await openPage(doc,lastPage);
+      if (!signal.aborted) {showPanel(false,true);report('');}
+    } catch {if(!signal.aborted)report('Chưa mở lại được tài liệu. Hãy thử lại.');}
+  };
+  remove.onclick=async()=>{
+    if (!doc || busy || !window.confirm(`Xóa “${doc.name}” và toàn bộ ghi chú của tài liệu này trên trình duyệt?`)) return;
+    const id=doc.id;
+    busy=true;
+    remove.disabled=true;
+    ++version;
+    try {
+      await deleteDocument(id);
+      if(signal.aborted)return;
+      if (index>=0) showScratch();
+      image?.close?.();
+      image=null;
+      index=-1;
+      lastPage=0;
+      doc=null;
+      for (const key of pendingMarks.keys()) if(key.startsWith(id+':'))pendingMarks.delete(key);
+      buildPages();
+      await refreshLibrary();
+      report('Đã xóa tài liệu và ghi chú đã lưu.');
+    } catch {if(!signal.aborted)report('Chưa xóa được tài liệu. Hãy thử lại.');}
+    finally {remove.disabled=false;busy=false;}
+  };
   scratch.onclick=returnToScratch;
   save.onclick=()=>savePage(getObjects());
 
@@ -248,7 +280,7 @@ export function bindDocuments(root, signal, {message, showPage, showScratch, get
     const saved=await loadDocument(state.id);
     if (!saved || signal.aborted || startup!==version) return;
     if (state.active) await openPage(saved,state.page,{remember:false});
-    else {doc=saved;library.value=doc.id;buildPages();}
+    else {doc=saved;lastPage=state.page;library.value=doc.id;buildPages();}
   }).catch(()=>{if(!signal.aborted)report('Không mở được kho tài liệu trên trình duyệt này.');});
   return {savePage,returnToScratch};
 }

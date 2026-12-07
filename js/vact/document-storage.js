@@ -56,4 +56,24 @@ export async function storeDocument(doc) {
 }
 
 export const loadAnnotations=(id,page)=>transaction(['annotations'],'readonly',tx=>tx.objectStore('annotations').get([id,page]));
-export const saveAnnotations=(id,page,objects)=>transaction(['annotations'],'readwrite',tx=>tx.objectStore('annotations').put(objects,[id,page]));
+export function saveAnnotations(id,page,objects) {
+  return transaction(['workspace','annotations'],'readwrite',tx=>{
+    const key=tx.objectStore('workspace').getKey(id);
+    key.onsuccess=()=>{
+      if (key.result===undefined) tx.abort();
+      else tx.objectStore('annotations').put(objects,[id,page]);
+    };
+  });
+}
+
+export function deleteDocument(id) {
+  return transaction(['workspace','annotations'],'readwrite',tx=>{
+    const workspace=tx.objectStore('workspace');
+    workspace.delete(id);
+    const library=workspace.get('library');
+    library.onsuccess=()=>workspace.put((library.result || []).filter(entry=>entry.id!==id),'library');
+    const state=workspace.get('state');
+    state.onsuccess=()=>{if (state.result?.id===id) workspace.delete('state');};
+    tx.objectStore('annotations').delete(IDBKeyRange.bound([id,0],[id,Number.MAX_SAFE_INTEGER]));
+  });
+}

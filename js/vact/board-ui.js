@@ -57,9 +57,11 @@ export const boardToolbar = `
         <p class="muted small" data-doc-name>Chưa mở tài liệu.</p>
         <label class="field" hidden><span>Tài liệu đã lưu</span><select data-doc-library></select></label>
         <div class="vact-document-commands" hidden>
+          <button type="button" class="btn btn-soft btn-sm" data-doc-open>Mở tài liệu</button>
           <button type="button" class="btn btn-soft btn-sm" data-doc-scratch>Về bảng nháp</button>
           <button type="button" class="btn btn-soft btn-sm" data-doc-save>Lưu ghi chú</button>
           <button type="button" class="btn btn-primary btn-sm" data-doc-pdf>Tải PDF</button>
+          <button type="button" class="btn btn-soft btn-sm" data-doc-delete>Xóa tài liệu</button>
         </div>
         <p class="muted small" data-doc-status role="status"></p>
         <ul class="vact-document-page-list" data-doc-page-list></ul>
@@ -86,6 +88,7 @@ export const boardSurface = panels => `
       <button type="button" data-zoom="-1" aria-label="Thu nhỏ">−</button>
       <button type="button" data-reset-view aria-label="Về vị trí ban đầu">100%</button>
       <button type="button" data-zoom="1" aria-label="Phóng to">+</button>
+      <button type="button" data-fit-width hidden>Vừa ngang</button>
     </div>
     <canvas class="vact-board-map" width="140" height="94" aria-label="Bản đồ tổng quan" tabindex="0"></canvas>
     <div id="vact-board-emoji" class="vact-board-pane vact-board-emoji" hidden>
