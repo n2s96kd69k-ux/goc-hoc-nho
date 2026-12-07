@@ -306,7 +306,7 @@ const fixtureCloud=role=>`
   assert.equal(await catalogToggle.evaluate(button=>!!button.closest('.vact-board-toolbar')),true);
   const noteShortcut=bench.getByRole('button',{name:'Ghi chú',exact:true});
   assert.equal(await noteShortcut.evaluate(button=>getComputedStyle(button).backgroundColor),await bench.locator('.vact-board-toolbar').evaluate(toolbar=>getComputedStyle(toolbar).backgroundColor));
-  assert.ok(await bench.evaluate(element=>element.getBoundingClientRect().top-document.querySelector('.app-header').getBoundingClientRect().bottom)<12);
+  assert.equal(await page.locator('#main').evaluate(element=>getComputedStyle(element).paddingTop),'6px');
   const benchWidth = await bench.evaluate(element => element.offsetWidth);
 
   await catalogToggle.press('Enter');
