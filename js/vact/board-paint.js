@@ -1,5 +1,7 @@
 import { boardSize, objectBounds } from './board-model.js?v=vact-board-text';
 
+const cmFormatter = new Intl.NumberFormat('vi-VN', {minimumFractionDigits:2,maximumFractionDigits:2});
+
 export function drawBackground(ctx, kind, dark) {
   const {width,height}=boardSize;
   ctx.fillStyle = dark ? '#24202c' : '#fffdf9';
@@ -73,7 +75,8 @@ export function drawObject(ctx, item, dark) {
     ctx.stroke();
     if (kind==='ruler') {
       ctx.font='13px Nunito, sans-serif';
-      ctx.fillText(`${Math.round(Math.hypot(endX-x,endY-y))} px`,(x+endX)/2,(y+endY)/2-6);
+      const centimeters = Math.hypot(endX-x,endY-y) * 2.54 / 96;
+      ctx.fillText(`${cmFormatter.format(centimeters)} cm`,(x+endX)/2,(y+endY)/2-6);
     }
   }
   ctx.restore();

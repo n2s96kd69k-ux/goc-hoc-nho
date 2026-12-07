@@ -1,5 +1,5 @@
 import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates } from './board-model.js?v=vact-board-text';
-import { drawBackground, drawObject } from './board-paint.js?v=vact-board-text';
+import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-cm';
 
 const templateKey = 'goc-hoc-nho.vact-board-templates.v1';
 const {width:worldWidth,height:worldHeight} = boardSize;
@@ -137,7 +137,8 @@ export function bindWhiteboard(root, signal) {
 
   function point(event) {
     const box=canvas.getBoundingClientRect();
-    return [Math.round((event.clientX-box.left)/view.zoom+view.x),Math.round((event.clientY-box.top)/view.zoom+view.y)];
+    const coordinates = [(event.clientX-box.left)/view.zoom+view.x, (event.clientY-box.top)/view.zoom+view.y];
+    return tool==='ruler' ? coordinates : coordinates.map(Math.round);
   }
   function selectTool(next) {
     tool=next;
@@ -208,7 +209,7 @@ export function bindWhiteboard(root, signal) {
     if (active && active.id!==event.pointerId) return;
     const current=point(event);
     cursor=current;
-    q('[data-coordinate]').textContent=`X: ${current[0]} · Y: ${current[1]}`;
+    q('[data-coordinate]').textContent=`X: ${Math.round(current[0])} · Y: ${Math.round(current[1])}`;
     if (!active && cursorMode!=='brush') return;
     if (active) {
       const [x,y]=active.start;
