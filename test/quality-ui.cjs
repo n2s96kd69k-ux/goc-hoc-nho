@@ -1,7 +1,31 @@
 const {chromium,firefox,webkit}=require('playwright');
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..');
-const server=http.createServer((req,res)=>{const p=path.resolve(root,'.'+(req.url.split('?')[0]==='/'?'/index.html':req.url.split('?')[0]));if(!p.startsWith(root+'/'))return res.writeHead(403).end();fs.readFile(p,(e,d)=>{if(e)return res.writeHead(404).end();res.setHeader('Content-Type',/\.m?js$/.test(p)?'application/javascript':p.endsWith('.css')?'text/css':p.endsWith('.wasm')?'application/wasm':'text/html');res.end(d);});});
+const inkFixture = '/test-api/vact/recognize';
+let inkRequests = 0;
+const server=http.createServer(async (req,res)=>{
+ const pathname=req.url.split('?')[0];
+ if (pathname === inkFixture) {
+  assert.equal(req.method,'POST');
+  assert.equal(req.headers.authorization,'Bearer student-test-token');
+  assert.equal(req.headers['content-type'],'image/png');
+  const chunks=[];
+  for await (const chunk of req) chunks.push(chunk);
+  const image=Buffer.concat(chunks);
+  assert.equal(image.subarray(1,4).toString(),'PNG');
+  assert.ok(image.readUInt32BE(16) < 1500);
+  return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
+   ok:true,result:{text:++inkRequests === 1 ? '' : 'Chữ nhận dạng'},
+  }));
+ }
+ const p=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
+ if(!p.startsWith(root+'/'))return res.writeHead(403).end();
+ fs.readFile(p,(e,d)=>{
+  if(e)return res.writeHead(404).end();
+  res.setHeader('Content-Type',/\.m?js$/.test(p)?'application/javascript':p.endsWith('.css')?'text/css':p.endsWith('.wasm')?'application/wasm':'text/html');
+  res.end(d);
+ });
+});
 const fixtureCloud=role=>`
  let access={uid:'admin',role:'${role}',status:'active',ready:true,owner:true,adminCredits:0};const listeners=new Set();const authListeners=new Set();
  let user={uid:'admin',email:'admin@example.test',displayName:'Admin',getIdToken:async()=> 'student-test-token'};
@@ -56,16 +80,10 @@ const fixtureCloud=role=>`
   `}));
   const url='http://127.0.0.1:'+server.address().port;
   await page.route('https://fonts.**/**',r=>r.abort());
-  let inkRequests = 0;
-  await page.route('https://dark-tooth-7030.n2s96kd69k.workers.dev/api/vact/recognize',route => {
-    const request = route.request();
-    assert.equal(request.headers().authorization,'Bearer student-test-token');
-    assert.equal(request.headers()['content-type'],'image/png');
-    const image = request.postDataBuffer();
-    assert.equal(image.subarray(1,4).toString(),'PNG');
-    assert.ok(image.readUInt32BE(16) < 1500);
-    return route.fulfill({json:{ok:true,result:{text:++inkRequests === 1 ? '' : 'Chữ nhận dạng'}}});
-  });
+  await page.addInitScript(({worker,fixture}) => {
+    const nativeFetch = window.fetch.bind(window);
+    window.fetch = (input, options) => nativeFetch(input === worker ? fixture : input, options);
+  }, {worker:'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/vact/recognize',fixture:inkFixture});
   const deferredPages = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
@@ -366,6 +384,7 @@ const fixtureCloud=role=>`
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
   await drawButton('Chuyển thành chữ').click();
   await page.waitForFunction(()=>JSON.parse(localStorage.getItem('goc-hoc-nho.vact-board.v1')).objects[0].text==='Chữ nhận dạng');
+  assert.equal(inkRequests,2);
   assert.equal(await bench.getByLabel('Chữ nhận dạng').count(),0);
   await drawButton('Hoàn tác').click();
   assert.equal((await savedBoard()).objects[0].kind,'pen');
