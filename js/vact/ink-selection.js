@@ -1,30 +1,21 @@
+import { objectBounds } from './board-model.js?v=vact-ruler-length';
 import { drawObject } from './board-paint.js?v=vact-ruler-length';
 
 export const inkControls = `
   <div class="vact-ink-menu paper" hidden>
     <button type="button" class="btn btn-soft btn-sm" data-ink-convert>Chuyển thành chữ</button>
-  </div>
-  <form class="vact-board-editor vact-ink-editor" hidden>
-    <label class="field"><span>Chữ nhận dạng</span><textarea rows="4" maxlength="280" required></textarea></label>
-    <p class="small muted" role="status" data-ink-status></p>
-    <button class="btn btn-primary btn-sm" type="submit">Thay chữ</button>
-    <button class="btn btn-soft btn-sm" type="button" data-ink-cancel>Hủy</button>
-  </form>`;
+  </div>`;
 
-export function bindInkSelection(stage,{getBoard,replace,render,message,onOpen},signal) {
+export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal) {
   const menu=stage.querySelector('.vact-ink-menu');
-  const form=stage.querySelector('.vact-ink-editor');
-  const input=form.querySelector('textarea');
-  const status=form.querySelector('[data-ink-status]');
-  const submit=form.querySelector('[type=submit]');
-  let rect, strokes=[], original, generation=0;
+  let rect, strokes=[], original, generation=0, recognizing=false;
   const hideMenu=()=>{menu.hidden=true;};
   function reset() {
     generation++;
     rect=null;
     strokes=[];
     original=null;
-    form.hidden=true;
+    recognizing=false;
     hideMenu();
   }
   function setRect(start,end) {
@@ -39,7 +30,7 @@ export function bindInkSelection(stage,{getBoard,replace,render,message,onOpen},
     if(!strokes.length) {reset();message('Khoanh trọn các nét bút muốn chuyển thành chữ.');}
   }
   function showMenu(point,clientX,clientY) {
-    if (!strokes.length || original!==getBoard()) return false;
+    if (recognizing || !strokes.length || original!==getBoard()) return false;
     const [x,y,w,h]=rect;
     if(point && (point[0]<x || point[0]>x+w || point[1]<y || point[1]>y+h))return false;
     const box=stage.getBoundingClientRect();
@@ -52,10 +43,16 @@ export function bindInkSelection(stage,{getBoard,replace,render,message,onOpen},
   document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))hideMenu();},{signal});
   menu.querySelector('button').onclick=async()=>{
     hideMenu();
-    if (!rect || original!==getBoard()) return;
+    if (recognizing || !rect || original!==getBoard()) return;
     onOpen();
     const current=++generation;
-    const [x,y,w,h]=rect;
+    recognizing=true;
+    message('Đang chuyển nét viết thành chữ…');
+    const bounds=strokes.map(objectBounds);
+    const x=Math.min(...bounds.map(([left])=>left));
+    const y=Math.min(...bounds.map(([,top])=>top));
+    const w=Math.max(...bounds.map(([left,,width])=>left+width))-x;
+    const h=Math.max(...bounds.map(([,top,,height])=>top+height))-y;
     const scale=Math.min(5,1400/Math.max(w,h));
     const canvas=document.createElement('canvas');
     canvas.width=Math.ceil(w*scale)+48;
@@ -67,39 +64,25 @@ export function bindInkSelection(stage,{getBoard,replace,render,message,onOpen},
     context.scale(scale,scale);
     context.translate(-x,-y);
     for(const stroke of strokes)drawObject(context,{...stroke,color:'#000000'},false);
-    form.hidden=false;
-    input.disabled=submit.disabled=true;
-    input.value='';
-    status.textContent='Đang đọc nét viết…';
     try {
       const {recognizeInk}=await import('./ink-ocr.js?v=vact-ink');
-      const text=await recognizeInk(canvas);
-      if(signal.aborted || current!==generation)return;
-      input.value=text.slice(0,input.maxLength);
-      status.textContent=text?'Kiểm tra chữ và dấu trước khi thay.':'Chưa đọc được nét viết. Bạn có thể nhập lại hoặc hủy.';
-    } catch {
-      if(signal.aborted || current!==generation)return;
-      status.textContent='Chưa chạy được bộ nhận dạng. Bạn có thể nhập chữ hoặc hủy.';
-    } finally {
-      if(!signal.aborted && current===generation){
-        input.disabled=submit.disabled=false;
-        input.focus({preventScroll:true});
+      const recognized=(await recognizeInk(canvas)).trim();
+      if(signal.aborted || current!==generation || original!==getBoard())return;
+      if (!recognized || recognized.length>280) {
+        message('Chưa đọc được vùng này. Hãy khoanh ít chữ hơn hoặc viết rõ nét hơn.');
+        return;
       }
+      const first=strokes[0], size=Math.max(4,first.size);
+      const text={kind:'text',color:first.color,size,points:[[x,y+Math.max(16,size*3)]],text:recognized};
+      const selected=new Set(strokes);
+      const objects=original.objects.filter(item=>!selected.has(item));
+      reset();
+      replace([...objects,text]);
+    } catch {
+      if(!signal.aborted && current===generation)message('Chưa chạy được bộ nhận dạng. Nét viết vẫn còn trên bảng.');
+    } finally {
+      if(current===generation)recognizing=false;
     }
   };
-  form.onsubmit=event=>{
-    event.preventDefault();
-    if (!input.value.trim() || !rect || original!==getBoard()) return;
-    const [x,y]=rect;
-    const first=strokes[0];
-    const text={kind:'text',color:first.color,size:Math.max(4,first.size),points:[[x,y+16]],text:input.value.trim()};
-    const selected=new Set(strokes);
-    const objects=original.objects.filter(item=>!selected.has(item));
-    reset();
-    replace([...objects,text]);
-  };
-  function cancel(){form.hidden=true;generation++;render();}
-  form.querySelector('[data-ink-cancel]').onclick=cancel;
-  form.onkeydown=event=>{if(event.key==='Escape'){event.stopPropagation();cancel();}};
-  return {reset,setRect,finish,showMenu,hideMenu, bounds:()=>rect};
+  return {reset,setRect,finish,showMenu, bounds:()=>rect};
 }

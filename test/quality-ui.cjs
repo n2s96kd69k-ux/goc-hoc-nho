@@ -354,10 +354,8 @@ const fixtureCloud=role=>`
   await page.mouse.up();
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
   await drawButton('Chuyển thành chữ').click();
-  const recognized=bench.getByLabel('Chữ nhận dạng');
-  await recognized.fill('Chữ đã sửa');
-  await drawButton('Thay chữ').click();
-  assert.equal((await savedBoard()).objects[0].text,'Chữ đã sửa');
+  await page.waitForFunction(()=>JSON.parse(localStorage.getItem('goc-hoc-nho.vact-board.v1')).objects[0].text==='Chữ nhận dạng');
+  assert.equal(await bench.getByLabel('Chữ nhận dạng').count(),0);
   await drawButton('Hoàn tác').click();
   assert.equal((await savedBoard()).objects[0].kind,'pen');
   await drawButton('Cài đặt bảng').click();

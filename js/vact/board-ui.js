@@ -1,4 +1,4 @@
-import { inkControls } from './ink-selection.js?v=vact-ink';
+import { inkControls } from './ink-selection.js?v=vact-ink-auto';
 import { backgrounds, templates } from './board-model.js?v=vact-ruler-length';
 
 const paths = {

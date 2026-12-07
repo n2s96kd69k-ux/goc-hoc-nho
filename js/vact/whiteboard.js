@@ -1,4 +1,4 @@
-import { bindInkSelection } from './ink-selection.js?v=vact-ink';
+import { bindInkSelection } from './ink-selection.js?v=vact-ink-auto';
 import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates, pixelsPerCm } from './board-model.js?v=vact-ruler-length';
 import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-length';
 
@@ -16,7 +16,7 @@ export function bindWhiteboard(root, signal) {
   const ink = bindInkSelection(stage,{
     getBoard:()=>board,
     replace:objects=>{selectTool('select');commit({...board,objects});canvas.focus({preventScroll:true});},
-    render,message,
+    message,
     onOpen:()=>root.dispatchEvent(new CustomEvent('vact:open-panel',{detail:'ink'})),
   },signal);
   const map = q('.vact-board-map'), mapCtx = map.getContext('2d');
