@@ -1,4 +1,4 @@
-import { boardSize, objectBounds } from './board-model.js?v=vact-board-text';
+import { boardSize, objectBounds, pixelsPerCm } from './board-model.js?v=vact-ruler-length';
 
 const cmFormatter = new Intl.NumberFormat('vi-VN', {minimumFractionDigits:2,maximumFractionDigits:2});
 
@@ -75,7 +75,7 @@ export function drawObject(ctx, item, dark) {
     ctx.stroke();
     if (kind==='ruler') {
       ctx.font='13px Nunito, sans-serif';
-      const centimeters = Math.hypot(endX-x,endY-y) * 2.54 / 96;
+      const centimeters = Math.hypot(endX-x,endY-y) / pixelsPerCm;
       ctx.fillText(`${cmFormatter.format(centimeters)} cm`,(x+endX)/2,(y+endY)/2-6);
     }
   }

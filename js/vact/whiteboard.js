@@ -1,5 +1,5 @@
-import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates } from './board-model.js?v=vact-board-text';
-import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-cm';
+import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates, pixelsPerCm } from './board-model.js?v=vact-ruler-length';
+import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-length';
 
 const templateKey = 'goc-hoc-nho.vact-board-templates.v1';
 const {width:worldWidth,height:worldHeight} = boardSize;
@@ -15,6 +15,8 @@ export function bindWhiteboard(root, signal) {
   const editor = q('.vact-board-editor'), input = editor.querySelector('textarea');
   const colorInput = q('input[type=color]'), sizeInput = q('input[type=range]');
   const buttons = [...root.querySelectorAll('[data-draw]')];
+  const rulerOptions = q('.vact-ruler-options');
+  const rulerInput = q('#vact-ruler-length');
   const [undoButton,redoButton] = ['undo','redo'].map(key=>q(`[data-board-action="${key}"]`));
   const view = {x:0,y:0,zoom:1};
   const past=[], future=[];
@@ -142,6 +144,7 @@ export function bindWhiteboard(root, signal) {
   }
   function selectTool(next) {
     tool=next;
+    rulerOptions.hidden=tool!=='ruler';
     selected=-1;
     for (const button of buttons) button.setAttribute('aria-pressed',String(button.dataset.draw===tool));
     canvas.dataset.tool=tool;
@@ -189,13 +192,21 @@ export function bindWhiteboard(root, signal) {
     const next=active.objects.filter(item=>!hitTest(item,current,Math.max(10,size)));
     if (next.length!==active.objects.length) {active.objects=next;active.changed=true;}
   }
+  rulerInput.oninput=()=>rulerInput.setCustomValidity('');
   canvas.onpointerdown=event=>{
     if (active || event.button!==0) return;
     const current=point(event);
     if (tool==='text') return;
+    const requested = tool==='ruler' ? rulerInput.value.trim() : '';
+    const rulerLength = Number(requested.replace(',','.')) * pixelsPerCm;
+    if (requested && (!/^\d+(?:[,.]\d{1,2})?$/.test(requested) || !(rulerLength>0) || rulerLength>Math.hypot(worldWidth,worldHeight))) {
+      rulerInput.setCustomValidity('Nhập độ dài dương vừa với bảng, tối đa hai chữ số sau dấu phẩy.');
+      rulerInput.reportValidity();
+      return;
+    }
     canvas.focus({preventScroll:true});
     canvas.setPointerCapture(event.pointerId);
-    active={id:event.pointerId,start:current,mode:tool,screen:[event.clientX,event.clientY],view:{...view},changed:false};
+    active={id:event.pointerId,start:current,mode:tool,screen:[event.clientX,event.clientY],view:{...view},changed:false,rulerLength};
     if (tool==='select') {
       selected=board.objects.findLastIndex(item=>hitTest(item,current,8/view.zoom));
       active.objects=[...board.objects];
@@ -230,6 +241,10 @@ export function bindWhiteboard(root, signal) {
             const p=point(sample), last=active.draft.points.at(-1);
             if (active.draft.points.length<1500 && Math.hypot(p[0]-last[0],p[1]-last[1])>=1) active.draft.points.push(p);
           }
+        } else if (active.rulerLength) {
+          const dx=current[0]-x, dy=current[1]-y;
+          const angle=dx || dy ? Math.atan2(dy,dx) : x+active.rulerLength<=worldWidth ? 0 : Math.PI;
+          active.draft.points=[active.start,[x+Math.cos(angle)*active.rulerLength,y+Math.sin(angle)*active.rulerLength]];
         } else active.draft.points=[active.start,current];
       }
     }
@@ -239,8 +254,16 @@ export function bindWhiteboard(root, signal) {
   canvas.onpointerup=event=>{
     if (active?.id!==event.pointerId) return;
     canvas.onpointermove(event);
-    const {draft,objects,changed}=active;
+    const {draft,objects,changed,rulerLength}=active;
     active=null;
+    if (rulerLength) {
+      const [x,y]=draft.points[1];
+      if (x<0 || y<0 || x>worldWidth || y>worldHeight) {
+        message('Đoạn thước vượt mép bảng. Hãy kéo theo hướng khác.');
+        render();
+        return;
+      }
+    }
     if (draft || changed) commit({...board,objects:draft?[...board.objects,draft]:objects});
     else render();
   };

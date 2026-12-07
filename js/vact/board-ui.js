@@ -1,4 +1,4 @@
-import { backgrounds, templates } from './board-model.js?v=vact-board-text';
+import { backgrounds, templates } from './board-model.js?v=vact-ruler-length';
 
 const paths = {
   undo:'M9 7 4 12l5 5M4 12h10a5 5 0 0 1 5 5',
@@ -47,6 +47,11 @@ export const boardToolbar = `
   </div>`;
 
 export const boardSurface = panels => `
+  <div class="vact-ruler-options" hidden>
+    <label for="vact-ruler-length">Độ dài (cm)</label>
+    <input id="vact-ruler-length" type="text" inputmode="decimal" maxlength="6" placeholder="3,54" aria-describedby="vact-ruler-hint">
+    <span id="vact-ruler-hint" class="small muted">Nhập số rồi kéo theo hướng muốn kẻ. Để trống để kéo tự do.</span>
+  </div>
   <div class="vact-board-stage">
     <canvas class="vact-board-canvas" aria-label="Bảng vẽ V-ACT. Dùng chuột, bút cảm ứng hoặc ngón tay." tabindex="0"></canvas>
     <form class="vact-board-editor" hidden>

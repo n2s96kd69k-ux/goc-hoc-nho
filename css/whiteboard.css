@@ -108,3 +108,11 @@
   .vact-board-hud span { display: none; }
   .vact-board-stage { height: max(370px, calc(100dvh - var(--header-h) - 260px)); }
 }
+
+.vact-ruler-options {
+  display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 8px;
+  padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+}
+.vact-ruler-options label { font-size: .8rem; font-weight: 800; }
+.vact-ruler-options input { width: 74px; padding: 3px 6px; }
+.vact-workbench[data-reading] .vact-ruler-options { display: none; }

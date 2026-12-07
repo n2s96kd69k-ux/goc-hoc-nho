@@ -1,5 +1,5 @@
-import { boardSurface, boardToolbar } from './board-ui.js?v=vact-board-text';
-import { bindWhiteboard } from './whiteboard.js?v=vact-ruler-cm';
+import { boardSurface, boardToolbar } from './board-ui.js?v=vact-ruler-length';
+import { bindWhiteboard } from './whiteboard.js?v=vact-ruler-length';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
 

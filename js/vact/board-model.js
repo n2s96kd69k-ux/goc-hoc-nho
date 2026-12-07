@@ -1,3 +1,4 @@
+export const pixelsPerCm = 96 / 2.54;
 export const boardSize = {width:1800,height:1200};
 export const backgrounds = {plain:'Trơn',dots:'Chấm',grid:'Ô vuông',lined:'Kẻ ngang',music:'Khuông nhạc',axes:'Tọa độ'};
 export const boardKey = 'goc-hoc-nho.vact-board.v1';
