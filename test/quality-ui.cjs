@@ -285,9 +285,9 @@ const fixtureCloud=role=>`
   const practiceLink = page.locator('#sidebar a[href="#/practice"]');
   assert.equal(await practiceLink.evaluate(link => link.previousElementSibling?.hash), '#/subjects');
   await practiceLink.click();
-  const practiceHeading = page.getByRole('heading', {name:'V-ACT',level:1,exact:true});
+  const practiceHeading = page.getByRole('heading', {name:'Bảng nháp',level:1,exact:true});
   await practiceHeading.waitFor();
-  await page.getByRole('heading', {name:'Ngân hàng mẹo và phương pháp giải nhanh',level:2}).waitFor();
+  assert.equal(await page.getByText('Ngân hàng mẹo và phương pháp giải nhanh',{exact:true}).count(),0);
   assert.equal(await practiceLink.getAttribute('aria-current'), 'page');
   assert.ok(deferredPages.includes('/js/pages/practice.js'));
   assert.ok(deferredPages.includes('/js/vact/methods.js'));
@@ -303,6 +303,10 @@ const fixtureCloud=role=>`
   const detailTitle = reader.locator('h2');
   const tip = items.filter({hasText:'Lấy 100 làm mốc'});
   await page.locator('#vact-catalog').waitFor({state:'hidden'});
+  assert.equal(await catalogToggle.evaluate(button=>!!button.closest('.vact-board-toolbar')),true);
+  const noteShortcut=bench.getByRole('button',{name:'Ghi chú',exact:true});
+  assert.equal(await noteShortcut.evaluate(button=>getComputedStyle(button).backgroundColor),await bench.locator('.vact-board-toolbar').evaluate(toolbar=>getComputedStyle(toolbar).backgroundColor));
+  assert.ok(await bench.evaluate(element=>element.getBoundingClientRect().top-document.querySelector('.app-header').getBoundingClientRect().bottom)<12);
   const benchWidth = await bench.evaluate(element => element.offsetWidth);
 
   await catalogToggle.press('Enter');
@@ -319,7 +323,7 @@ const fixtureCloud=role=>`
   assert.equal(await catalogToggle.getAttribute('aria-expanded'),'false');
   assert.equal(await catalogToggle.evaluate(button => document.activeElement === button),true);
   await catalogToggle.click();
-  await bench.getByRole('heading').click();
+  await bench.getByRole('heading',{name:'Bảng nháp',exact:true}).click();
   await page.locator('#vact-catalog').waitFor({state:'hidden'});
 
   const surfaceCanvas = bench.locator('.vact-board-canvas');
@@ -349,6 +353,14 @@ const fixtureCloud=role=>`
   assert.ok((await savedBoard()).objects.some(item=>item.text==='Nhớ kiểm tra miền xác định'));
   await surfaceCanvas.press('Control+z');
   assert.ok(!(await savedBoard()).objects.some(item=>item.text==='Nhớ kiểm tra miền xác định'));
+  await surfaceCanvas.click({position:{x:95,y:138}});
+  await bench.getByLabel('Chữ trên bảng').waitFor();
+  await drawButton('Máy tính').click();
+  assert.equal(await bench.getByLabel('Chữ trên bảng').isVisible(),false);
+  await catalogToggle.click();
+  assert.equal(await bench.getByRole('textbox',{name:'Biểu thức'}).isVisible(),false);
+  await catalog.getByRole('button',{name:'Đóng danh mục'}).click();
+  await page.locator('#vact-catalog').waitFor({state:'hidden'});
 
   await drawButton('Ghi chú').click();
   const note = bench.getByLabel('Ghi chú tạm');
@@ -404,6 +416,7 @@ const fixtureCloud=role=>`
     await reader.getByText(label, {exact:true}).waitFor();
   }
   await reader.getByRole('button',{name:/Đóng bài/}).click();
+  await key('Máy tính').click();
   assert.equal(await result.textContent(),'30');
   await key('Ghi chú').click();
   assert.equal(await note.inputValue(),'Nháp: kiểm tra phần trăm');
@@ -463,7 +476,7 @@ const fixtureCloud=role=>`
   await reader.getByText('Ví dụ', {exact:true}).waitFor();
   assert.equal(await detailTitle.evaluate(heading => document.activeElement === heading), true);
   await reader.getByRole('button', {name:/Đóng bài/}).click();
-  assert.equal(await bench.getByRole('heading').evaluate(heading => document.activeElement === heading), true);
+  assert.equal(await bench.getByRole('heading',{name:'Bảng nháp',exact:true}).evaluate(heading => document.activeElement === heading), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await page.setViewportSize({width:1280,height:720});
   await page.evaluate(() => { location.hash = '/'; });

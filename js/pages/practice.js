@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils.js';
 import { methods } from '../vact/methods.js';
 import { sections, kinds } from '../vact/catalog.js';
 import { itemDetail } from '../vact/detail.js?v=vact-workbench';
-import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-whiteboard';
+import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-toolbar';
 import { plainContent } from '../vact/format.js?v=vact-format-2';
 import { listPublishedContent } from '../vact/firestore.js';
 
@@ -32,9 +32,7 @@ export function disposePractice() {
 export function renderPractice(root) {
   disposePractice();
   catalogEvents = new AbortController();
-  root.innerHTML = `
-    <section class="page vact-page" aria-labelledby="vact-title">
-      <div class="vact-catalog-dock">
+  const catalogMarkup = `
         <div class="vact-catalog-anchor">
           <button class="vact-catalog-toggle" id="vact-catalog-toggle" type="button" aria-controls="vact-catalog" aria-expanded="false">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8m-8 3h8m-8 3h5"/></svg>
@@ -77,19 +75,10 @@ export function renderPractice(root) {
             <ul class="vact-results" id="vact-results"></ul>
             <p class="muted small" id="vact-load-status" role="status" hidden></p>
           </section>
-        </div>
-      </div>
-
-      <div class="page-head vact-page-head">
-        <div>
-          <h1 class="page-title" id="vact-title">V-ACT</h1>
-          <h2 id="vact-bank-title">Ngân hàng mẹo và phương pháp giải nhanh</h2>
-        </div>
-      </div>
-
-      ${workbench}
-      <article class="paper vact-detail" id="vact-detail" aria-labelledby="vact-detail-title" hidden></article>
-
+        </div>`;
+  root.innerHTML = `
+    <section class="page vact-page" aria-label="Luyện thi V-ACT">
+      ${workbench(catalogMarkup)}
       <p class="muted small vact-sources">ĐHQG-HCM · <a href="${structureSource}">Cấu trúc đề 2026</a> · <a href="${latestAnnouncement}">Thông báo kỳ thi 2027</a></p>
     </section>`;
 
@@ -101,6 +90,7 @@ export function renderPractice(root) {
   const detail = root.querySelector('#vact-detail');
   const bench = root.querySelector('#vact-workbench');
   const benchTitle = root.querySelector('#vact-workbench-title');
+  const boardStage = bench.querySelector('.vact-board-stage');
   bindWorkbench(bench, catalogEvents.signal);
   const list = root.querySelector('#vact-results');
   const loadStatus = root.querySelector('#vact-load-status');
@@ -114,7 +104,12 @@ export function renderPractice(root) {
 
   const closeCatalog = catalog.querySelector('.vact-catalog-close');
 
+  bench.addEventListener('vact:open-panel', event => {
+    if (event.detail !== 'catalog' && !catalog.inert) setCatalog(false);
+  });
+
   function setCatalog(open, focusTarget) {
+    if (open) bench.dispatchEvent(new CustomEvent('vact:open-panel', {detail:'catalog'}));
     catalog.inert = !open;
     toggle.setAttribute('aria-expanded', String(open));
     focusTarget?.focus({preventScroll: true});
@@ -146,7 +141,8 @@ export function renderPractice(root) {
     if (selected !== null) entries[selected].removeAttribute('aria-current');
     selected = index;
     detail.hidden = index === null;
-    bench.hidden = index !== null;
+    boardStage.hidden = index !== null;
+    bench.toggleAttribute('data-reading',index !== null);
     if (index === null) {
       detail.replaceChildren();
       return;

@@ -152,8 +152,7 @@ export function bindWhiteboard(root, signal) {
   }
 
   function editText(kind,position,index=-1) {
-    showPane();
-    root.querySelector('[data-tool][aria-expanded=true]')?.click();
+    root.dispatchEvent(new CustomEvent('vact:open-panel', {detail:'editor'}));
     pendingText={kind,position,index};
     q('[data-text-label]').textContent=kind==='comment'?'Lời nhắc trên bảng':'Chữ trên bảng';
     input.value=index>=0?board.objects[index].text:'';
@@ -327,10 +326,20 @@ export function bindWhiteboard(root, signal) {
   const panes=['settings','emoji','audio'].map(id=>q('#vact-board-'+id));
   const paneButtons=['settings','emoji','mic'].map(name=>q(`[data-board-action="${name}"]`));
   function showPane(index=-1) {
-    if (index>=0) root.querySelector('[data-tool][aria-expanded=true]')?.click();
+
     panes.forEach((panel,i)=>{panel.hidden=i!==index;paneButtons[i].setAttribute('aria-expanded',String(i===index));});
   }
-  paneButtons.forEach((button,index)=>{button.onclick=()=>showPane(panes[index].hidden?index:-1);});
+  root.addEventListener('vact:open-panel', event => {
+    if (event.detail !== 'board') showPane();
+    if (event.detail !== 'editor') {editor.hidden=true;pendingText=null;}
+  });
+  paneButtons.forEach((button,index)=>{
+    button.onclick=()=>{
+      const opening=panes[index].hidden;
+      if (opening) root.dispatchEvent(new CustomEvent('vact:open-panel', {detail:'board'}));
+      showPane(opening?index:-1);
+    };
+  });
   for (const button of root.querySelectorAll('[data-emoji]')) button.onclick=()=>{
     const x=view.x+pixels.width/(2*view.zoom), y=view.y+pixels.height/(2*view.zoom);
     commit({...board,objects:[...board.objects,{...makeItem('text',[[x,y]],button.dataset.emoji),size:12}]});showPane();

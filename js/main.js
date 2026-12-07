@@ -37,7 +37,7 @@ const PAGES = {
 };
 
 const lazyPages = {
-  '/practice': { load: () => import('./pages/practice.js?v=vact-whiteboard').then(({renderPractice, disposePractice}) => ({render:renderPractice, dispose:disposePractice})) },
+  '/practice': { load: () => import('./pages/practice.js?v=vact-toolbar').then(({renderPractice, disposePractice}) => ({render:renderPractice, dispose:disposePractice})) },
   '/room': { load: () => import('./pages/room.js').then(({renderRoom, disposeRoom}) => ({render:renderRoom, dispose:disposeRoom})) },
   '/stats': { load: () => import('./pages/stats.js?v=streak-fire').then(({renderStats}) => ({render:renderStats})) },
   '/goals': { load: () => import('./pages/goals.js').then(({renderGoals}) => ({render:renderGoals})) },
