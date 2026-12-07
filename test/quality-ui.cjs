@@ -56,6 +56,9 @@ const fixtureCloud=role=>`
   `}));
   const url='http://127.0.0.1:'+server.address().port;
   await page.route('https://fonts.**/**',r=>r.abort());
+  await page.route(url=>url.pathname==='/js/vact/ink-ocr.js',route=>route.fulfill({
+    contentType:'application/javascript',body:"export async function recognizeInk() { return 'Chữ nhận dạng'; }",
+  }));
   const deferredPages = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
@@ -343,6 +346,20 @@ const fixtureCloud=role=>`
   assert.equal((await savedBoard()).objects.length,0);
   await drawButton('Làm lại').click();
   assert.equal((await savedBoard()).objects.length,1);
+  await drawButton('Khoanh chữ viết tay').click();
+  const selectionBox=await surfaceCanvas.boundingBox();
+  await page.mouse.move(selectionBox.x+30,selectionBox.y+30);
+  await page.mouse.down();
+  await page.mouse.move(selectionBox.x+220,selectionBox.y+100,{steps:6});
+  await page.mouse.up();
+  await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
+  await drawButton('Chuyển thành chữ').click();
+  const recognized=bench.getByLabel('Chữ nhận dạng');
+  await recognized.fill('Chữ đã sửa');
+  await drawButton('Thay chữ').click();
+  assert.equal((await savedBoard()).objects[0].text,'Chữ đã sửa');
+  await drawButton('Hoàn tác').click();
+  assert.equal((await savedBoard()).objects[0].kind,'pen');
   await drawButton('Cài đặt bảng').click();
   const boardSettings = bench.getByRole('region',{name:'Cài đặt bảng trắng'});
   await boardSettings.getByRole('button',{name:'Ô vuông',exact:true}).click();

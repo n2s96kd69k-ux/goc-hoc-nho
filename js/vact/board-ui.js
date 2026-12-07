@@ -1,3 +1,4 @@
+import { inkControls } from './ink-selection.js?v=vact-ink';
 import { backgrounds, templates } from './board-model.js?v=vact-ruler-length';
 
 const paths = {
@@ -11,6 +12,7 @@ const paths = {
   arrow:'M5 19 19 5m-7 0h7v7',
   rect:'M5 5h14v14H5Z',
   ellipse:'M20 12a8 6 0 1 1-16 0 8 6 0 0 1 16 0Z',
+  ink:'M4 8V4h4m8 0h4v4m0 8v4h-4m-8 0H4v-4M8 12h8',
   text:'M5 7V5h14v2M12 5v14m-3 0h6',
   ruler:'M4 19 19 4v15Zm8-5 2 2m1-5 2 2',
   hand:'M7 13V8a1.5 1.5 0 0 1 3 0v3-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v5-2a1.5 1.5 0 0 1 3 0v5a6 6 0 0 1-12 1l-2-3a1.5 1.5 0 0 1 2-2',
@@ -31,7 +33,7 @@ export const boardToolbar = `
   <div class="vact-board-group" role="group" aria-label="Công cụ vẽ">
     ${tool('select','Chọn và di chuyển')}${tool('pen','Bút vẽ')}${tool('marker','Bút tô sáng')}${tool('eraser','Tẩy nét')}
     ${tool('line','Đường thẳng')}${tool('arrow','Mũi tên')}${tool('rect','Hình chữ nhật')}${tool('ellipse','Hình elip')}
-    ${tool('text','Thêm chữ')}${tool('ruler','Thước đo')}${tool('hand','Kéo bảng')}
+    ${tool('text','Thêm chữ')}${tool('ink','Khoanh chữ viết tay')}${tool('ruler','Thước đo')}${tool('hand','Kéo bảng')}
   </div>
   <div class="vact-board-group" role="group" aria-label="Màu và độ dày nét">
     <input type="color" aria-label="Màu tùy chọn" value="#49382e">
@@ -83,6 +85,7 @@ export const boardSurface = panels => `
       <button class="btn btn-primary btn-sm" type="submit">Chèn</button>
       <button class="btn btn-soft btn-sm" data-text-cancel type="button">Hủy</button>
     </form>
+    ${inkControls}
     <div class="vact-board-hud">
       <span data-coordinate aria-hidden="true">X: 0 · Y: 0</span>
       <button type="button" data-zoom="-1" aria-label="Thu nhỏ">−</button>

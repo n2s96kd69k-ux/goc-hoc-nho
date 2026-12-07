@@ -1,3 +1,4 @@
+import { bindInkSelection } from './ink-selection.js?v=vact-ink';
 import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates, pixelsPerCm } from './board-model.js?v=vact-ruler-length';
 import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-length';
 
@@ -12,6 +13,12 @@ export function bindWhiteboard(root, signal) {
   const q = selector => root.querySelector(selector);
   const canvas = q('.vact-board-canvas'), ctx = canvas.getContext('2d');
   const stage = q('.vact-board-stage');
+  const ink = bindInkSelection(stage,{
+    getBoard:()=>board,
+    replace:objects=>{selectTool('select');commit({...board,objects});canvas.focus({preventScroll:true});},
+    render,message,
+    onOpen:()=>root.dispatchEvent(new CustomEvent('vact:open-panel',{detail:'ink'})),
+  },signal);
   const map = q('.vact-board-map'), mapCtx = map.getContext('2d');
   const status = q('[data-board-status]');
   const editor = q('.vact-board-editor'), input = editor.querySelector('textarea');
@@ -67,6 +74,7 @@ export function bindWhiteboard(root, signal) {
 
   function commit(next) {
     if (next.objects.length > 1500) {message('Bảng đã đạt giới hạn nét vẽ.');render();return;}
+    ink.reset();
     past.push(board);
     if (past.length>40) past.shift();
     future.length=0;
@@ -76,6 +84,7 @@ export function bindWhiteboard(root, signal) {
 
   function history(from,to) {
     if (!from.length) return;
+    ink.reset();
     to.push(board);
     board=from.pop();
     selected=-1;
@@ -110,6 +119,14 @@ export function bindWhiteboard(root, signal) {
         const [x,y,w,h]=objectBounds(objects[selected]);
         ctx.strokeStyle=dark?'#bfa8ee':'#7858aa';ctx.lineWidth=1/view.zoom;
         ctx.setLineDash([5/view.zoom,4/view.zoom]);ctx.strokeRect(x-5,y-5,w+10,h+10);
+      }
+      const inkBounds=ink.bounds();
+      if (inkBounds) {
+        ctx.strokeStyle=dark?'#cbb8ed':'#7858aa';
+        ctx.lineWidth=1.5/view.zoom;
+        ctx.setLineDash([5/view.zoom,4/view.zoom]);
+        ctx.strokeRect(...inkBounds);
+        ctx.setLineDash([]);
       }
       if (cursor && cursorMode==='brush' && ['pen','marker','eraser'].includes(tool)) {
         ctx.setLineDash([]);ctx.strokeStyle=dark?'#fffdf9':'#49382e';ctx.lineWidth=1/view.zoom;
@@ -166,7 +183,9 @@ export function bindWhiteboard(root, signal) {
     return tool==='ruler' ? coordinates : coordinates.map(Math.round);
   }
   function selectTool(next) {
+    ink.reset();
     tool=next;
+    if (tool==='ink') message('Khoanh vùng chữ rồi bấm chuột phải. Trên cảm ứng, menu hiện khi thả tay.');
     rulerOptions.hidden=tool!=='ruler';
     selected=-1;
     for (const button of buttons) button.setAttribute('aria-pressed',String(button.dataset.draw===tool));
@@ -238,7 +257,8 @@ export function bindWhiteboard(root, signal) {
     canvas.focus({preventScroll:true});
     canvas.setPointerCapture(event.pointerId);
     active={id:event.pointerId,start:current,mode:tool,screen:[event.clientX,event.clientY],view:{...view},changed:false,rulerLength};
-    if (tool==='select') {
+    if (tool==='ink') {ink.reset();ink.setRect(current,current);}
+    else if (tool==='select') {
       selected=board.objects.findLastIndex(item=>hitTest(item,current,8/view.zoom));
       active.objects=[...board.objects];
     } else if (tool==='eraser') {
@@ -255,7 +275,8 @@ export function bindWhiteboard(root, signal) {
     if (!active && cursorMode!=='brush') return;
     if (active) {
       const [x,y]=active.start;
-      if (active.mode==='hand') {
+      if (active.mode==='ink') ink.setRect(active.start,current);
+      else if (active.mode==='hand') {
         view.x=active.view.x-(event.clientX-active.screen[0])/view.zoom;
         view.y=active.view.y-(event.clientY-active.screen[1])/view.zoom;
         updateView();
@@ -285,8 +306,14 @@ export function bindWhiteboard(root, signal) {
   canvas.onpointerup=event=>{
     if (active?.id!==event.pointerId) return;
     canvas.onpointermove(event);
-    const {draft,objects,changed,rulerLength}=active;
+    const {draft,objects,changed,rulerLength,mode}=active;
     active=null;
+    if (mode==='ink') {
+      ink.finish();
+      if(event.pointerType==='touch')ink.showMenu(null,event.clientX,event.clientY);
+      render();
+      return;
+    }
     if (rulerLength) {
       const [x,y]=draft.points[1];
       if (x<0 || y<0 || x>worldWidth || y>worldHeight) {
@@ -298,7 +325,10 @@ export function bindWhiteboard(root, signal) {
     if (draft || changed) commit({...board,objects:draft?[...board.objects,draft]:objects});
     else render();
   };
-  canvas.onpointercancel=()=>{active=null;render();};
+  canvas.onpointercancel=()=>{if(active?.mode==='ink')ink.reset();active=null;render();};
+  canvas.oncontextmenu=event=>{
+    if (ink.showMenu(point(event),event.clientX,event.clientY))event.preventDefault();
+  };
   canvas.ondblclick=()=>{
     const object=board.objects[selected];
     if (tool==='select' && object && ['text','comment'].includes(object.kind)) editText(object.kind,object.points[0],selected);
@@ -334,7 +364,10 @@ export function bindWhiteboard(root, signal) {
     } else if (['Delete','Backspace'].includes(event.key) && selected>=0) {
       event.preventDefault();
       const objects=board.objects.filter((_,i)=>i!==selected);selected=-1;commit({...board,objects});
-    } else if (event.key==='Escape') {selected=-1;render();}
+    } else if (event.key==='ContextMenu' || (event.shiftKey && event.key==='F10')) {
+      const box=canvas.getBoundingClientRect();
+      if(ink.showMenu(null,box.left+20,box.top+20))event.preventDefault();
+    } else if (event.key==='Escape') {ink.reset();selected=-1;render();}
     else nudge(event);
   };
 
@@ -416,6 +449,7 @@ export function bindWhiteboard(root, signal) {
     panes.forEach((panel,i)=>{panel.hidden=i!==index;paneButtons[i].setAttribute('aria-expanded',String(i===index));});
   }
   root.addEventListener('vact:open-panel', event => {
+    if (event.detail!=='ink') {ink.reset();render();}
     if (event.detail !== 'board') showPane();
     if (event.detail !== 'editor' && !editor.hidden) {
       editor.hidden=true;
@@ -477,6 +511,7 @@ export function bindWhiteboard(root, signal) {
   selectTool('pen');
 
   function switchSurface(page,objects) {
+    ink.reset();
     if (page && !documentPage) scratchBoard=board;
     board=page ? {background:'plain',objects} : scratchBoard || board;
     documentPage=page;
