@@ -88,7 +88,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await settings(undefined,'delegate')).status,403);
   assert.equal((await settings({action:'save-key',provider:'openai',apiKey:keys.openai},'member')).status,403);
   const noMaster = await request('ai-settings',OWNER_UID,undefined,undefined,{...env,VACT_AI_CONFIG_KEY:''});
-  assert.equal((await noMaster.json()).result.ready,false);
+  assert.equal((await noMaster.json()).result.keyStatus,'missing');
+  const invalidMaster = await request('ai-settings',OWNER_UID,undefined,undefined,{...env,VACT_AI_CONFIG_KEY:'not-base64!'});
+  assert.equal((await invalidMaster.json()).result.keyStatus,'invalid');
+  assert.equal((await (await settings()).json()).result.keyStatus,'ready');
   assert.equal((await recognize()).status,503);
   assert.equal((await recognize('banned')).status,403);
   assert.equal((await recognize('member',Buffer.from('not PNG'))).status,415);

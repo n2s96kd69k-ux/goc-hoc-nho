@@ -659,7 +659,10 @@ function aiConfigSummary(config, ready) {
 
 async function aiSettings(request, env, master) {
   if (request.method === 'GET') {
-    return aiConfigSummary(await readDocument(env, aiConfigPath), Boolean(master));
+    return {
+      ...aiConfigSummary(await readDocument(env, aiConfigPath), Boolean(master)),
+      keyStatus: master ? 'ready' : env.VACT_AI_CONFIG_KEY ? 'invalid' : 'missing',
+    };
   }
   if (!master) throw Error('ai-config-key');
   if (request.headers.get('Content-Type') !== 'application/json') throw Error('invalid-request');
