@@ -6,14 +6,25 @@ let inkRequests = 0;
 const server=http.createServer(async (req,res)=>{
  const pathname=req.url.split('?')[0];
  if (pathname === inkFixture) {
-  assert.equal(req.method,'POST');
   assert.equal(req.headers.authorization,'Bearer student-test-token');
-  assert.equal(req.headers['content-type'],'image/png');
+  const type = inkRequests === 0 ? 'image' : 'strokes';
+  if (req.method === 'GET') {
+   return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({ok:true,result:{input:type}}));
+  }
+  assert.equal(req.method,'POST');
+  assert.equal(req.headers['content-type'],type === 'image' ? 'image/png' : 'application/json');
   const chunks=[];
   for await (const chunk of req) chunks.push(chunk);
-  const image=Buffer.concat(chunks);
-  assert.equal(image.subarray(1,4).toString(),'PNG');
-  assert.ok(image.readUInt32BE(16) < 1500);
+  const body=Buffer.concat(chunks);
+  if (type === 'image') {
+   assert.equal(body.subarray(1,4).toString(),'PNG');
+   assert.ok(body.readUInt32BE(16) < 1500);
+  } else {
+   const {strokes} = JSON.parse(body);
+   assert.equal(strokes.length,1);
+   assert.ok(strokes[0].length > 2);
+   assert.ok(strokes[0][0][0] < strokes[0].at(-1)[0]);
+  }
   return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
    ok:true,result:{text:++inkRequests === 1 ? '' : 'Chữ nhận dạng'},
   }));

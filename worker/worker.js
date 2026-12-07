@@ -564,6 +564,7 @@ async function readDocument(env, path) {
 
 
 const aiProviders = {
+  myscript: {url: 'https://cloud.myscript.com/api/v4.0/iink/recognize'},
   openai: {model: 'gpt-4.1-mini', url: 'https://api.openai.com/v1/chat/completions'},
   claude: {model: 'claude-sonnet-4-6', url: 'https://api.anthropic.com/v1/messages'},
   grok: {model: 'grok-4.20-0309-non-reasoning', url: 'https://api.x.ai/v1/chat/completions'},
@@ -668,6 +669,48 @@ async function aiPng(request) {
   return bytes;
 }
 
+async function aiReadStrokes(request) {
+  const {strokes} = JSON.parse(new TextDecoder().decode(await aiBody(request, 256 * 1024)));
+  if (!Array.isArray(strokes) || !strokes.length || strokes.length > 256) throw Error('ai-invalid-strokes');
+  let count = 0;
+  return strokes.map(points => {
+    if (!Array.isArray(points) || !points.length) throw Error('ai-invalid-strokes');
+    count += points.length;
+    if (count > 12000) throw Error('request-too-large');
+    const x = [], y = [];
+    for (const point of points) {
+      if (!Array.isArray(point) || point.length !== 2 ||
+          !point.every(value => Number.isFinite(value) && value >= 0 && value <= 12000)) throw Error('ai-invalid-strokes');
+      x.push(point[0]);
+      y.push(point[1]);
+    }
+    return {x, y};
+  });
+}
+
+async function aiStrokeText(credentials, strokes) {
+  const [applicationKey, hmacKey] = JSON.parse(credentials);
+  const body = JSON.stringify({
+    scaleX: 25.4 / 96, scaleY: 25.4 / 96, contentType: 'Text',
+    configuration: {lang: 'vi_VN'}, strokes,
+  });
+  const utf8 = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', utf8.encode(applicationKey + hmacKey),
+    {name: 'HMAC', hash: 'SHA-512'}, false, ['sign']);
+  const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8.encode(body)));
+  const hmac = Array.from(signature, byte => byte.toString(16).padStart(2, '0')).join('');
+  const response = await fetch(aiProviders.myscript.url, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(14000),
+    headers: {applicationKey, hmac, 'Content-Type': 'application/json', Accept: 'application/vnd.myscript.jiix'},
+    body,
+  }).catch(() => { throw Error('ai-unavailable'); });
+  if ([401, 403].includes(response.status)) throw Error('ai-provider-key');
+  if (!response.ok) throw Error('ai-unavailable');
+  const {label} = await response.json();
+  const value = typeof label === 'string' ? label.trim() : '';
+  return value.length <= 280 ? value : '';
+}
+
 function aiConfigSummary(config, ready) {
   const configured = Object.fromEntries(Object.keys(aiProviders).map(id => [id, Boolean(config?.keys?.[id])]));
   return {ready, active: Object.hasOwn(configured, config?.active) && configured[config.active] ? config.active : null,
@@ -683,11 +726,13 @@ async function aiSettings(request, env, master) {
   }
   if (!master) throw Error('ai-config-key');
   if (request.headers.get('Content-Type') !== 'application/json') throw Error('invalid-request');
-  const {action, provider, apiKey} = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
+  const {action, provider, apiKey, hmacKey} = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
   if (!['save-key', 'remove-key', 'activate'].includes(action)) throw Error('invalid-request');
   if (!Object.hasOwn(aiProviders, provider) && !(action === 'activate' && provider === null)) throw Error('invalid-request');
-  if (action === 'save-key' && (typeof apiKey !== 'string' || !/^[!-~]{12,512}$/.test(apiKey))) throw Error('ai-invalid-key');
-  const sealed = action === 'save-key' ? await aiSeal(master, provider, apiKey) : null;
+  const validKey = key => typeof key === 'string' && /^[!-~]{12,512}$/.test(key);
+  if (action === 'save-key' && (!validKey(apiKey) || (provider === 'myscript' && !validKey(hmacKey)))) throw Error('ai-invalid-key');
+  const secret = provider === 'myscript' ? JSON.stringify([apiKey, hmacKey]) : apiKey;
+  const sealed = action === 'save-key' ? await aiSeal(master, provider, secret) : null;
   const db = firestore(env);
   const ref = db.doc(aiConfigPath);
   return db.runTransaction(async tx => {
@@ -712,7 +757,7 @@ async function aiSettings(request, env, master) {
   });
 }
 
-async function aiReserve(env, uid, master, directKey) {
+async function aiReserve(env, uid, master, directKey, useStrokes) {
   const db = firestore(env);
   const config = db.doc(aiConfigPath);
   const account = db.doc('users/' + uid);
@@ -724,6 +769,7 @@ async function aiReserve(env, uid, master, directKey) {
     if (!profile || profile.status === 'banned') throw Error('access-denied');
     const provider = directKey ? 'openai' : options?.active;
     if (!directKey && (!Object.hasOwn(aiProviders, provider) || !options?.keys?.[provider])) throw Error('ai-disabled');
+    if ((provider === 'myscript') !== useStrokes) throw Error('ai-input-changed');
     const usedByUser = userCount?.day === day ? userCount.count : 0;
     const usedBySite = siteCount?.day === day ? siteCount.count : 0;
     if (usedByUser >= aiQuota.account || usedBySite >= aiQuota.site) throw Error('ai-limit');
@@ -781,14 +827,14 @@ async function aiTranscribe(provider, key, image) {
 const aiErrors = {
   'invalid-request': 400, 'ai-invalid-key': 400, 'ai-key-missing': 400,
   'unauthenticated': 401, 'access-denied': 403, 'owner-required': 403,
-  'request-too-large': 413, 'ai-invalid-image': 415, 'ai-limit': 429,
+  'ai-invalid-strokes': 400, 'ai-input-changed': 409, 'request-too-large': 413, 'ai-invalid-image': 415, 'ai-limit': 429,
   'ai-provider-key': 502, 'ai-unavailable': 502,
   'ai-disabled': 503, 'ai-config-key': 503, 'configuration-error': 503, 'database-error': 503, 'service-auth-failed': 503,
 };
 
 async function handleVactAi(request, env, path, reply) {
   const settings = path === '/api/vact/ai-settings';
-  if (request.method !== 'POST' && (!settings || request.method !== 'GET')) return reply({error: 'not-found'}, 404);
+  if (request.method !== 'POST' && request.method !== 'GET') return reply({error: 'not-found'}, 404);
   try {
     const uid = await verifiedUid(request, env);
     if (settings && uid !== OWNER_UID) throw Error('owner-required');
@@ -803,9 +849,19 @@ async function handleVactAi(request, env, path, reply) {
       return reply({ok: true, result: await aiSettings(request, env, master)});
     }
     if (!master && !directKey) throw Error('ai-disabled');
-    const png = await aiPng(request);
-    const {provider, key} = await aiReserve(env, uid, master, directKey);
-    return reply({ok: true, result: {text: await aiTranscribe(provider, key, png)}});
+    if (request.method === 'GET') {
+      const profile = await readDocument(env, 'users/' + uid);
+      if (!profile || profile.status === 'banned') throw Error('access-denied');
+      const config = directKey ? {active: 'openai', keys: {openai: true}} : await readDocument(env, aiConfigPath);
+      const active = aiConfigSummary(config, true).active;
+      if (!active) throw Error('ai-disabled');
+      return reply({ok: true, result: {input: active === 'myscript' ? 'strokes' : 'image'}});
+    }
+    const useStrokes = request.headers.get('Content-Type') === 'application/json';
+    const input = useStrokes ? await aiReadStrokes(request) : await aiPng(request);
+    const {provider, key} = await aiReserve(env, uid, master, directKey, useStrokes);
+    const text = useStrokes ? await aiStrokeText(key, input) : await aiTranscribe(provider, key, input);
+    return reply({ok: true, result: {text}});
   } catch (error) {
     const code = error instanceof SyntaxError || error instanceof TypeError ? 'invalid-request' : error?.message;
     const known = Object.hasOwn(aiErrors, code);

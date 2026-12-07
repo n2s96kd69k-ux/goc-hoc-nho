@@ -1,10 +1,9 @@
 import { objectBounds } from './board-model.js?v=vact-ruler-length';
-import { drawObject } from './board-paint.js?v=vact-ruler-length';
 
 export const inkControls = `
   <div class="vact-ink-menu paper" hidden>
     <button type="button" class="btn btn-soft btn-sm" data-ink-convert aria-describedby="vact-ink-ai-note">Chuyển thành chữ</button>
-    <small id="vact-ink-ai-note">Gửi ảnh nét đã khoanh cho AI.</small>
+    <small id="vact-ink-ai-note">Gửi nét bút đã khoanh cho bộ nhận dạng.</small>
   </div>`;
 
 export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal) {
@@ -54,20 +53,9 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     const y=Math.min(...bounds.map(([,top])=>top));
     const w=Math.max(...bounds.map(([left,,width])=>left+width))-x;
     const h=Math.max(...bounds.map(([,top,,height])=>top+height))-y;
-    const scale=Math.min(5,1400/Math.max(w,h));
-    const canvas=document.createElement('canvas');
-    canvas.width=Math.ceil(w*scale)+48;
-    canvas.height=Math.ceil(h*scale)+48;
-    const context=canvas.getContext('2d');
-    context.fillStyle='white';
-    context.fillRect(0,0,canvas.width,canvas.height);
-    context.translate(24,24);
-    context.scale(scale,scale);
-    context.translate(-x,-y);
-    for(const stroke of strokes)drawObject(context,{...stroke,color:'#000000'},false);
     try {
-      const {recognizeInk}=await import('./ink-ocr.js?v=vact-ai');
-      const recognized=(await recognizeInk(canvas,signal)).trim();
+      const {recognizeInk}=await import('./ink-ocr.js?v=ink-strokes');
+      const recognized=(await recognizeInk(strokes, {x,y,w,h}, signal)).trim();
       if(signal.aborted || current!==generation || original!==getBoard())return;
       if (!recognized || recognized.length>280) {
         message('Chưa đọc được vùng này. Hãy khoanh ít chữ hơn hoặc viết rõ nét hơn.');

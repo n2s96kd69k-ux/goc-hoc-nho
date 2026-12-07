@@ -27,7 +27,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
  const {default: worker} = await import('../worker/index.mjs');
  const {OWNER_UID} = await import('../worker/economy.mjs');
  const {encode,decode} = await import('../worker/transport.mjs');
- const {generateKeyPairSync,randomBytes} = require('node:crypto');
+ const {generateKeyPairSync,randomBytes,createHmac} = require('node:crypto');
  const {privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
  const env = {
   FIREBASE_PROJECT_ID: 'ai-test',
@@ -43,6 +43,8 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   [document('users/banned'), {status:'banned'}],
  ]);
  const keys = {openai:'openai-test-key-secret',claude:'claude-test-key-secret',grok:'grok-test-key-secret'};
+ const appKey = 'application-key-test';
+ const hmacKey = 'myscript-hmac-test';
  const providers = {'api.openai.com':'openai','api.anthropic.com':'claude','api.x.ai':'grok'};
  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/qS0AAAAASUVORK5CYII=', 'base64');
  let calls = 0, readable = true, providerFailure = false;
@@ -63,6 +65,15 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    if (pathname.endsWith(':rollback')) return Response.json({});
    const stored = docs.get(decodeURIComponent(pathname.slice('/v1/'.length)));
    return stored ? Response.json({fields:encode(stored).mapValue.fields}) : new Response(null,{status:404});
+  }
+  if (hostname === 'cloud.myscript.com') {
+   calls++;
+   assert.equal(pathname,'/api/v4.0/iink/recognize');
+   assert.equal(options.headers.applicationKey,appKey);
+   assert.equal(options.headers.hmac,createHmac('sha512',appKey+hmacKey).update(options.body).digest('hex'));
+   assert.equal(body.configuration.lang,'vi_VN');
+   assert.deepEqual(body.strokes,[{x:[4,7],y:[2,5]}]);
+   return Response.json({label:'Góc Học Nhỏ'});
   }
   const provider = providers[hostname];
   assert.ok(provider);
@@ -147,6 +158,17 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   readable=true;
   assert.equal((await (await runDirect(OWNER_UID)).json()).result.text,'Thử chữ tiếng Việt\n2 + 2 = 4');
   assert.equal(calls,11);
+  const saveInk = await settings({action:'save-key',provider:'myscript',apiKey:appKey,hmacKey});
+  assert.equal(saveInk.status,200);
+  assert.ok(!JSON.stringify(docs.get(document('vactAi/config'))).includes(hmacKey));
+  assert.equal((await settings({action:'activate',provider:'myscript'})).status,200);
+  assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'strokes');
+  assert.equal((await recognize(OWNER_UID)).status,409);
+  const sendStrokes = strokes => request('recognize',OWNER_UID,JSON.stringify({strokes}),'application/json');
+  assert.equal((await sendStrokes([[[1,'2']]])).status,400);
+  assert.equal(calls,11);
+  assert.equal((await (await sendStrokes([[[4,2],[7,5]]])).json()).result.text,'Góc Học Nhỏ');
+  assert.equal(calls,12);
  } finally {
   global.fetch = original;
  }

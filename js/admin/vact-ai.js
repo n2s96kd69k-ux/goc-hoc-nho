@@ -1,14 +1,14 @@
 import {confirmDialog} from '../components/modal.js';
 import {requestVactAi} from '../vact-ai-api.js';
 
-const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI'};
+const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI', myscript: 'MyScript / Nét bút'};
 const options = Object.entries(providers).map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
 
 export function renderVactAiAdmin(view, alive) {
   view.innerHTML = `
     <section class="admin-panel admin-form-panel">
       <h2>Nhà cung cấp nhận dạng</h2>
-      <p class="admin-caption">AI đọc ảnh nét bút từ bảng nháp và trả về chữ đánh máy.</p>
+      <p class="admin-caption">AI đọc nét bút đã khoanh trên bảng nháp và trả về chữ đánh máy.</p>
       <form class="admin-form" data-ai-active>
         <label>AI đang dùng<select name="provider"><option value="">Tắt nhận dạng AI</option>${options}</select></label>
         <button class="admin-button" type="submit">Áp dụng</button>
@@ -21,12 +21,13 @@ export function renderVactAiAdmin(view, alive) {
       <form class="admin-form" data-ai-key autocomplete="off">
         <label>Nhà cung cấp<select name="provider">${options}</select></label>
         <label>Khóa API<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" maxlength="512" required></label>
+        <div data-ai-hmac hidden><label>Khóa HMAC của MyScript<input name="hmacKey" type="password" autocomplete="new-password" spellcheck="false" maxlength="512"></label></div>
         <div class="admin-toolbar">
           <button class="admin-button" type="submit">Lưu khóa</button>
           <button class="admin-button danger" type="button" data-ai-remove>Xóa khóa</button>
         </div>
       </form>
-      <p class="admin-caption">Cursor cung cấp API cho Cloud Agents. Mục này cần API nhận ảnh và trả về văn bản.</p>
+      <p class="admin-caption">MyScript đọc tọa độ nét bút tiếng Việt. Nhập Application Key vào ô Khóa API và HMAC Key vào ô hiện thêm.</p>
     </section>
     <p class="admin-caption" role="status" data-ai-status>Đang tải cấu hình AI…</p>`;
   const activeForm = view.querySelector('[data-ai-active]');
@@ -39,6 +40,10 @@ export function renderVactAiAdmin(view, alive) {
   function paint() {
     const disabled = pending || !state?.ready;
     for (const element of [...activeForm.elements, ...keyForm.elements]) element.disabled = disabled;
+    const needsHmac = keyForm.elements.provider.value === 'myscript';
+    keyForm.querySelector('[data-ai-hmac]').hidden = !needsHmac;
+    keyForm.elements.hmacKey.required = needsHmac;
+    keyForm.elements.hmacKey.disabled = disabled || !needsHmac;
     remove.disabled = disabled || !state?.configured[keyForm.elements.provider.value];
     for (const option of [...selector.options].slice(1)) {
       const saved = state?.configured[option.value];
@@ -79,13 +84,15 @@ export function renderVactAiAdmin(view, alive) {
   };
   keyForm.onsubmit = event => {
     event.preventDefault();
-    const {apiKey, provider} = keyForm.elements;
+    const {apiKey, hmacKey, provider} = keyForm.elements;
     const key = apiKey.value.trim();
-    apiKey.value = '';
-    update({action: 'save-key', provider: provider.value, apiKey: key}, 'Đã lưu khóa API.');
+    const credentials = {apiKey: key};
+    if (provider.value === 'myscript') credentials.hmacKey = hmacKey.value.trim();
+    apiKey.value = hmacKey.value = '';
+    update({action: 'save-key', provider: provider.value, ...credentials}, 'Đã lưu khóa API.');
   };
   keyForm.elements.provider.onchange = () => {
-    keyForm.elements.apiKey.value = '';
+    keyForm.elements.apiKey.value = keyForm.elements.hmacKey.value = '';
     paint();
     if (state?.ready) report(state.configured[keyForm.elements.provider.value] ? 'Nhà cung cấp này đã có khóa.' : 'Nhà cung cấp này chưa có khóa.');
   };

@@ -13,13 +13,15 @@ const errors = {
   'ai-key-missing': 'Hãy lưu khóa API của nhà cung cấp này trước.',
   'ai-provider-key': 'Nhà cung cấp từ chối khóa API hoặc quyền truy cập mô hình.',
   'ai-unavailable': 'AI chưa trả được kết quả. Hãy thử lại sau.',
+  'ai-invalid-strokes': 'Vùng khoanh có dữ liệu nét bút không hợp lệ.',
+  'ai-input-changed': 'Nhà cung cấp vừa thay đổi. Hãy bấm Chuyển thành chữ lần nữa.',
   'ai-invalid-image': 'Ảnh nét bút không hợp lệ.',
   'ai-limit': 'Đã đạt giới hạn nhận dạng hôm nay. Hãy thử lại sau 0 giờ.',
   'request-too-large': 'Vùng khoanh quá lớn. Hãy khoanh ít chữ hơn.',
 };
 
 function apiError(code) {
-  return new Error(errors[code] || 'Máy chủ AI chưa xử lý được thao tác. Hãy thử lại sau.');
+  return Object.assign(new Error(errors[code] || 'Máy chủ AI chưa xử lý được thao tác. Hãy thử lại sau.'), {code});
 }
 
 export async function requestVactAi(action, {body, type, signal} = {}) {
