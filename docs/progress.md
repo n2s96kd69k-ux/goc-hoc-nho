@@ -114,3 +114,10 @@ Ngày 07/12/2026. **Quản lý → Nội dung V-ACT** có biểu mẫu đăng M�
 Cài đặt có công tắc **Chế độ tối**, áp dụng cho toàn bộ giao diện ngay khi đổi. Trang đọc lựa chọn của trình duyệt trước khi hiển thị, và các tab cùng trình duyệt nhận thay đổi. Màu nền, chữ, biểu mẫu, thông báo, cửa hàng, lịch, Quản lý và V-ACT dùng bảng màu theo giao diện. Các tông ngày học vẫn có màu riêng. Cảnh Góc học giảm độ sáng và giữ màu của phong cách phòng đã chọn.
 
 Kiểm tra cục bộ gồm chuyển sáng/tối bằng bàn phím, tải lại, chuyển qua các trang học, bảng quản trị và hộp thoại, bố cục 320 px và quét tương phản bằng axe-core cho các màn hình học chính.
+
+## AI nhận dạng chữ trên bảng nháp V-ACT
+
+Ngày 08/12/2026. Chủ hệ thống có thể lưu, xóa khóa API và bật OpenAI, Claude hoặc Grok từ **Quản lý → AI nhận dạng chữ**. Người học khoanh nét bút rồi chọn **Chuyển thành chữ** để AI đọc ảnh và chèn chữ đánh máy. Khi AI không đọc được, bảng giữ nét gốc. Hoàn tác khôi phục nét sau khi chuyển thành công.
+
+- **Kiểm thử cục bộ** — Kiểm tra cấu hình, mã hóa khóa, quyền truy cập, hạn mức, payload ảnh, tự thay nét và hoàn tác với phản hồi API giả lập. Firestore emulator kiểm tra trình duyệt không truy cập được cấu hình và bộ đếm.
+- **Triển khai** — Theo dõi frontend trên GitHub Pages. Worker cần cập nhật bản mã và thêm Secret mã hóa trước khi bật nhà cung cấp. Chưa có kết quả nhận dạng từ nhà cung cấp thật. [Hướng dẫn Worker](../worker/README.md#bật-ai-nhận-dạng-chữ-v-act)

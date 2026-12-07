@@ -1,18 +1,8 @@
-import Tesseract from '../vendor/vact-ocr/tesseract.esm.min.js';
+import {requestVactAi} from '../vact-ai-api.js';
 
-const assets = new URL('../vendor/vact-ocr/',import.meta.url);
-
-export async function recognizeInk(canvas) {
-  const worker=await Tesseract.createWorker('vie',1,{
-    workerPath:new URL('worker.min.js',assets).href,
-    corePath:new URL('tesseract-core-lstm.wasm.js',assets).href,
-    langPath:assets.href,
-    workerBlobURL:false,
-    cacheMethod:'none',
-  });
-  try {
-    await worker.setParameters({tessedit_pageseg_mode:'6'});
-    const {data}=await worker.recognize(canvas);
-    return data.text.trim();
-  } finally {await worker.terminate();}
+export async function recognizeInk(canvas, signal) {
+  const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!image) throw new Error('Chưa tạo được ảnh từ vùng khoanh.');
+  const result = await requestVactAi('recognize', {body: image, type: 'image/png', signal});
+  return typeof result?.text === 'string' ? result.text : '';
 }

@@ -10,3 +10,12 @@ POST /api/economy requires Authorization: Bearer <Firebase ID token> and JSON bo
 The API supports purchases, administrator adjustments, Pomodoro, and task commands for migrated wallets. The frontend selects the server path when a profile has economyVersion 1. The API does not create wallets or migrate users. Follow the [migration rehearsal](../docs/wallet-migration.md) before creating any canonical wallet.
 
 Tests use unit fixtures and the bundled Worker over Firestore emulator REST with simulated Google authentication. Actual OAuth exchange, Firestore REST transport against production and Cloudflare runtime compatibility must be verified after deployment. No private credentials were used in local tests. /health alone does not prove that Firestore credentials work.
+
+## Bật AI nhận dạng chữ V-ACT
+
+1. Tạo một khóa mã hóa riêng bằng `openssl rand -base64 32` trên máy của chủ hệ thống. Thêm kết quả vào **Settings → Variables and Secrets → Production** của Worker dưới dạng **Secret** tên `VACT_AI_CONFIG_KEY`. Giữ lại khóa riêng để khôi phục các cấu hình đã mã hóa.
+2. Triển khai bản `worker/worker.js` hiện tại theo hướng dẫn phía trên. Mở `/api/vact/ai-settings` khi chưa đăng nhập phải nhận HTTP 401. Bản Worker cũ trả HTTP 404.
+3. Đăng nhập tài khoản chủ hệ thống, mở **Quản lý → AI nhận dạng chữ**, lưu khóa API của nhà cung cấp rồi chọn nhà cung cấp và bấm **Áp dụng**. OpenAI dùng GPT-4.1 mini, Anthropic dùng Claude Sonnet 4.6, xAI dùng Grok 4.20 Non-Reasoning. Cursor Cloud Agents không cung cấp API chép chữ từ ảnh.
+4. Vào **Luyện thi**, viết vài chữ trên bảng nháp, bấm **Khoanh chữ viết tay**, khoanh trọn nét, rồi nhấp phải và chọn **Chuyển thành chữ**. Kiểm tra chữ tiếng Việt, xuống dòng và nút **Hoàn tác**.
+
+API nhận dạng chỉ gửi ảnh nét bút đã khoanh tới nhà cung cấp đang bật. Mỗi lượt gọi nhà cung cấp dùng một lượt trong giới hạn 10 lượt mỗi tài khoản và 100 lượt toàn web mỗi ngày, theo giờ Việt Nam. Khóa nhà cung cấp được mã hóa AES-GCM trước khi lưu vào Firestore. Nếu đổi khóa mã hóa Worker, hãy lưu lại các khóa nhà cung cấp đã dùng. Các đường dẫn `vactAi/*` và `vactAiUserUsage/*` đã được chặn truy cập từ trình duyệt theo Rules hiện tại.

@@ -67,6 +67,19 @@ test('V-ACT entries are public and only active admins can publish a valid new en
  await assertFails(updateDoc(ref('admin'),{title:'Sửa/xóa ngoài biểu mẫu thêm'}));
  await assertFails(deleteDoc(ref('admin')));
 });
+test('AI configuration and quota documents are private to the server',async()=>{
+ const documents=['vactAi/config','vactAi/siteUsage','vactAiUserUsage/student'];
+ await env.withSecurityRulesDisabled(async ctx=>{
+  for(const path of documents) await setDoc(doc(ctx.firestore(),path),{serverOnly:true});
+ });
+ for(const uid of [null,'student','admin','owner']){
+  for(const path of documents){
+   const ref=doc(dbFor(uid),path);
+   await assertFails(getDoc(ref));
+   await assertFails(setDoc(ref,{serverOnly:false}));
+  }
+ }
+});
 test('only active admin can change shared school/exam data',async()=>{
  await assertSucceeds(getDoc(doc(dbFor(null),'universities','schedule')));
  await assertFails(setDoc(doc(dbFor('student'),'universities','new'),{name:'School'}));

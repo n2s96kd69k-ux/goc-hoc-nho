@@ -69,4 +69,4 @@ async function transactEconomy(db, authUid, input, serverTimestamp) {
 }
 
 
-export {transactEconomy};
+export {transactEconomy,OWNER_UID};

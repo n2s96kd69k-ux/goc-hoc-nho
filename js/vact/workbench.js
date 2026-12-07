@@ -1,5 +1,5 @@
-import { boardSurface, boardToolbar } from './board-ui.js?v=vact-ink-auto';
-import { bindWhiteboard } from './whiteboard.js?v=vact-ink-auto';
+import { boardSurface, boardToolbar } from './board-ui.js?v=vact-ai';
+import { bindWhiteboard } from './whiteboard.js?v=vact-ai';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
 

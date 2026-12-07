@@ -22,3 +22,113 @@ test('authenticated admin diagnostic reads Firestore without creating a wallet; 
   assert.equal((await worker.fetch(new Request('https://worker/api/status'),env)).status,401);
  }finally{global.fetch=original;}
 });
+
+test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas before calling providers', async () => {
+ const {default: worker} = await import('../worker/index.mjs');
+ const {OWNER_UID} = await import('../worker/economy.mjs');
+ const {encode,decode} = await import('../worker/transport.mjs');
+ const {generateKeyPairSync,randomBytes} = require('node:crypto');
+ const {privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
+ const env = {
+  FIREBASE_PROJECT_ID: 'ai-test',
+  FIREBASE_WEB_API_KEY: 'firebase-web',
+  FIREBASE_SERVICE_ACCOUNT: JSON.stringify({project_id:'ai-test',client_email:'vact-worker@test',private_key:privateKey.export({type:'pkcs8',format:'pem'})}),
+  VACT_AI_CONFIG_KEY: randomBytes(32).toString('base64'),
+ };
+ const document = path => 'projects/ai-test/databases/(default)/documents/' + path;
+ const docs = new Map([
+  [document('users/' + OWNER_UID), {status:'active'}],
+  [document('users/member'), {status:'active'}],
+  [document('users/delegate'), {role:'admin',owner:true,status:'active'}],
+  [document('users/banned'), {status:'banned'}],
+ ]);
+ const keys = {openai:'openai-test-key-secret',claude:'claude-test-key-secret',grok:'grok-test-key-secret'};
+ const providers = {'api.openai.com':'openai','api.anthropic.com':'claude','api.x.ai':'grok'};
+ const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/qS0AAAAASUVORK5CYII=', 'base64');
+ let calls = 0, readable = true, providerFailure = false;
+ const original = global.fetch;
+ global.fetch = async (url, options = {}) => {
+  const {hostname,pathname} = new URL(url);
+  const body = typeof options.body === 'string' ? JSON.parse(options.body) : null;
+  if (hostname === 'identitytoolkit.googleapis.com') return Response.json({users:[{localId:body.idToken}]});
+  if (hostname === 'oauth2.googleapis.com') return Response.json({access_token:'ai-firestore-token',expires_in:3600});
+  if (hostname === 'firestore.googleapis.com') {
+   assert.equal(options.headers.Authorization,'Bearer ai-firestore-token');
+   if (pathname.endsWith(':beginTransaction')) return Response.json({transaction:'test-tx'});
+   if (pathname.endsWith(':batchGet')) return Response.json(body.documents.map(name => docs.has(name) ? {found:{name,fields:encode(docs.get(name)).mapValue.fields}} : {missing:name}));
+   if (pathname.endsWith(':commit')) {
+    for (const {update} of body.writes) docs.set(update.name,decode({mapValue:{fields:update.fields}}));
+    return Response.json({});
+   }
+   if (pathname.endsWith(':rollback')) return Response.json({});
+   const stored = docs.get(decodeURIComponent(pathname.slice('/v1/'.length)));
+   return stored ? Response.json({fields:encode(stored).mapValue.fields}) : new Response(null,{status:404});
+  }
+  const provider = providers[hostname];
+  assert.ok(provider);
+  calls++;
+  const claude = provider === 'claude';
+  assert.equal(claude ? options.headers['x-api-key'] : options.headers.Authorization,claude ? keys.claude : 'Bearer '+keys[provider]);
+  assert.equal(options.redirect,'error');
+  assert.ok(body.messages.at(-1).content.length === 1);
+  const input = body.messages.at(-1).content[0];
+  assert.equal(claude ? input.source.data : input.image_url.url,(claude ? '' : 'data:image/png;base64,') + image.toString('base64'));
+  if (providerFailure) return Response.json({message:keys[provider]},{status:401});
+  const output = JSON.stringify({readable,text:'Thử chữ tiếng Việt\n2 + 2 = 4'});
+  return Response.json(claude ? {content:[{type:'text',text:output}]} : {choices:[{message:{content:output}}]});
+ };
+ const request = (route, uid, body, type, environment = env) => worker.fetch(new Request('https://worker/api/vact/' + route,{
+  method:body === undefined ? 'GET' : 'POST',
+  headers:{...(uid ? {Authorization:'Bearer '+uid} : {}),...(type ? {'Content-Type':type} : {})},body,
+ }),environment);
+ const settings = (command,uid = OWNER_UID) => request('ai-settings',uid,command && JSON.stringify(command),command && 'application/json');
+ const recognize = (uid = 'member',bytes = image) => request('recognize',uid,bytes,'image/png');
+ try {
+  assert.equal((await recognize(null)).status,401);
+  assert.equal((await settings(undefined,'delegate')).status,403);
+  assert.equal((await settings({action:'save-key',provider:'openai',apiKey:keys.openai},'member')).status,403);
+  const noMaster = await request('ai-settings',OWNER_UID,undefined,undefined,{...env,VACT_AI_CONFIG_KEY:''});
+  assert.equal((await noMaster.json()).result.ready,false);
+  assert.equal((await recognize()).status,503);
+  assert.equal((await recognize('banned')).status,403);
+  assert.equal((await recognize('member',Buffer.from('not PNG'))).status,415);
+  assert.equal((await recognize('member',Buffer.alloc(1024 * 1024 + 1))).status,413);
+  assert.equal(calls,0);
+  for (const [provider,apiKey] of Object.entries(keys)) {
+   const save = await settings({action:'save-key',provider,apiKey});
+   assert.equal(save.status,200);
+   const summary = await save.text();
+   assert.ok(!summary.includes(apiKey));
+   assert.equal(JSON.parse(summary).result.configured[provider],true);
+   const config = docs.get(document('vactAi/config'));
+   assert.ok(config.keys[provider].iv);
+   assert.ok(config.keys[provider].ciphertext);
+   assert.ok(!JSON.stringify(config).includes(apiKey));
+   assert.equal((await settings({action:'activate',provider})).status,200);
+   const response = await recognize();
+   assert.equal(response.status,200);
+   assert.equal((await response.json()).result.text,'Thử chữ tiếng Việt\n2 + 2 = 4');
+  }
+  readable = false;
+  assert.equal((await (await recognize()).json()).result.text,'');
+  providerFailure = true;
+  const failure = await recognize();
+  assert.equal(failure.status,502);
+  assert.deepEqual(await failure.json(),{ok:false,error:'ai-provider-key'});
+  providerFailure = false;
+  while (calls < 10) assert.equal((await recognize()).status,200);
+  assert.equal((await recognize()).status,429);
+  assert.equal(calls,10);
+  const site = docs.get(document('vactAi/siteUsage'));
+  docs.set(document('vactAi/siteUsage'),{...site,count:100});
+  assert.equal((await recognize(OWNER_UID)).status,429);
+  assert.equal(calls,10);
+  const removed = await (await settings({action:'remove-key',provider:'grok'})).json();
+  assert.equal(removed.result.active,null);
+  assert.equal(removed.result.configured.grok,false);
+  assert.equal((await recognize()).status,503);
+  assert.equal(calls,10);
+ } finally {
+  global.fetch = original;
+ }
+});

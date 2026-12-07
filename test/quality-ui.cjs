@@ -56,9 +56,16 @@ const fixtureCloud=role=>`
   `}));
   const url='http://127.0.0.1:'+server.address().port;
   await page.route('https://fonts.**/**',r=>r.abort());
-  await page.route(url=>url.pathname==='/js/vact/ink-ocr.js',route=>route.fulfill({
-    contentType:'application/javascript',body:"export async function recognizeInk() { return 'Chữ nhận dạng'; }",
-  }));
+  let inkRequests = 0;
+  await page.route('https://dark-tooth-7030.n2s96kd69k.workers.dev/api/vact/recognize',route => {
+    const request = route.request();
+    assert.equal(request.headers().authorization,'Bearer student-test-token');
+    assert.equal(request.headers()['content-type'],'image/png');
+    const image = request.postDataBuffer();
+    assert.equal(image.subarray(1,4).toString(),'PNG');
+    assert.ok(image.readUInt32BE(16) < 1500);
+    return route.fulfill({json:{ok:true,result:{text:++inkRequests === 1 ? '' : 'Chữ nhận dạng'}}});
+  });
   const deferredPages = [];
   page.on('request', request => {
     const path = new URL(request.url()).pathname;
@@ -352,6 +359,10 @@ const fixtureCloud=role=>`
   await page.mouse.down();
   await page.mouse.move(selectionBox.x+220,selectionBox.y+100,{steps:6});
   await page.mouse.up();
+  await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
+  await drawButton('Chuyển thành chữ').click();
+  await bench.locator('[data-board-status]').filter({hasText:'Chưa đọc được vùng này'}).waitFor();
+  assert.equal((await savedBoard()).objects[0].kind,'pen');
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
   await drawButton('Chuyển thành chữ').click();
   await page.waitForFunction(()=>JSON.parse(localStorage.getItem('goc-hoc-nho.vact-board.v1')).objects[0].text==='Chữ nhận dạng');

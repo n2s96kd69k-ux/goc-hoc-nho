@@ -1,0 +1,44 @@
+import {getCurrentUser} from './cloud.js';
+
+const worker = 'https://dark-tooth-7030.n2s96kd69k.workers.dev';
+const errors = {
+  'not-found': 'Cần cập nhật Cloudflare Worker để dùng AI nhận dạng chữ.',
+  'unauthenticated': 'Hãy đăng nhập để dùng AI nhận dạng chữ.',
+  'account-changed': 'Tài khoản đã thay đổi. Hãy mở lại thao tác.',
+  'access-denied': 'Tài khoản không có quyền truy cập.',
+  'owner-required': 'Chỉ chủ hệ thống có quyền cấu hình AI.',
+  'ai-disabled': 'AI nhận dạng chữ chưa được bật trong Quản lý.',
+  'ai-config-key': 'Kiểm tra Secret VACT_AI_CONFIG_KEY trên Cloudflare Worker.',
+  'ai-invalid-key': 'Khóa API không hợp lệ. Hãy kiểm tra khoảng trắng và độ dài.',
+  'ai-key-missing': 'Hãy lưu khóa API của nhà cung cấp này trước.',
+  'ai-provider-key': 'Nhà cung cấp từ chối khóa API hoặc quyền truy cập mô hình.',
+  'ai-unavailable': 'AI chưa trả được kết quả. Hãy thử lại sau.',
+  'ai-invalid-image': 'Ảnh nét bút không hợp lệ.',
+  'ai-limit': 'Đã đạt giới hạn nhận dạng hôm nay. Hãy thử lại sau 0 giờ.',
+  'request-too-large': 'Vùng khoanh quá lớn. Hãy khoanh ít chữ hơn.',
+};
+
+function apiError(code) {
+  return new Error(errors[code] || 'Máy chủ AI chưa xử lý được thao tác. Hãy thử lại sau.');
+}
+
+export async function requestVactAi(action, {body, type, signal} = {}) {
+  const user = getCurrentUser();
+  if (!user) throw apiError('unauthenticated');
+  const token = await user.getIdToken();
+  if (getCurrentUser() !== user) throw apiError('account-changed');
+  const headers = {Authorization: 'Bearer ' + token};
+  if (type) headers['Content-Type'] = type;
+  const timeout = AbortSignal.timeout(25000);
+  const response = await fetch(worker + '/api/vact/' + action, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers, body, cache: 'no-store',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+  });
+  const data = await response.json().catch(() => null);
+  if (getCurrentUser() !== user) throw apiError('account-changed');
+  if (!response.ok || !data?.ok) {
+    throw apiError(data?.error || (response.status === 404 ? 'not-found' : 'ai-unavailable'));
+  }
+  return data.result;
+}

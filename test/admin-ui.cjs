@@ -64,6 +64,35 @@ const fixtureService=`
     await page.locator('.admin-nav a[href="#/admin?tab=connection"]').click();
     await page.locator('#check-wallet-connection').click();
     await page.locator('#wallet-connection-status').filter({hasText:'Kết nối thành công'}).waitFor();
+    const ai = {ready:true,active:null,configured:{openai:false,claude:false,grok:false},limits:{account:10,site:100}};
+    await page.route('https://dark-tooth-7030.n2s96kd69k.workers.dev/api/vact/ai-settings',route=>{
+      const request=route.request();
+      assert.equal(request.headers().authorization,'Bearer test-id-token');
+      if(request.method()==='POST'){
+        const command=request.postDataJSON();
+        if(command.action==='save-key'){
+          assert.equal(command.apiKey,'mock-openai-key');
+          ai.configured[command.provider]=true;
+        }
+        if(command.action==='activate')ai.active=command.provider;
+        if(command.action==='remove-key'){ai.configured[command.provider]=false;ai.active=null;}
+      }
+      return route.fulfill({json:{ok:true,result:ai}});
+    });
+    await page.locator('.admin-nav a[href="#/admin?tab=vact-ai"]').click();
+    const keyField=page.getByLabel('Khóa API',{exact:true});
+    await keyField.fill('mock-openai-key');
+    await page.getByRole('button',{name:'Lưu khóa',exact:true}).click();
+    await page.getByRole('status').filter({hasText:'Đã lưu khóa API.'}).waitFor();
+    assert.equal(await keyField.inputValue(),'');
+    await page.getByLabel('AI đang dùng').selectOption('openai');
+    await page.getByRole('button',{name:'Áp dụng',exact:true}).click();
+    await page.getByRole('status').filter({hasText:'Đã bật nhận dạng bằng ChatGPT'}).waitFor();
+    await page.getByRole('button',{name:'Xóa khóa',exact:true}).click();
+    await page.locator('.modal [data-act="ok"]').click();
+    await page.getByRole('status').filter({hasText:'Đã xóa khóa API.'}).waitFor();
+    assert.equal(await page.getByLabel('AI đang dùng').inputValue(),'');
+    console.log('PASS: save API key, activate provider, and remove active key');
     await page.locator('.admin-nav a[href="#/admin?tab=announcements"]').click();
     await page.locator('#announcement-form textarea').fill('Chúc mọi người học tốt <b>nhé</b>!');
     await page.locator('#announcement-form [type="submit"]').click();

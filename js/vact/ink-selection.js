@@ -3,7 +3,8 @@ import { drawObject } from './board-paint.js?v=vact-ruler-length';
 
 export const inkControls = `
   <div class="vact-ink-menu paper" hidden>
-    <button type="button" class="btn btn-soft btn-sm" data-ink-convert>Chuyển thành chữ</button>
+    <button type="button" class="btn btn-soft btn-sm" data-ink-convert aria-describedby="vact-ink-ai-note">Chuyển thành chữ</button>
+    <small id="vact-ink-ai-note">Gửi ảnh nét đã khoanh cho AI.</small>
   </div>`;
 
 export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal) {
@@ -47,7 +48,7 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     onOpen();
     const current=++generation;
     recognizing=true;
-    message('Đang chuyển nét viết thành chữ…');
+    message('AI đang đọc nét viết…');
     const bounds=strokes.map(objectBounds);
     const x=Math.min(...bounds.map(([left])=>left));
     const y=Math.min(...bounds.map(([,top])=>top));
@@ -65,8 +66,8 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     context.translate(-x,-y);
     for(const stroke of strokes)drawObject(context,{...stroke,color:'#000000'},false);
     try {
-      const {recognizeInk}=await import('./ink-ocr.js?v=vact-ink');
-      const recognized=(await recognizeInk(canvas)).trim();
+      const {recognizeInk}=await import('./ink-ocr.js?v=vact-ai');
+      const recognized=(await recognizeInk(canvas,signal)).trim();
       if(signal.aborted || current!==generation || original!==getBoard())return;
       if (!recognized || recognized.length>280) {
         message('Chưa đọc được vùng này. Hãy khoanh ít chữ hơn hoặc viết rõ nét hơn.');
@@ -78,8 +79,11 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
       const objects=original.objects.filter(item=>!selected.has(item));
       reset();
       replace([...objects,text]);
-    } catch {
-      if(!signal.aborted && current===generation)message('Chưa chạy được bộ nhận dạng. Nét viết vẫn còn trên bảng.');
+    } catch (error) {
+      if(!signal.aborted && current===generation) {
+        const detail=error instanceof TypeError || error.name==='TimeoutError' ? 'Chưa kết nối được máy chủ AI.' : error.message;
+        message(detail + ' Nét viết vẫn còn trên bảng.');
+      }
     } finally {
       if(current===generation)recognizing=false;
     }

@@ -151,4 +151,5 @@
 
 .vact-document-commands [data-doc-delete] { color: var(--danger-ink); border-color: currentColor; }
 
-.vact-ink-menu { position: absolute; z-index: 9; padding: 5px; border-radius: 10px; }
+.vact-ink-menu { position: absolute; z-index: 9; padding: 8px; border-radius: 10px; }
+.vact-ink-menu small { display: block; margin: 4px 2px 0; color: var(--brown); }
