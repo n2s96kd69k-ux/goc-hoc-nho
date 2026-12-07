@@ -364,7 +364,7 @@ const fixtureCloud=role=>`
   await drawButton('Thêm chữ').click();
   await boardText.fill('Nhớ kiểm tra miền xác định');
   await boardText.press('Shift+Enter');
-  await boardText.press('End');
+  assert.ok((await boardText.inputValue()).endsWith('\n'));
   await boardText.press('2');
   await boardText.press('Enter');
   assert.equal(await boardText.isVisible(),false);

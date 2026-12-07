@@ -205,9 +205,12 @@ export function bindWhiteboard(root, signal) {
   q('[data-text-cancel]').onclick=closeEditor;
   editor.onkeydown=event=>{
     if(event.key==='Escape'){event.stopPropagation();closeEditor();}
-    if(event.target===input && event.key==='Enter' && !event.shiftKey && !event.isComposing){
+    if(event.target===input && event.key==='Enter' && !event.isComposing){
       event.preventDefault();
-      editor.requestSubmit();
+      if (event.shiftKey) {
+        const {selectionStart:start,selectionEnd:end}=input;
+        if (input.value.length-(end-start)<input.maxLength) input.setRangeText('\n',start,end,'end');
+      } else editor.requestSubmit();
     }
   };
 
