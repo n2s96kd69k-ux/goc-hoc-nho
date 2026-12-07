@@ -22,57 +22,73 @@ function searchText(item) {
   ].map(plainContent).join(' '));
 }
 
+let catalogEvents;
+
+export function disposePractice() {
+  catalogEvents?.abort();
+  catalogEvents = null;
+}
+
 export function renderPractice(root) {
+  disposePractice();
+  catalogEvents = new AbortController();
   root.innerHTML = `
     <section class="page vact-page" aria-labelledby="vact-title">
-      <div class="page-head">
+      <div class="vact-catalog-dock">
+        <div class="vact-catalog-anchor">
+          <button class="vact-catalog-toggle" id="vact-catalog-toggle" type="button" aria-controls="vact-catalog" aria-expanded="false">
+            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8m-8 3h8m-8 3h5"/></svg>
+            <span>Danh mục V-ACT</span>
+            <svg class="vact-catalog-chevron" aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg>
+          </button>
+          <section class="paper vact-catalog" id="vact-catalog" aria-labelledby="vact-catalog-title" hidden>
+            <div class="vact-catalog-head">
+              <h2 id="vact-catalog-title">Danh mục V-ACT</h2>
+              <button class="vact-catalog-close" type="button" aria-label="Đóng danh mục">×</button>
+            </div>
+            <div class="vact-filters">
+              <label class="field">
+                <span>Tìm trong danh mục</span>
+                <input id="vact-search" type="search" placeholder="Phần trăm, động từ chính…" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>Phần thi</span>
+                <select id="vact-section">
+                  <option value="">Tất cả phần thi</option>
+                  ${Object.entries(sections).map(([value, {label}]) => `<option value="${value}">${label}</option>`).join('')}
+                </select>
+              </label>
+              <label class="field">
+                <span>Dạng câu</span>
+                <select id="vact-type"><option value="">Tất cả dạng câu</option></select>
+              </label>
+              <fieldset class="field">
+                <legend>Loại nội dung</legend>
+                <div class="chip-group">
+                  ${Object.entries(kinds).map(([value, label]) => `
+                    <label class="chip-radio">
+                      <input type="radio" name="vact-kind" value="${value}" ${value === 'tip' ? 'checked' : ''}>
+                      <span>${label}</span>
+                    </label>`).join('')}
+                </div>
+              </fieldset>
+            </div>
+            <p class="muted small vact-status" id="vact-status" role="status"></p>
+            <ul class="vact-results" id="vact-results"></ul>
+            <p class="muted small" id="vact-load-status" role="status" hidden></p>
+          </section>
+        </div>
+      </div>
+
+      <div class="page-head vact-page-head">
         <div>
           <h1 class="page-title" id="vact-title">V-ACT</h1>
           <h2 id="vact-bank-title">Ngân hàng mẹo và phương pháp giải nhanh</h2>
         </div>
       </div>
 
-      <div class="vact-layout">
-        <section class="paper vact-catalog" aria-labelledby="vact-catalog-title">
-          <h2 id="vact-catalog-title">Danh mục V-ACT</h2>
-          <button class="btn btn-soft btn-sm vact-mobile-workbench" type="button">Về bàn nháp</button>
-          <div class="vact-filters">
-            <label class="field">
-              <span>Tìm trong danh mục</span>
-              <input id="vact-search" type="search" placeholder="Phần trăm, động từ chính…" autocomplete="off">
-            </label>
-            <label class="field">
-              <span>Phần thi</span>
-              <select id="vact-section">
-                <option value="">Tất cả phần thi</option>
-                ${Object.entries(sections).map(([value, {label}]) => `<option value="${value}">${label}</option>`).join('')}
-              </select>
-            </label>
-            <label class="field">
-              <span>Dạng câu</span>
-              <select id="vact-type"><option value="">Tất cả dạng câu</option></select>
-            </label>
-            <fieldset class="field">
-              <legend>Loại nội dung</legend>
-              <div class="chip-group">
-                ${Object.entries(kinds).map(([value, label]) => `
-                  <label class="chip-radio">
-                    <input type="radio" name="vact-kind" value="${value}" ${value === 'tip' ? 'checked' : ''}>
-                    <span>${label}</span>
-                  </label>`).join('')}
-              </div>
-            </fieldset>
-          </div>
-          <p class="muted small vact-status" id="vact-status" role="status"></p>
-          <ul class="vact-results" id="vact-results"></ul>
-          <p class="muted small" id="vact-load-status" role="status" hidden></p>
-        </section>
-
-        <div class="vact-reader">
-          ${workbench}
-          <article class="paper vact-detail" id="vact-detail" aria-labelledby="vact-detail-title" hidden></article>
-        </div>
-      </div>
+      ${workbench}
+      <article class="paper vact-detail" id="vact-detail" aria-labelledby="vact-detail-title" hidden></article>
 
       <p class="muted small vact-sources">ĐHQG-HCM · <a href="${structureSource}">Cấu trúc đề 2026</a> · <a href="${latestAnnouncement}">Thông báo kỳ thi 2027</a></p>
     </section>`;
@@ -91,9 +107,31 @@ export function renderPractice(root) {
   const items = [];
   const searchIndex = [];
   const entries = [];
-  const stacked = matchMedia('(max-width: 850px)');
+  const catalog = root.querySelector('#vact-catalog');
+  const toggle = root.querySelector('#vact-catalog-toggle');
   let kind = 'tip';
   let selected = null;
+
+  const closeCatalog = catalog.querySelector('.vact-catalog-close');
+
+  function setCatalog(open, focusTarget) {
+    catalog.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    focusTarget?.focus({preventScroll: true});
+  }
+
+  toggle.onclick = event => setCatalog(catalog.hidden, catalog.hidden ? (event.detail ? closeCatalog : search) : toggle);
+  closeCatalog.onclick = () => setCatalog(false, toggle);
+  const eventOptions = {signal: catalogEvents.signal};
+  document.addEventListener('pointerdown', event => {
+    if (!catalog.hidden && !catalog.contains(event.target) && !toggle.contains(event.target)) setCatalog(false);
+  }, eventOptions);
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !catalog.hidden && !event.defaultPrevented) {
+      event.preventDefault();
+      setCatalog(false, toggle);
+    }
+  }, eventOptions);
 
   function updateTypes() {
     const previous = type.value;
@@ -118,12 +156,9 @@ export function renderPractice(root) {
     entry.setAttribute('aria-current', 'true');
     detail.innerHTML = itemDetail(items[index]);
     const heading = detail.querySelector('#vact-detail-title');
-    if (stacked.matches) {
-      heading.focus({preventScroll: true});
-      heading.scrollIntoView({block: 'start'});
-    } else {
-      heading.scrollIntoView({block: 'nearest'});
-    }
+    setCatalog(false);
+    heading.focus({preventScroll: true});
+    heading.scrollIntoView({block: 'start'});
     detail.querySelector('.vact-back').onclick = showWorkbench;
   }
 
@@ -132,7 +167,6 @@ export function renderPractice(root) {
     benchTitle.focus({preventScroll:true});
     benchTitle.scrollIntoView({block:'start'});
   }
-  root.querySelector('.vact-mobile-workbench').onclick = showWorkbench;
 
   function filterItems() {
     const terms = normalizeSearch(search.value).trim().split(/\s+/).filter(Boolean);

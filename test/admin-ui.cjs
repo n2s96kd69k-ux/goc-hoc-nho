@@ -166,6 +166,7 @@ const fixtureService=`
     await vactForm.getByRole('button',{name:'Thử đăng lại'}).click();
     await vactForm.getByRole('status').filter({hasText:'Đã đăng'}).waitFor();
     await page.getByRole('link',{name:'Mở ngân hàng'}).click();
+    await page.getByRole('button',{name:'Danh mục V-ACT',exact:true}).click();
     const catalog = page.getByRole('region',{name:'Danh mục V-ACT'});
     const method = catalog.getByRole('radio',{name:'Phương pháp',exact:true});
     await method.focus();await page.keyboard.press('Space');
@@ -174,7 +175,7 @@ const fixtureService=`
     await catalog.getByLabel('Tìm trong danh mục').fill('tinh nhanh');
     const entry = catalog.getByRole('button',{name:/Tính nhanh/});
     await entry.click();
-    assert.equal(await entry.count(),1);
+    assert.equal(await catalog.isVisible(),false);
     await page.locator('#vact-detail #vact-detail-title').filter({hasText:'Tính nhanh <b>tỉ lệ</b>'}).waitFor();
     assert.equal(await page.locator('#vact-detail b').count(),0);
     const publishedColor = page.locator('#vact-detail [data-vact-tone="color"]');

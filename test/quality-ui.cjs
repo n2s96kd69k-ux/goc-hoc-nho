@@ -293,6 +293,7 @@ const fixtureCloud=role=>`
   assert.ok(deferredPages.includes('/js/vact/methods.js'));
 
   const catalog = page.getByRole('region', {name:'Danh mục V-ACT'});
+  const catalogToggle = page.getByRole('button', {name:'Danh mục V-ACT',exact:true});
   const search = catalog.getByLabel('Tìm trong danh mục', {exact:true});
   const section = catalog.getByRole('combobox', {name:'Phần thi',exact:true});
   const type = catalog.getByRole('combobox', {name:'Dạng câu',exact:true});
@@ -301,7 +302,22 @@ const fixtureCloud=role=>`
   const bench = page.locator('#vact-workbench');
   const detailTitle = reader.locator('h2');
   const tip = items.filter({hasText:'Lấy 100 làm mốc'});
-  assert.ok((await catalog.boundingBox()).x > (await bench.boundingBox()).x);
+  assert.equal(await catalog.isVisible(),false);
+  const benchWidth = await bench.evaluate(element => element.offsetWidth);
+  await catalogToggle.press('Enter');
+  const panelBox = await catalog.boundingBox();
+  const toggleBox = await catalogToggle.boundingBox();
+  assert.ok(panelBox.x > (await bench.boundingBox()).x);
+  assert.ok(Math.abs(panelBox.x+panelBox.width-toggleBox.x-toggleBox.width)<2);
+  assert.ok(panelBox.y >= toggleBox.y+toggleBox.height);
+  assert.equal(await bench.evaluate(element => element.offsetWidth),benchWidth);
+  assert.equal(await search.evaluate(input => document.activeElement === input),true);
+  await page.keyboard.press('Escape');
+  assert.equal(await catalogToggle.getAttribute('aria-expanded'),'false');
+  assert.equal(await catalogToggle.evaluate(button => document.activeElement === button),true);
+  await catalogToggle.click();
+  await bench.getByRole('heading').click();
+  assert.equal(await catalog.isVisible(),false);
 
   const note = bench.getByLabel('Ghi chú tạm');
   await note.fill('Nháp: kiểm tra phần trăm');
@@ -332,6 +348,7 @@ const fixtureCloud=role=>`
   await expression.press('Enter');
   assert.equal(await result.textContent(),'30');
 
+  await catalogToggle.click();
   const total = await items.count();
   for (const part of ['vi','en','math','science']) {
     await section.selectOption(part);
@@ -348,16 +365,18 @@ const fixtureCloud=role=>`
   assert.equal(await items.count(), 1);
   await tip.focus();
   await page.keyboard.press('Enter');
-  assert.equal(await tip.getAttribute('aria-current'), 'true');
+  assert.match(await page.locator('#vact-results [aria-current]').textContent(),/Lấy 100 làm mốc/);
+  assert.equal(await catalog.isVisible(),false);
   assert.equal(await detailTitle.textContent(), 'Lấy 100 làm mốc');
   for (const label of ['Dấu hiệu nhận biết', 'Cách làm nhanh', 'Điều kiện áp dụng', 'Lỗi dễ gặp', 'Ví dụ']) {
     await reader.getByText(label, {exact:true}).waitFor();
   }
   await reader.getByRole('button',{name:/Đóng bài/}).click();
   assert.equal(await result.textContent(),'30');
-  assert.equal(await search.inputValue(),'lay 100 lam moc');
   await key('Ghi chú').click();
   assert.equal(await note.inputValue(),'Nháp: kiểm tra phần trăm');
+  await catalogToggle.click();
+  assert.equal(await search.inputValue(),'lay 100 lam moc');
   await section.selectOption('en');
   assert.equal(await items.count(), 0);
   assert.equal(await page.locator('#vact-status').textContent(), 'Không tìm thấy mục phù hợp.');
@@ -372,7 +391,7 @@ const fixtureCloud=role=>`
   assert.equal(await tip.count(), 0);
   const viet = items.filter({hasText:'Dùng tổng và tích để bỏ qua bước giải nghiệm'});
   await viet.click();
-  assert.equal(await viet.getAttribute('aria-current'), 'true');
+  assert.equal(await catalog.isVisible(),false);
   assert.equal(await detailTitle.textContent(), 'Dùng tổng và tích để bỏ qua bước giải nghiệm');
 
   await page.setViewportSize({width:320,height:720});
@@ -382,7 +401,7 @@ const fixtureCloud=role=>`
   await practiceLink.click();
   await practiceHeading.waitFor();
   assert.equal(await menu.getAttribute('aria-expanded'), 'false');
-  assert.ok((await catalog.boundingBox()).y < (await bench.boundingBox()).y);
+  assert.equal(await catalog.isVisible(),false);
   assert.equal(await note.inputValue(),'Nháp: kiểm tra phần trăm');
   await bench.getByRole('button',{name:'Xóa',exact:true}).click();
   assert.equal(await note.inputValue(),'');
@@ -398,6 +417,12 @@ const fixtureCloud=role=>`
   await bench.getByLabel('Ô B1',{exact:true}).fill('=A1^3');
   await key('Tính bảng').click();
   assert.equal(await bench.locator('[data-cell="B1"] + span').textContent(),'8');
+  await catalogToggle.click();
+  const mobilePanel = await catalog.boundingBox();
+  assert.ok(mobilePanel.x >= 0 && mobilePanel.x+mobilePanel.width <= 320);
+  await catalog.getByRole('button',{name:'Đóng danh mục'}).click();
+  assert.equal(await catalogToggle.getAttribute('aria-expanded'),'false');
+  await catalogToggle.click();
   await section.selectOption('math');
   await search.fill('lay 100 lam moc');
   await tip.click();

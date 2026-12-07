@@ -150,11 +150,14 @@
 }
 
 @media (max-width: 850px) {
-  .vact-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "catalog" "detail";
+  .vact-page-head { padding-inline-end: 0; }
+  .vact-page-head .page-title { padding-inline-end: 168px; }
+  .vact-page #vact-bank-title { margin-top: 16px; }
+  .vact-catalog {
+    top: calc(100% + 10px);
+    max-height: calc(100vh - var(--header-h) - 138px);
+    max-height: calc(100dvh - var(--header-h) - 138px);
   }
-  .vact-mobile-workbench { display: inline-flex; margin-bottom: 8px; }
   .vact-filters .field :is(input[type="search"], select) {
     height: 32px;
     font-size: 1rem;
