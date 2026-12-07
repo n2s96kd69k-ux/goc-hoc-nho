@@ -592,10 +592,25 @@ function aiUnbase64(value) {
 }
 
 async function aiMasterKey(env) {
-  let bytes;
-  try { bytes = aiUnbase64(env.VACT_AI_CONFIG_KEY || ''); } catch { return null; }
-  if (bytes.length !== 32) return null;
-  return crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  let configured;
+  try {
+    const bytes = aiUnbase64(env.VACT_AI_CONFIG_KEY || '');
+    if (bytes.length === 32) configured = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
+  } catch {}
+  async function derived() {
+    const account = JSON.parse(env.FIREBASE_SERVICE_ACCOUNT || '{}');
+    const pem = account.private_key;
+    if (account.project_id !== env.FIREBASE_PROJECT_ID || typeof pem !== 'string' || !pem.startsWith('-----BEGIN PRIVATE KEY-----')) return null;
+    const bytes = aiUnbase64(pem.replace(/-----[^-]+-----/g, '').replace(/\s/g, ''));
+    const material = await crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveKey']);
+    const encoder = new TextEncoder();
+    return crypto.subtle.deriveKey({
+      name: 'HKDF', hash: 'SHA-256', salt: encoder.encode(env.FIREBASE_PROJECT_ID),
+      info: encoder.encode('goc-hoc-nho/vact-ai/provider-key/v1'),
+    }, material, {name: 'AES-GCM', length: 256}, false, ['encrypt', 'decrypt']);
+  }
+  const fallback = await derived().catch(() => null);
+  return configured || fallback ? {configured, fallback} : null;
 }
 
 function aiCipher(provider, iv) {
@@ -604,13 +619,15 @@ function aiCipher(provider, iv) {
 
 async function aiSeal(master, provider, secret) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt(aiCipher(provider, iv), master, new TextEncoder().encode(secret));
-  return {iv: aiBase64(iv), ciphertext: aiBase64(new Uint8Array(ciphertext))};
+  const key = master.configured || master.fallback;
+  const ciphertext = await crypto.subtle.encrypt(aiCipher(provider, iv), key, new TextEncoder().encode(secret));
+  return {source: master.configured ? 'secret' : 'service-account', iv: aiBase64(iv), ciphertext: aiBase64(new Uint8Array(ciphertext))};
 }
 
 async function aiOpen(master, provider, sealed) {
   try {
-    const decrypted = await crypto.subtle.decrypt(aiCipher(provider, aiUnbase64(sealed.iv)), master, aiUnbase64(sealed.ciphertext));
+    const key = sealed.source === 'service-account' ? master.fallback : master.configured;
+    const decrypted = await crypto.subtle.decrypt(aiCipher(provider, aiUnbase64(sealed.iv)), key, aiUnbase64(sealed.ciphertext));
     return new TextDecoder().decode(decrypted);
   } catch {
     throw Error('ai-config-key');

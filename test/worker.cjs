@@ -88,9 +88,9 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await settings(undefined,'delegate')).status,403);
   assert.equal((await settings({action:'save-key',provider:'openai',apiKey:keys.openai},'member')).status,403);
   const noMaster = await request('ai-settings',OWNER_UID,undefined,undefined,{...env,VACT_AI_CONFIG_KEY:''});
-  assert.equal((await noMaster.json()).result.keyStatus,'missing');
+  assert.equal((await noMaster.json()).result.keyStatus,'ready');
   const invalidMaster = await request('ai-settings',OWNER_UID,undefined,undefined,{...env,VACT_AI_CONFIG_KEY:'not-base64!'});
-  assert.equal((await invalidMaster.json()).result.keyStatus,'invalid');
+  assert.equal((await invalidMaster.json()).result.keyStatus,'ready');
   assert.equal((await (await settings()).json()).result.keyStatus,'ready');
   assert.equal((await recognize()).status,503);
   assert.equal((await recognize('banned')).status,403);
@@ -98,12 +98,16 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await recognize('member',Buffer.alloc(1024 * 1024 + 1))).status,413);
   assert.equal(calls,0);
   for (const [provider,apiKey] of Object.entries(keys)) {
-   const save = await settings({action:'save-key',provider,apiKey});
+   const command = {action:'save-key',provider,apiKey};
+   const save = provider === 'openai'
+    ? await request('ai-settings',OWNER_UID,JSON.stringify(command),'application/json',{...env,VACT_AI_CONFIG_KEY:'not-base64!'})
+    : await settings(command);
    assert.equal(save.status,200);
    const summary = await save.text();
    assert.ok(!summary.includes(apiKey));
    assert.equal(JSON.parse(summary).result.configured[provider],true);
    const config = docs.get(document('vactAi/config'));
+   assert.equal(config.keys[provider].source,provider === 'openai' ? 'service-account' : 'secret');
    assert.ok(config.keys[provider].iv);
    assert.ok(config.keys[provider].ciphertext);
    assert.ok(!JSON.stringify(config).includes(apiKey));

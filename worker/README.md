@@ -23,3 +23,5 @@ API nhận dạng chỉ gửi ảnh nét bút đã khoanh tới nhà cung cấp 
 ### Dùng trực tiếp OpenAI qua Cloudflare
 
 Có thể thêm Production Secret `VACT_OPENAI_API_KEY` với khóa OpenAI và triển khai Worker. Khi Secret này có giá trị, Worker dùng OpenAI cho nhận dạng chữ, giữ hạn mức hiện hành và quản lý khóa qua Cloudflare. Gỡ Secret này để quay lại cấu hình nhà cung cấp trong Quản lý.
+
+Để nhập khóa API trong Quản lý, Worker ưu tiên Secret mã hóa riêng nếu hợp lệ. Khi Secret đó thiếu hoặc sai định dạng, Worker dẫn xuất khóa mã hóa riêng bằng HKDF từ khóa dịch vụ Firebase hiện có. Nếu thay khóa dịch vụ Firebase, hãy lưu lại các khóa nhà cung cấp đã mã hóa bằng khóa dẫn xuất. Chế độ nhập trên web dùng khi Worker không có `VACT_OPENAI_API_KEY`.
