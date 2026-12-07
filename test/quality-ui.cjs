@@ -32,6 +32,9 @@ const fixtureCloud=role=>`
     ? {executablePath:process.env.CHROMIUM_PATH,headless:true,args:['--no-sandbox']}
     : {headless:true});
   const page=await browser.newPage();const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e.message);});
+  page.on('console',entry=>{
+    if (entry.type()==='warning' && entry.text().includes('Không mở được tài liệu V-ACT')) console.warn(entry.text());
+  });
   await page.route('**/js/cloud.js',r=>r.fulfill({contentType:'application/javascript',body:fixtureCloud('member')}));
   for(const [file,body] of Object.entries({'studyPresence.js':'export const startStudyPresence=fn=>{fn(0);return ()=>{};};','notifications/data.js':'export const startNotifications=()=>{};'})){
    await page.route('**/js/'+file,r=>r.fulfill({contentType:'application/javascript',body}));
@@ -520,7 +523,8 @@ const fixtureCloud=role=>`
   const docToggle=drawButton('Các trang');
   const docPanel=bench.getByRole('region',{name:'Các trang',exact:true});
   await bench.locator('[data-doc-file]').setInputFiles({name:'vact-test.pdf',mimeType:'application/pdf',buffer:Buffer.from(sourcePdf)});
-  await page.locator('#vact-workbench[data-document-open]').waitFor();
+  try { await page.locator('#vact-workbench[data-document-open]').waitFor({timeout:45000}); }
+  catch (error) {throw new Error(`PDF import failed: ${await page.locator('[data-board-status]').textContent()}`,{cause:error});}
   await docToggle.click();
   await docPanel.getByRole('button',{name:'Trang 1',exact:true}).waitFor();
   assert.equal(await docPanel.locator('[data-page]').count(),2);
@@ -532,7 +536,7 @@ const fixtureCloud=role=>`
   await boardText.press('Enter');
   await page.locator('[data-board-status]').filter({hasText:'Đã lưu ghi chú'}).waitFor();
   const marks=await page.evaluate(async ()=>{
-    const {loadWorkspaceState,loadAnnotations}=await import('/js/vact/document-storage.js?v=vact-documents');
+    const {loadWorkspaceState,loadAnnotations}=await import('/js/vact/document-storage.js?v=vact-documents-3');
     const {id}=await loadWorkspaceState();
     return [await loadAnnotations(id,0) || [],await loadAnnotations(id,1) || []];
   });
@@ -542,7 +546,27 @@ const fixtureCloud=role=>`
   await docPanel.getByRole('button',{name:'Về bảng nháp',exact:true}).click();
   assert.equal(await bench.getAttribute('data-document-open'),null);
   assert.equal((await savedBoard()).background,'grid');
-  console.log('PASS: PDF import, page thumbnails, separate saved annotations and scratch board restoration');
+  for (const extension of ['docx','pptx']) {
+    const fixture=path.join(__dirname,'fixtures','vact',`hai-trang.${extension}`);
+    await bench.locator('[data-doc-file]').setInputFiles(fixture);
+    await page.locator('[data-board-status]').filter({hasText:'Đã mở và lưu tài liệu'}).waitFor({timeout:45000});
+    await docToggle.click();
+    assert.equal(await docPanel.locator('[data-page]').count(),2,extension);
+    for (const thumbnail of await docPanel.locator('img').all()) {
+      const hasInk=await thumbnail.evaluate(async img=>{
+        await img.decode();
+        const sample=document.createElement('canvas');
+        sample.width=160;
+        sample.height=160;
+        const context=sample.getContext('2d');
+        context.drawImage(img,0,0,sample.width,sample.height);
+        return context.getImageData(0,0,160,160).data.some((channel,index)=>index%4!==3 && channel<155);
+      });
+      assert.equal(hasInk,true,`Blank preview in ${extension}`);
+    }
+    await docPanel.getByRole('button',{name:'Về bảng nháp',exact:true}).click();
+  }
+  console.log('PASS: PDF, Word and PowerPoint import, rendered thumbnails, separate annotations and scratch board restoration');
   await page.evaluate(() => { location.hash = '/'; });
   await page.locator('#today-bar').waitFor();
   console.log('PASS: V-ACT catalog and reader, independent categories, search, keyboard selection and 320px layout');

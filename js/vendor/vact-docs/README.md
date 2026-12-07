@@ -11,7 +11,10 @@ Mỗi entry chỉ tái xuất API dùng trong ứng dụng. Chép browser build 
 | Tệp | API được tái xuất |
 | --- | --- |
 | docx.mjs | `renderAsync` từ docx-preview và `unzipSync` từ fflate |
-| capture.mjs | `default` từ html2canvas |
+| capture.mjs | Bản ESM của html2canvas, áp dụng bản vá bên dưới |
 | pdf-export.mjs | `jsPDF` từ jspdf |
 
 Dùng `esbuild entry.js --bundle --minify --format=esm --legal-comments=eof --outfile=...`. Với pdf-export, thêm `--external:html2canvas --external:dompurify` vì bảng chỉ xuất ảnh và không gọi API chuyển HTML của jsPDF.
+
+
+Riêng `capture.mjs`, chạy `patch -o capture-webkit.js node_modules/html2canvas/dist/html2canvas.esm.js < capture-webkit.patch` rồi đóng gói `capture-webkit.js` làm entry. Bản vá dùng thao tác DOM thay cho `document.write` để WebKit chụp được ảnh từ khung đã tắt script, và giới hạn thời gian chờ bản sao của khung.

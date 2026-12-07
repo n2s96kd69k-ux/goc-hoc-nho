@@ -27,18 +27,29 @@ async function transaction(stores,mode,operation) {
   });
 }
 
-export const loadDocument=id=>transaction(['workspace'],'readonly',tx=>tx.objectStore('workspace').get(id));
+export async function loadDocument(id) {
+  const saved=await transaction(['workspace'],'readonly',tx=>tx.objectStore('workspace').get(id));
+  if (!saved) return saved;
+  const pages=saved.pages.map(({bytes,blob,width,height})=>({
+    width,height,blob:blob || new Blob([bytes],{type:'image/jpeg'}),
+  }));
+  return {...saved,pages};
+}
 export const loadLibrary=()=>transaction(['workspace'],'readonly',tx=>tx.objectStore('workspace').get('library'));
 export const saveWorkspaceState=state=>transaction(['workspace'],'readwrite',tx=>tx.objectStore('workspace').put(state,'state'));
 export const loadWorkspaceState=()=>transaction(['workspace'],'readonly',tx=>tx.objectStore('workspace').get('state'));
 
-export function storeDocument(doc) {
+export async function storeDocument(doc) {
+  // Store bytes because some WebKit builds cannot write Blob values to IndexedDB.
+  const pages=await Promise.all(doc.pages.map(async ({blob,width,height})=>({
+    width,height,bytes:await blob.arrayBuffer(),
+  })));
   return transaction(['workspace'],'readwrite',tx=>{
     const workspace=tx.objectStore('workspace');
     const request=workspace.get('library');
     request.onsuccess=()=>{
       workspace.put([{id:doc.id,name:doc.name},...(request.result || [])],'library');
-      workspace.put(doc,doc.id);
+      workspace.put({...doc,pages},doc.id);
       workspace.put({id:doc.id,page:0,active:true},'state');
     };
   });

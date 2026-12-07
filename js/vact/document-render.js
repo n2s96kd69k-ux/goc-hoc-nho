@@ -99,7 +99,7 @@ async function capturePage(capture,element,width,height,y=0) {
 
 async function renderWord(buffer,signal,progress) {
   const [{renderAsync,unzipSync},{default:capture}]=await Promise.all([
-    import(fromVendor('docx.mjs')),import(fromVendor('capture.mjs')),
+    import(fromVendor('docx.mjs')),import(fromVendor('capture.mjs?v=sandbox-frame')),
   ]);
   // Inspect declared sizes before the Word renderer expands the archive.
   let total=0, entries=0;
@@ -140,7 +140,7 @@ async function renderWord(buffer,signal,progress) {
 
 async function renderSlides(buffer,signal,progress) {
   const [{parseZip,buildPresentation,renderSlide},{default:capture}]=await Promise.all([
-    import(fromVendor('pptx.mjs')),import(fromVendor('capture.mjs')),
+    import(fromVendor('pptx.mjs')),import(fromVendor('capture.mjs?v=sandbox-frame')),
   ]);
   const zip=await parseZip(buffer,{
     maxEntries:3500,maxEntryUncompressedBytes:24*1024*1024,maxTotalUncompressedBytes:90*1024*1024,

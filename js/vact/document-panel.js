@@ -1,8 +1,11 @@
-import { loadDocument, loadLibrary, loadWorkspaceState, loadAnnotations, saveAnnotations, saveWorkspaceState, storeDocument } from './document-storage.js?v=vact-documents';
+import { loadDocument, loadLibrary, loadWorkspaceState, loadAnnotations, saveAnnotations, saveWorkspaceState, storeDocument } from './document-storage.js?v=vact-documents-3';
 import { drawObject } from './board-paint.js?v=vact-ruler-cm';
 
 async function decodePage(blob) {
-  if (typeof createImageBitmap==='function') return createImageBitmap(blob);
+  if (typeof createImageBitmap==='function') {
+    try { return await createImageBitmap(blob); }
+    catch { /* Some WebKit builds only decode this image through HTMLImageElement. */ }
+  }
   const url=URL.createObjectURL(blob);
   try {
     const image=new Image();
@@ -168,7 +171,7 @@ export function bindDocuments(root, signal, {message, showPage, showScratch, get
     ++version;
     try {
       report('Đang đọc tài liệu…');
-      const {renderDocument}=await import('./document-render.js?v=vact-documents');
+      const {renderDocument}=await import('./document-render.js?v=vact-documents-3');
       const pages=await renderDocument(file,signal,(page,count)=>report(`Đang chuẩn bị trang ${page}/${count}…`));
       if(signal.aborted)return;
       const document={id:crypto.randomUUID(),name:file.name,pages};
@@ -179,7 +182,10 @@ export function bindDocuments(root, signal, {message, showPage, showScratch, get
       showPanel(false);
       report('Đã mở và lưu tài liệu. Có thể vẽ và viết ngay trên trang.');
     } catch(error) {
-      if(!signal.aborted)report(error.name==='QuotaExceededError'?'Thiết bị không đủ dung lượng để lưu tài liệu.':error.message);
+      if(!signal.aborted) {
+        console.warn('Không mở được tài liệu V-ACT:',error.cause || error);
+        report(error.name==='QuotaExceededError'?'Thiết bị không đủ dung lượng để lưu tài liệu.':error.message);
+      }
     } finally {busy=false;importButton.disabled=false;importButton.textContent='Nhập tài liệu';}
   };
   list.onclick=async event=>{
