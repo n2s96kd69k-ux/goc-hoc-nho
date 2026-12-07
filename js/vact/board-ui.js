@@ -44,6 +44,27 @@ export const boardToolbar = `
     ${action('export','Tải ảnh PNG')}
     ${action('fullscreen','Toàn màn hình')}
     ${action('settings','Cài đặt bảng','aria-expanded="false" aria-controls="vact-board-settings"')}
+  </div>
+  <div class="vact-board-group vact-document-tools" role="group" aria-label="Tài liệu V-ACT">
+    <button type="button" class="vact-document-shortcut" data-doc-import>Nhập tài liệu</button>
+    <div class="vact-catalog-anchor">
+      <button type="button" class="vact-document-shortcut" data-doc-pages aria-label="Các trang" aria-controls="vact-document-pages" aria-expanded="false">Các trang</button>
+      <section class="paper vact-catalog vact-document-pages" id="vact-document-pages" aria-labelledby="vact-document-pages-title" inert>
+        <div class="vact-catalog-head">
+          <h2 id="vact-document-pages-title">Các trang</h2>
+          <button class="vact-catalog-close" type="button" data-doc-close aria-label="Đóng danh sách trang">×</button>
+        </div>
+        <p class="muted small" data-doc-name>Chưa mở tài liệu.</p>
+        <label class="field" hidden><span>Tài liệu đã lưu</span><select data-doc-library></select></label>
+        <div class="vact-document-commands" hidden>
+          <button type="button" class="btn btn-soft btn-sm" data-doc-scratch>Về bảng nháp</button>
+          <button type="button" class="btn btn-soft btn-sm" data-doc-save>Lưu ghi chú</button>
+          <button type="button" class="btn btn-primary btn-sm" data-doc-pdf>Tải PDF</button>
+        </div>
+        <p class="muted small" data-doc-status role="status"></p>
+        <ul class="vact-document-page-list" data-doc-page-list></ul>
+      </section>
+    </div>
   </div>`;
 
 export const boardSurface = panels => `
@@ -72,8 +93,8 @@ export const boardSurface = panels => `
       <div>${['✦','✅','⭐','💡','📌','❓','🌷','🔥'].map(emoji=>`<button type="button" data-emoji="${emoji}">${emoji}</button>`).join('')}</div>
     </div>
     <section id="vact-board-settings" class="vact-board-pane" aria-label="Cài đặt bảng trắng" hidden>
-      <h3>Nền bảng</h3>
-      <div class="vact-board-options">${Object.entries(backgrounds).map(([id,name])=>`<button type="button" data-background="${id}" aria-pressed="false"><span class="vact-board-preview" data-preview="${id}" aria-hidden="true"></span>${name}</button>`).join('')}</div>
+      <h3 data-scratch-background>Nền bảng</h3>
+      <div class="vact-board-options" data-scratch-background>${Object.entries(backgrounds).map(([id,name])=>`<button type="button" data-background="${id}" aria-pressed="false"><span class="vact-board-preview" data-preview="${id}" aria-hidden="true"></span>${name}</button>`).join('')}</div>
       <h3>Mẫu bảng</h3>
       <div class="vact-board-options">${Object.entries(templates).map(([id,[name]])=>`<button type="button" data-template="${id}">${name}</button>`).join('')}</div>
       <h3>Mẫu của tôi</h3>
@@ -86,5 +107,6 @@ export const boardSurface = panels => `
     </section>
     ${panels}
   </div>
+  <input type="file" data-doc-file accept=".pdf,.docx,.pptx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation" hidden>
   <input type="file" data-import-board accept=".json,application/json" hidden>
   <p class="vact-board-status small muted" data-board-status role="status"></p>`;

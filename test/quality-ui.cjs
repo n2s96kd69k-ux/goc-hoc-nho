@@ -1,7 +1,7 @@
 const {chromium,firefox,webkit}=require('playwright');
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const root=path.resolve(__dirname,'..');
-const server=http.createServer((req,res)=>{const p=path.resolve(root,'.'+(req.url.split('?')[0]==='/'?'/index.html':req.url.split('?')[0]));if(!p.startsWith(root+'/'))return res.writeHead(403).end();fs.readFile(p,(e,d)=>{if(e)return res.writeHead(404).end();res.setHeader('Content-Type',p.endsWith('.js')?'application/javascript':p.endsWith('.css')?'text/css':'text/html');res.end(d);});});
+const server=http.createServer((req,res)=>{const p=path.resolve(root,'.'+(req.url.split('?')[0]==='/'?'/index.html':req.url.split('?')[0]));if(!p.startsWith(root+'/'))return res.writeHead(403).end();fs.readFile(p,(e,d)=>{if(e)return res.writeHead(404).end();res.setHeader('Content-Type',/\.m?js$/.test(p)?'application/javascript':p.endsWith('.css')?'text/css':p.endsWith('.wasm')?'application/wasm':'text/html');res.end(d);});});
 const fixtureCloud=role=>`
  let access={uid:'admin',role:'${role}',status:'active',ready:true,owner:true,adminCredits:0};const listeners=new Set();const authListeners=new Set();
  let user={uid:'admin',email:'admin@example.test',displayName:'Admin',getIdToken:async()=> 'student-test-token'};
@@ -509,12 +509,45 @@ const fixtureCloud=role=>`
   assert.equal(await bench.getByRole('heading',{name:'Bảng nháp',exact:true}).evaluate(heading => document.activeElement === heading), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   await page.setViewportSize({width:1280,height:720});
+  const sourcePdf = await page.evaluate(async ()=>{
+    const {jsPDF}=await import('/js/vendor/vact-docs/pdf-export.mjs');
+    const pdf=new jsPDF();
+    pdf.text('Test page one',22,25);
+    pdf.addPage();
+    pdf.text('Test page two',22,25);
+    return Array.from(new Uint8Array(pdf.output('arraybuffer')));
+  });
+  const docToggle=drawButton('Các trang');
+  const docPanel=bench.getByRole('region',{name:'Các trang',exact:true});
+  await bench.locator('[data-doc-file]').setInputFiles({name:'vact-test.pdf',mimeType:'application/pdf',buffer:Buffer.from(sourcePdf)});
+  await page.locator('#vact-workbench[data-document-open]').waitFor();
+  await docToggle.click();
+  await docPanel.getByRole('button',{name:'Trang 1',exact:true}).waitFor();
+  assert.equal(await docPanel.locator('[data-page]').count(),2);
+  assert.equal(await docPanel.locator('img').first().evaluate(async img=>{await img.decode();return img.naturalWidth>100;}),true);
+  await docPanel.getByRole('button',{name:'Trang 2',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('[data-doc-pages]')?.textContent==='Trang 2/2');
+  await drawButton('Thêm chữ').click();
+  await boardText.fill('Ghi chú chỉ ở trang hai');
+  await boardText.press('Enter');
+  await page.locator('[data-board-status]').filter({hasText:'Đã lưu ghi chú'}).waitFor();
+  const marks=await page.evaluate(async ()=>{
+    const {loadWorkspaceState,loadAnnotations}=await import('/js/vact/document-storage.js?v=vact-documents');
+    const {id}=await loadWorkspaceState();
+    return [await loadAnnotations(id,0) || [],await loadAnnotations(id,1) || []];
+  });
+  assert.equal(marks[0].length,0);
+  assert.equal(marks[1].at(-1).text,'Ghi chú chỉ ở trang hai');
+  await docToggle.click();
+  await docPanel.getByRole('button',{name:'Về bảng nháp',exact:true}).click();
+  assert.equal(await bench.getAttribute('data-document-open'),null);
+  assert.equal((await savedBoard()).background,'grid');
+  console.log('PASS: PDF import, page thumbnails, separate saved annotations and scratch board restoration');
   await page.evaluate(() => { location.hash = '/'; });
   await page.locator('#today-bar').waitFor();
   console.log('PASS: V-ACT catalog and reader, independent categories, search, keyboard selection and 320px layout');
 
   const surface = 'rgb(41, 37, 51)';
-  const background = locator => locator.evaluate(element => getComputedStyle(element).backgroundColor);
   const openRoute = async (path, selector) => {
     await page.evaluate(route => { location.hash = route; }, path);
     const target = page.locator(selector).first();
@@ -542,7 +575,11 @@ const fixtureCloud=role=>`
     ['/pomodoro', '.pomo-card'], ['/goals', '#goal-form'], ['/stats', '.chart-grid .paper'],
     ['/room', '.room-panel'], ['/practice', '.vact-board-toolbar'],
   ]) {
-    assert.equal(await background(await openRoute(path, selector)), surface, `Dark surface for ${path}`);
+    await openRoute(path, selector);
+    await page.waitForFunction(({selector,color})=>{
+      const target=document.querySelector(selector);
+      return target && !target.closest('.page-leave') && getComputedStyle(target).backgroundColor===color;
+    },{selector,color:surface});
   }
 
   await page.setViewportSize({width:320,height:740});

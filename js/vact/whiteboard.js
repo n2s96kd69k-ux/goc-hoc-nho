@@ -1,8 +1,10 @@
 import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates, pixelsPerCm } from './board-model.js?v=vact-ruler-length';
 import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-length';
 
+import { bindDocuments } from './document-panel.js?v=vact-documents';
+
 const templateKey = 'goc-hoc-nho.vact-board-templates.v1';
-const {width:worldWidth,height:worldHeight} = boardSize;
+
 const clamp = (n,min,max) => Math.max(min,Math.min(max,n));
 const translated = (object,dx,dy) => ({...object,points:object.points.map(([x,y])=>[x+dx,y+dy])});
 
@@ -21,6 +23,8 @@ export function bindWhiteboard(root, signal) {
   const view = {x:0,y:0,zoom:1};
   const past=[], future=[];
   let board=emptyBoard(), customTemplates=[];
+  let scratchBoard=null, documentPage=null, documents;
+  let {width:worldWidth,height:worldHeight}=boardSize;
   let tool='pen', color=colorInput.value, size=Number(sizeInput.value);
   let active=null, pendingText=null, selected=-1, frame=0;
   let pixels={width:0,height:0,ratio:1};
@@ -48,8 +52,11 @@ export function bindWhiteboard(root, signal) {
   } catch {message('Chưa đọc được bảng hoặc mẫu đã lưu.');}
 
   function persist() {
-    try {saveBoard(board);message('Đã lưu bảng trên trình duyệt này.');}
-    catch {message('Bảng chưa lưu được. Bạn có thể chia sẻ hoặc tải một bản sao.');}
+    if (documentPage) void documents.savePage(board.objects);
+    else {
+      try {saveBoard(board);message('Đã lưu bảng trên trình duyệt này.');}
+      catch {message('Bảng chưa lưu được. Bạn có thể tải ảnh của bảng.');}
+    }
     undoButton.disabled=!past.length;
     redoButton.disabled=!future.length;
     for (const button of root.querySelectorAll('[data-background]')) {
@@ -75,9 +82,14 @@ export function bindWhiteboard(root, signal) {
     persist();
   }
 
+  function paintBackdrop(target,dark) {
+    if(documentPage)target.drawImage(documentPage.image,0,0);
+    else target.drawImage(cachedBackground(dark),0,0);
+  }
+
   function drawScene(target, objects, dark) {
-    drawBackground(target,board.background,dark);
-    for (const item of objects) drawObject(target,item,dark);
+    paintBackdrop(target,dark);
+    for (const item of objects) drawObject(target,item,documentPage?false:dark);
   }
 
   function render() {
@@ -91,9 +103,9 @@ export function bindWhiteboard(root, signal) {
       ctx.clearRect(0,0,pixels.width,pixels.height);
       ctx.save();
       ctx.scale(view.zoom,view.zoom);ctx.translate(-view.x,-view.y);
-      ctx.drawImage(cachedBackground(dark),0,0);
-      for (const item of objects) drawObject(ctx,item,dark);
-      if (active?.draft) drawObject(ctx,active.draft,dark);
+      paintBackdrop(ctx,dark);
+      for (const item of objects) drawObject(ctx,item,documentPage?false:dark);
+      if (active?.draft) drawObject(ctx,active.draft,documentPage?false:dark);
       if (selected>=0 && objects[selected]) {
         const [x,y,w,h]=objectBounds(objects[selected]);
         ctx.strokeStyle=dark?'#bfa8ee':'#7858aa';ctx.lineWidth=1/view.zoom;
@@ -105,21 +117,28 @@ export function bindWhiteboard(root, signal) {
       }
       ctx.restore();
       if (!map.hidden) {
-        const scale=map.width/worldWidth;
+        const scale=Math.min(map.width/worldWidth,map.height/worldHeight);
+        mapCtx.resetTransform();
+        mapCtx.clearRect(0,0,map.width,map.height);
         mapCtx.setTransform(scale,0,0,scale,0,0);
-        mapCtx.drawImage(cachedBackground(dark),0,0);
-        for (const item of objects) drawObject(mapCtx,item,dark);
+        paintBackdrop(mapCtx,dark);
+        for (const item of objects) drawObject(mapCtx,item,documentPage?false:dark);
         mapCtx.strokeStyle=dark?'#cbb8ed':'#7858aa';mapCtx.lineWidth=2/scale;
         mapCtx.strokeRect(view.x,view.y,Math.min(worldWidth,pixels.width/view.zoom),Math.min(worldHeight,pixels.height/view.zoom));
       }
     });
   }
 
+  function minimumZoom() {
+    const ratios=[pixels.width/worldWidth,pixels.height/worldHeight];
+    return documentPage ? Math.max(Math.min(...ratios),.1) : Math.max(...ratios,.3);
+  }
+
   function updateView() {
-    const minimum=Math.max(pixels.width/worldWidth,pixels.height/worldHeight,.3);
-    view.zoom=clamp(view.zoom,minimum,3);
-    view.x=clamp(view.x,0,Math.max(0,worldWidth-pixels.width/view.zoom));
-    view.y=clamp(view.y,0,Math.max(0,worldHeight-pixels.height/view.zoom));
+    view.zoom=clamp(view.zoom,minimumZoom(),Math.max(3,minimumZoom()));
+    const maxX=worldWidth-pixels.width/view.zoom, maxY=worldHeight-pixels.height/view.zoom;
+    view.x=maxX<0 && documentPage ? maxX/2 : clamp(view.x,0,Math.max(0,maxX));
+    view.y=maxY<0 && documentPage ? maxY/2 : clamp(view.y,0,Math.max(0,maxY));
     q('[data-reset-view]').textContent=`${Math.round(view.zoom*100)}%`;
     render();
   }
@@ -140,6 +159,10 @@ export function bindWhiteboard(root, signal) {
   function point(event) {
     const box=canvas.getBoundingClientRect();
     const coordinates = [(event.clientX-box.left)/view.zoom+view.x, (event.clientY-box.top)/view.zoom+view.y];
+    if (documentPage && active?.mode!=='hand') {
+      coordinates[0]=clamp(coordinates[0],0,worldWidth);
+      coordinates[1]=clamp(coordinates[1],0,worldHeight);
+    }
     return tool==='ruler' ? coordinates : coordinates.map(Math.round);
   }
   function selectTool(next) {
@@ -197,6 +220,11 @@ export function bindWhiteboard(root, signal) {
     if (active || event.button!==0) return;
     const current=point(event);
     if (tool==='text') return;
+    if (documentPage && tool!=='hand') {
+      const box=canvas.getBoundingClientRect();
+      const x=(event.clientX-box.left)/view.zoom+view.x, y=(event.clientY-box.top)/view.zoom+view.y;
+      if(x<0 || y<0 || x>worldWidth || y>worldHeight)return;
+    }
     const requested = tool==='ruler' ? rulerInput.value.trim() : '';
     const rulerLength = Number(requested.replace(',','.')) * pixelsPerCm;
     if (requested && (!/^\d+(?:[,.]\d{1,2})?$/.test(requested) || !(rulerLength>0) || rulerLength>Math.hypot(worldWidth,worldHeight))) {
@@ -275,7 +303,7 @@ export function bindWhiteboard(root, signal) {
 
   function zoom(direction) {
     const center=[view.x+pixels.width/(2*view.zoom),view.y+pixels.height/(2*view.zoom)];
-    view.zoom=clamp(view.zoom*(direction>0?1.2:1/1.2),Math.max(pixels.width/worldWidth,pixels.height/worldHeight,.3),3);
+    view.zoom=clamp(view.zoom*(direction>0?1.2:1/1.2),minimumZoom(),Math.max(3,minimumZoom()));
     view.x=center[0]-pixels.width/(2*view.zoom);view.y=center[1]-pixels.height/(2*view.zoom);
     updateView();
   }
@@ -285,7 +313,8 @@ export function bindWhiteboard(root, signal) {
   }
   map.onclick=event=>{
     const box=map.getBoundingClientRect();
-    centerMap((event.clientX-box.left)/box.width*worldWidth,(event.clientY-box.top)/box.height*worldHeight);
+    const scale=Math.min(map.width/worldWidth,map.height/worldHeight);
+    centerMap((event.clientX-box.left)*map.width/(box.width*scale),(event.clientY-box.top)*map.height/(box.height*scale));
   };
   function nudge(event) {
     const direction={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[event.key];
@@ -320,12 +349,12 @@ export function bindWhiteboard(root, signal) {
     if (!editor.hidden) closeEditor();
     selectTool(next);
     if (next==='text') {
-      editText('text',[Math.round(view.x+60/view.zoom),Math.round(view.y+84/view.zoom)]);
+      editText('text',[Math.round(Math.max(0,view.x)+60/view.zoom),Math.round(Math.max(0,view.y)+84/view.zoom)]);
     }
   };
   for (const button of root.querySelectorAll('[data-ink]')) button.onclick=()=>palette(button.dataset.ink);
   for (const button of root.querySelectorAll('[data-zoom]')) button.onclick=()=>zoom(Number(button.dataset.zoom));
-  q('[data-reset-view]').onclick=()=>{Object.assign(view,{x:0,y:0,zoom:1});updateView();};
+  q('[data-reset-view]').onclick=()=>{Object.assign(view,{x:0,y:0,zoom:documentPage?minimumZoom():1});updateView();};
   undoButton.onclick=()=>history(past,future);
   redoButton.onclick=()=>history(future,past);
 
@@ -409,6 +438,7 @@ export function bindWhiteboard(root, signal) {
       if(file.size>2500000)throw new Error('Tệp bảng quá lớn.');
       const next=readBoard(await file.text());
       if(signal.aborted)return;
+      if(documentPage)documents.returnToScratch();
       selected=-1;
       commit(next);
       message('Đã mở bản sao bảng. Có thể hoàn tác để quay lại.');
@@ -427,4 +457,25 @@ export function bindWhiteboard(root, signal) {
   paintTemplates();
   for (const button of root.querySelectorAll('[data-background]')) button.setAttribute('aria-pressed',String(button.dataset.background===board.background));
   selectTool('pen');
+
+  function switchSurface(page,objects) {
+    if (page && !documentPage) scratchBoard=board;
+    board=page ? {background:'plain',objects} : scratchBoard || board;
+    documentPage=page;
+    ({width:worldWidth,height:worldHeight}=page || boardSize);
+    selected=-1;
+    active=null;
+    past.length=future.length=0;
+    undoButton.disabled=redoButton.disabled=true;
+    for (const button of root.querySelectorAll('[data-background]')) {
+      button.setAttribute('aria-pressed',String(button.dataset.background===board.background));
+    }
+    root.toggleAttribute('data-document-open',!!page);
+    Object.assign(view,{x:0,y:0,zoom:page?minimumZoom():1});
+    updateView();
+  }
+  documents=bindDocuments(root,signal,{
+    message,download, getObjects:()=>board.objects,
+    showPage:switchSurface, showScratch:()=>switchSurface(null),
+  });
 }

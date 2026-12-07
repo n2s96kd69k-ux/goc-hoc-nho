@@ -116,3 +116,35 @@
 .vact-ruler-options label { font-size: .8rem; font-weight: 800; }
 .vact-ruler-options input { width: 74px; padding: 3px 6px; }
 .vact-workbench[data-reading] .vact-ruler-options { display: none; }
+
+.vact-render-frame {
+  position: fixed; inset: 0 auto auto -20000px; width: 1750px; height: 1500px;
+  pointer-events: none; border: 0;
+}
+.vact-document-tools { margin-inline-start: auto; }
+.vact-board-group > .vact-document-shortcut, .vact-document-tools .vact-document-shortcut {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: auto; min-height: 34px; padding: 4px 8px; font-size: .77rem; font-weight: 800;
+  white-space: nowrap; color: var(--brown-dark); background: var(--surface);
+  border: 1px solid var(--line); border-radius: 9px;
+}
+.vact-document-tools .vact-document-shortcut:hover { background: var(--cream-2); }
+.vact-document-tools [data-doc-pages][aria-expanded="true"] { visibility: hidden; }
+.vact-document-pages { gap: 8px; min-width: 0; }
+.vact-document-pages p { margin: 0; overflow-wrap: anywhere; }
+.vact-document-pages .vact-catalog-head { margin: 0; }
+.vact-document-commands { display: flex; flex-wrap: wrap; gap: 5px; }
+.vact-document-page-list {
+  display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px;
+  padding: 2px; overflow: auto; min-height: min(100px,25vh);
+}
+.vact-document-preview {
+  display: flex; flex-direction: column; gap: 4px; width: 100%; align-items: center;
+  background: var(--surface); border: 1px solid var(--line);
+  border-radius: 9px; padding: 5px; color: var(--brown-dark); font-size: .75rem;
+}
+.vact-document-preview:hover, .vact-document-preview[aria-current="page"] {
+  border-color: var(--matcha-dark); background: var(--matcha); color: var(--brown-dark);
+}
+.vact-document-preview img { width: 100%; height: 104px; object-fit: contain; background: var(--cream-2); border-radius: 4px; }
+.vact-workbench[data-document-open] [data-scratch-background] { display: none; }
