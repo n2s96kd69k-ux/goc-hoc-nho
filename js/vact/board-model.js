@@ -33,7 +33,9 @@ export function objectBounds(object) {
   const x = Math.min(...xs), y = Math.min(...ys);
   if (['text','comment'].includes(object.kind)) {
     const size = Math.max(16, object.size*3);
-    return [x,y-size,Math.min(360,Math.max(24,object.text.length*size*.62)),size+6];
+    const lines=object.text.split(/\r?\n/);
+    const width=Math.max(...lines.map(line=>line.length));
+    return [x,y-size,Math.min(360,Math.max(24,width*size*.62)),size+6+(lines.length-1)*size*1.25];
   }
   return [x,y,Math.max(...xs)-x,Math.max(...ys)-y];
 }

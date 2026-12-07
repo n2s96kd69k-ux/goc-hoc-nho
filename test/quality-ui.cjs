@@ -347,15 +347,31 @@ const fixtureCloud=role=>`
   await boardSettings.getByRole('button',{name:'Kanban',exact:true}).click();
   assert.ok((await savedBoard()).objects.some(item=>item.text==='Cần làm'));
   await drawButton('Cài đặt bảng').click();
+  const boardText = bench.getByLabel('Chữ trên bảng');
   await drawButton('Thêm chữ').click();
-  await surfaceCanvas.click({position:{x:95,y:138}});
-  await bench.getByLabel('Chữ trên bảng').fill('Nhớ kiểm tra miền xác định');
-  await drawButton('Chèn').click();
-  assert.ok((await savedBoard()).objects.some(item=>item.text==='Nhớ kiểm tra miền xác định'));
+  await boardText.fill('Nhớ kiểm tra miền xác định');
+  await boardText.press('Shift+Enter');
+  await boardText.press('End');
+  await boardText.press('2');
+  await boardText.press('Enter');
+  assert.equal(await boardText.isVisible(),false);
+  assert.equal(await drawButton('Thêm chữ').getAttribute('aria-pressed'),'false');
+  const added = (await savedBoard()).objects.at(-1);
+  assert.equal(added.text,'Nhớ kiểm tra miền xác định\n2');
+  const textBox = await surfaceCanvas.boundingBox();
+  await page.mouse.move(textBox.x+65,textBox.y+77);
+  await page.mouse.down();
+  await page.mouse.move(textBox.x+135,textBox.y+112,{steps:5});
+  await page.mouse.up();
+  assert.ok((await savedBoard()).objects.at(-1).points[0][0] > added.points[0][0]);
   await surfaceCanvas.press('Control+z');
-  assert.ok(!(await savedBoard()).objects.some(item=>item.text==='Nhớ kiểm tra miền xác định'));
-  await surfaceCanvas.click({position:{x:95,y:138}});
-  await bench.getByLabel('Chữ trên bảng').waitFor();
+  await surfaceCanvas.press('Control+z');
+  assert.ok(!(await savedBoard()).objects.some(item=>item.text===added.text));
+  for (const name of ['Ghi âm nháp','Ghim lời nhắc','Chia sẻ bản sao']) {
+    assert.equal(await drawButton(name).count(),0);
+  }
+  await drawButton('Thêm chữ').click();
+  await boardText.waitFor();
   await drawButton('Máy tính').click();
   assert.equal(await bench.getByLabel('Chữ trên bảng').isVisible(),false);
   await catalogToggle.click();

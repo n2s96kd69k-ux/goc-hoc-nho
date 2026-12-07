@@ -1,5 +1,5 @@
-import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates } from './board-model.js?v=vact-whiteboard';
-import { drawBackground, drawObject } from './board-paint.js?v=vact-whiteboard';
+import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates } from './board-model.js?v=vact-board-text';
+import { drawBackground, drawObject } from './board-paint.js?v=vact-board-text';
 
 const templateKey = 'goc-hoc-nho.vact-board-templates.v1';
 const {width:worldWidth,height:worldHeight} = boardSize;
@@ -12,7 +12,7 @@ export function bindWhiteboard(root, signal) {
   const stage = q('.vact-board-stage');
   const map = q('.vact-board-map'), mapCtx = map.getContext('2d');
   const status = q('[data-board-status]');
-  const editor = q('.vact-board-editor'), input = editor.querySelector('input');
+  const editor = q('.vact-board-editor'), input = editor.querySelector('textarea');
   const colorInput = q('input[type=color]'), sizeInput = q('input[type=range]');
   const buttons = [...root.querySelectorAll('[data-draw]')];
   const [undoButton,redoButton] = ['undo','redo'].map(key=>q(`[data-board-action="${key}"]`));
@@ -160,6 +160,7 @@ export function bindWhiteboard(root, signal) {
     input.focus({preventScroll:true});
   }
   function closeEditor() {
+    selectTool('select');
     editor.hidden=true;
     pendingText=null;
     canvas.focus({preventScroll:true});
@@ -175,7 +176,13 @@ export function bindWhiteboard(root, signal) {
     closeEditor();
   };
   q('[data-text-cancel]').onclick=closeEditor;
-  editor.onkeydown=event=>{if(event.key==='Escape'){event.stopPropagation();closeEditor();}};
+  editor.onkeydown=event=>{
+    if(event.key==='Escape'){event.stopPropagation();closeEditor();}
+    if(event.target===input && event.key==='Enter' && !event.shiftKey && !event.isComposing){
+      event.preventDefault();
+      editor.requestSubmit();
+    }
+  };
 
   function erase(current) {
     const next=active.objects.filter(item=>!hitTest(item,current,Math.max(10,size)));
@@ -184,7 +191,7 @@ export function bindWhiteboard(root, signal) {
   canvas.onpointerdown=event=>{
     if (active || event.button!==0) return;
     const current=point(event);
-    if (tool==='text' || tool==='comment') {editText(tool,current);return;}
+    if (tool==='text') return;
     canvas.focus({preventScroll:true});
     canvas.setPointerCapture(event.pointerId);
     active={id:event.pointerId,start:current,mode:tool,screen:[event.clientX,event.clientY],view:{...view},changed:false};
@@ -283,7 +290,15 @@ export function bindWhiteboard(root, signal) {
   sizeInput.oninput=()=>{size=Number(sizeInput.value);q('[data-brush-size]').textContent=`${size} px`;render();};
   q('[data-map-toggle]').onchange=event=>{map.hidden=!event.target.checked;render();};
   q('[data-board-cursor]').onchange=event=>{cursorMode=event.target.value;canvas.dataset.cursor=cursorMode;render();};
-  for (const button of buttons) button.onclick=()=>selectTool(button.dataset.draw);
+  for (const button of buttons) button.onclick=()=>{
+    const next=button.dataset.draw;
+    if (next==='text' && !editor.hidden && tool==='text') {closeEditor();return;}
+    if (!editor.hidden) closeEditor();
+    selectTool(next);
+    if (next==='text') {
+      editText('text',[Math.round(view.x+60/view.zoom),Math.round(view.y+84/view.zoom)]);
+    }
+  };
   for (const button of root.querySelectorAll('[data-ink]')) button.onclick=()=>palette(button.dataset.ink);
   for (const button of root.querySelectorAll('[data-zoom]')) button.onclick=()=>zoom(Number(button.dataset.zoom));
   q('[data-reset-view]').onclick=()=>{Object.assign(view,{x:0,y:0,zoom:1});updateView();};
@@ -323,15 +338,19 @@ export function bindWhiteboard(root, signal) {
   };
   q('[data-clear-board]').onclick=()=>{selected=-1;if(board.objects.length)commit({...board,objects:[]});};
 
-  const panes=['settings','emoji','audio'].map(id=>q('#vact-board-'+id));
-  const paneButtons=['settings','emoji','mic'].map(name=>q(`[data-board-action="${name}"]`));
+  const panes=['settings','emoji'].map(id=>q('#vact-board-'+id));
+  const paneButtons=['settings','emoji'].map(name=>q(`[data-board-action="${name}"]`));
   function showPane(index=-1) {
 
     panes.forEach((panel,i)=>{panel.hidden=i!==index;paneButtons[i].setAttribute('aria-expanded',String(i===index));});
   }
   root.addEventListener('vact:open-panel', event => {
     if (event.detail !== 'board') showPane();
-    if (event.detail !== 'editor') {editor.hidden=true;pendingText=null;}
+    if (event.detail !== 'editor' && !editor.hidden) {
+      editor.hidden=true;
+      pendingText=null;
+      if (tool==='text') selectTool('select');
+    }
   });
   paneButtons.forEach((button,index)=>{
     button.onclick=()=>{
@@ -355,13 +374,6 @@ export function bindWhiteboard(root, signal) {
     output.width=worldWidth;output.height=worldHeight;
     drawScene(output.getContext('2d'),board.objects,document.documentElement.dataset.theme==='dark');
     output.toBlob(blob=>{if(blob)download(blob,'bang-vact.png');},'image/png');
-  };
-  q('[data-board-action=share]').onclick=async()=>{
-    const file=new File([JSON.stringify(board)],'bang-vact.json',{type:'application/json'});
-    try {
-      if (navigator.canShare?.({files:[file]})) await navigator.share({files:[file],title:'Bảng V-ACT'});
-      else download(file,file.name);
-    } catch (error) {if(error.name!=='AbortError')download(file,file.name);}
   };
   const fileInput=q('[data-import-board]');
   q('[data-board-action=import]').onclick=()=>fileInput.click();
@@ -388,46 +400,7 @@ export function bindWhiteboard(root, signal) {
     } catch {message('Chưa mở được chế độ toàn màn hình.');}
   };
   document.addEventListener('fullscreenchange',()=>full.setAttribute('aria-pressed',String(document.fullscreenElement===root)),{signal});
-  bindRecording(root,signal);
   paintTemplates();
   for (const button of root.querySelectorAll('[data-background]')) button.setAttribute('aria-pressed',String(button.dataset.background===board.background));
   selectTool('pen');
-}
-
-function bindRecording(root,signal) {
-  const button=root.querySelector('[data-record]'), audio=root.querySelector('audio');
-  const status=root.querySelector('[data-audio-status]'), save=root.querySelector('[data-download-audio]');
-  let recorder, stream, url, timer;
-  const stop=()=>{
-    if(recorder?.state==='recording'){button.disabled=true;recorder.stop();}
-  };
-  signal.addEventListener('abort',()=>{stop();clearTimeout(timer);stream?.getTracks().forEach(track=>track.stop());if(url)URL.revokeObjectURL(url);},{once:true});
-  button.onclick=async()=>{
-    if (recorder?.state==='recording') {stop();return;}
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder!=='function') {
-      status.textContent='Trình duyệt này chưa hỗ trợ ghi âm.';return;
-    }
-    button.disabled=true;
-    try {
-      stream=await navigator.mediaDevices.getUserMedia({audio:true});
-      if(signal.aborted){stream.getTracks().forEach(track=>track.stop());return;}
-      recorder=new MediaRecorder(stream);
-      const chunks=[];
-      recorder.ondataavailable=event=>{if(event.data.size)chunks.push(event.data);};
-      recorder.onstop=()=>{
-        clearTimeout(timer);
-        stream.getTracks().forEach(track=>track.stop());
-        if(signal.aborted)return;
-        if(url)URL.revokeObjectURL(url);
-        url=URL.createObjectURL(new Blob(chunks,{type:recorder.mimeType}));
-        audio.src=save.href=url;audio.hidden=save.hidden=false;
-        save.download='nhap-vact.'+(recorder.mimeType.includes('mp4')?'m4a':recorder.mimeType.includes('ogg')?'ogg':'webm');
-        button.disabled=false;button.textContent='Ghi lại';status.textContent='Ghi âm đã sẵn sàng để nghe hoặc tải xuống.';
-      };
-      recorder.start();
-      timer=setTimeout(stop,120000);
-      button.textContent='Dừng ghi';status.textContent='Đang ghi âm, tối đa 2 phút.';
-    } catch {stream?.getTracks().forEach(track=>track.stop());status.textContent='Chưa bật được mic. Kiểm tra quyền mic của trình duyệt.';}
-    finally {button.disabled=false;}
-  };
 }

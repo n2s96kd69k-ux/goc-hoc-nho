@@ -1,11 +1,11 @@
-import { boardSurface, boardToolbar } from './board-ui.js?v=vact-whiteboard';
-import { bindWhiteboard } from './whiteboard.js?v=vact-toolbar';
+import { boardSurface, boardToolbar } from './board-ui.js?v=vact-board-text';
+import { bindWhiteboard } from './whiteboard.js?v=vact-board-text';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
 
 export function bindWorkbench(root, signal) {
   bindWhiteboard(root, signal);
-  const note = root.querySelector('textarea');
+  const note = root.querySelector('#vact-note textarea');
   const status = root.querySelector('.vact-note-status');
   const notePanel = root.querySelector('[data-panel=note]');
   const calculator = root.querySelector('[data-panel=calculator]');

@@ -1,4 +1,4 @@
-import { backgrounds, templates } from './board-model.js?v=vact-whiteboard';
+import { backgrounds, templates } from './board-model.js?v=vact-board-text';
 
 const paths = {
   undo:'M9 7 4 12l5 5M4 12h10a5 5 0 0 1 5 5',
@@ -18,10 +18,7 @@ const paths = {
   export:'M12 4v11m-4-4 4 4 4-4M5 16v4h14v-4',
   import:'M12 15V4m-4 4 4-4 4 4M5 16v4h14v-4',
   fullscreen:'M4 9V4h5m6 0h5v5M4 15v5h5m11-5v5h-5',
-  share:'M8 12 16 7M8 12l8 5M8 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0ZM21 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Zm0 12a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
-  comment:'M5 5h14v11h-8l-5 4v-4H5Zm3 4h8m-8 3h5',
   emoji:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 14q4 5 8 0M9 9h.01m6 0h.01',
-  mic:'M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM6 11a6 6 0 0 0 12 0m-6 6v3m-3 0h6',
 };
 const icon = key => `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[key]}"/></svg>`;
 const tool = (key,label) => `<button type="button" data-draw="${key}" aria-label="${label}" title="${label}" aria-pressed="${key==='pen'}">${icon(key)}</button>`;
@@ -43,9 +40,6 @@ export const boardToolbar = `
   </div>
   <div class="vact-board-group" role="group" aria-label="Công cụ bảng">
     ${action('emoji','Chèn biểu tượng','aria-expanded="false" aria-controls="vact-board-emoji"')}
-    ${action('mic','Ghi âm nháp','aria-expanded="false" aria-controls="vact-board-audio"')}
-    ${tool('comment','Ghim lời nhắc')}
-    ${action('share','Chia sẻ bản sao')}
     ${action('import','Mở tệp bảng')}
     ${action('export','Tải ảnh PNG')}
     ${action('fullscreen','Toàn màn hình')}
@@ -56,7 +50,8 @@ export const boardSurface = panels => `
   <div class="vact-board-stage">
     <canvas class="vact-board-canvas" aria-label="Bảng vẽ V-ACT. Dùng chuột, bút cảm ứng hoặc ngón tay." tabindex="0"></canvas>
     <form class="vact-board-editor" hidden>
-      <label class="field"><span data-text-label>Chữ trên bảng</span><input maxlength="280" required></label>
+      <label class="field"><span data-text-label>Chữ trên bảng</span><textarea rows="4" maxlength="280" required aria-describedby="vact-board-text-help"></textarea></label>
+      <p id="vact-board-text-help" class="small muted">Enter để chèn · Shift+Enter để xuống dòng</p>
       <button class="btn btn-primary btn-sm" type="submit">Chèn</button>
       <button class="btn btn-soft btn-sm" data-text-cancel type="button">Hủy</button>
     </form>
@@ -70,13 +65,6 @@ export const boardSurface = panels => `
     <div id="vact-board-emoji" class="vact-board-pane vact-board-emoji" hidden>
       <h3>Chèn biểu tượng</h3>
       <div>${['✦','✅','⭐','💡','📌','❓','🌷','🔥'].map(emoji=>`<button type="button" data-emoji="${emoji}">${emoji}</button>`).join('')}</div>
-    </div>
-    <div id="vact-board-audio" class="vact-board-pane" hidden>
-      <h3>Ghi âm nháp</h3>
-      <button type="button" class="btn btn-primary btn-sm" data-record>Bắt đầu ghi</button>
-      <p data-audio-status class="muted small" role="status"></p>
-      <audio controls hidden></audio>
-      <a data-download-audio class="btn btn-soft btn-sm" hidden>Tải ghi âm</a>
     </div>
     <section id="vact-board-settings" class="vact-board-pane" aria-label="Cài đặt bảng trắng" hidden>
       <h3>Nền bảng</h3>

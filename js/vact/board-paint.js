@@ -1,4 +1,4 @@
-import { boardSize, objectBounds } from './board-model.js?v=vact-whiteboard';
+import { boardSize, objectBounds } from './board-model.js?v=vact-board-text';
 
 export function drawBackground(ctx, kind, dark) {
   const {width,height}=boardSize;
@@ -50,7 +50,8 @@ export function drawObject(ctx, item, dark) {
       ctx.fillStyle = '#49382e';
     }
     ctx.font = `${Math.max(16,size*3)}px Nunito, sans-serif`;
-    ctx.fillText(text,x,y,360);
+    const lineHeight=Math.max(16,size*3)*1.25;
+    text.split(/\r?\n/).forEach((line,i)=>ctx.fillText(line,x,y+i*lineHeight,360));
   } else if (kind==='rect') {
     ctx.strokeRect(x,y,endX-x,endY-y);
   } else if (kind==='ellipse') {
