@@ -131,6 +131,18 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(removed.result.configured.grok,false);
   assert.equal((await recognize()).status,503);
   assert.equal(calls,10);
+  const directEnv = {...env,VACT_AI_CONFIG_KEY:'invalid!',VACT_OPENAI_API_KEY:keys.openai};
+  const directSettings = await request('ai-settings',OWNER_UID,undefined,undefined,directEnv);
+  const directSummary = await directSettings.text();
+  assert.ok(!directSummary.includes(keys.openai));
+  assert.equal(JSON.parse(directSummary).result.keyStatus,'direct-openai');
+  const runDirect = uid => request('recognize',uid,image,'image/png',directEnv);
+  assert.equal((await runDirect('banned')).status,403);
+  assert.equal((await runDirect('member')).status,429);
+  docs.set(document('vactAi/siteUsage'),{...site,count:10});
+  readable=true;
+  assert.equal((await (await runDirect(OWNER_UID)).json()).result.text,'Thử chữ tiếng Việt\n2 + 2 = 4');
+  assert.equal(calls,11);
  } finally {
   global.fetch = original;
  }

@@ -41,7 +41,7 @@ const lazyPages = {
   '/room': { load: () => import('./pages/room.js').then(({renderRoom, disposeRoom}) => ({render:renderRoom, dispose:disposeRoom})) },
   '/stats': { load: () => import('./pages/stats.js?v=streak-fire').then(({renderStats}) => ({render:renderStats})) },
   '/goals': { load: () => import('./pages/goals.js').then(({renderGoals}) => ({render:renderGoals})) },
-  '/admin': { load: () => import('./pages/admin.js?v=key-status').then(({renderAdmin, disposeAdmin}) => ({render:renderAdmin, dispose:disposeAdmin})) },
+  '/admin': { load: () => import('./pages/admin.js?v=direct-openai').then(({renderAdmin, disposeAdmin}) => ({render:renderAdmin, dispose:disposeAdmin})) },
 };
 
 let pendingRoute;

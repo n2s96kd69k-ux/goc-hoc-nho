@@ -19,3 +19,7 @@ Tests use unit fixtures and the bundled Worker over Firestore emulator REST with
 4. Vào **Luyện thi**, viết vài chữ trên bảng nháp, bấm **Khoanh chữ viết tay**, khoanh trọn nét, rồi nhấp phải và chọn **Chuyển thành chữ**. Kiểm tra chữ tiếng Việt, xuống dòng và nút **Hoàn tác**.
 
 API nhận dạng chỉ gửi ảnh nét bút đã khoanh tới nhà cung cấp đang bật. Mỗi lượt gọi nhà cung cấp dùng một lượt trong giới hạn 10 lượt mỗi tài khoản và 100 lượt toàn web mỗi ngày, theo giờ Việt Nam. Khóa nhà cung cấp được mã hóa AES-GCM trước khi lưu vào Firestore. Nếu đổi khóa mã hóa Worker, hãy lưu lại các khóa nhà cung cấp đã dùng. Các đường dẫn `vactAi/*` và `vactAiUserUsage/*` đã được chặn truy cập từ trình duyệt theo Rules hiện tại.
+
+### Dùng trực tiếp OpenAI qua Cloudflare
+
+Có thể thêm Production Secret `VACT_OPENAI_API_KEY` với khóa OpenAI và triển khai Worker. Khi Secret này có giá trị, Worker dùng OpenAI cho nhận dạng chữ, giữ hạn mức hiện hành và quản lý khóa qua Cloudflare. Gỡ Secret này để quay lại cấu hình nhà cung cấp trong Quản lý.

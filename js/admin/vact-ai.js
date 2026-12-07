@@ -107,6 +107,10 @@ export function renderVactAiAdmin(view, alive) {
       missing: 'Bản Worker đang chạy chưa nhận được Secret VACT_AI_CONFIG_KEY. Kiểm tra bản Production trong Deployments.',
       invalid: 'Worker đã nhận VACT_AI_CONFIG_KEY nhưng giá trị sai định dạng. Ô Value phải chứa chuỗi Base64 giải mã thành đúng 32 byte.',
     };
+    if (result.keyStatus === 'direct-openai') {
+      report('ChatGPT / OpenAI đang dùng khóa lưu trong Cloudflare. Bạn có thể thử Chuyển thành chữ trên bảng nháp.');
+      return;
+    }
     report(result.ready ? '' : setupErrors[result.keyStatus] || 'Worker chưa xác nhận khóa mã hóa. Cần cập nhật mã Worker để xem nguyên nhân cụ thể.', !result.ready);
   }).catch(error => {
     if (alive()) report(error instanceof TypeError ? 'Chưa kết nối được máy chủ AI.' : error.message, true);

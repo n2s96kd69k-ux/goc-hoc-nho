@@ -133,7 +133,7 @@ async function aiSettings(request, env, master) {
   });
 }
 
-async function aiReserve(env, uid, master) {
+async function aiReserve(env, uid, master, directKey) {
   const db = firestore(env);
   const config = db.doc(aiConfigPath);
   const account = db.doc('users/' + uid);
@@ -143,12 +143,12 @@ async function aiReserve(env, uid, master) {
   return db.runTransaction(async tx => {
     const [profile, options, userCount, siteCount] = (await tx.getAll(account, config, userUsage, siteUsage)).map(doc => doc.data());
     if (!profile || profile.status === 'banned') throw Error('access-denied');
-    const provider = options?.active;
-    if (!Object.hasOwn(aiProviders, provider) || !options?.keys?.[provider]) throw Error('ai-disabled');
+    const provider = directKey ? 'openai' : options?.active;
+    if (!directKey && (!Object.hasOwn(aiProviders, provider) || !options?.keys?.[provider])) throw Error('ai-disabled');
     const usedByUser = userCount?.day === day ? userCount.count : 0;
     const usedBySite = siteCount?.day === day ? siteCount.count : 0;
     if (usedByUser >= aiQuota.account || usedBySite >= aiQuota.site) throw Error('ai-limit');
-    const key = await aiOpen(master, provider, options.keys[provider]);
+    const key = directKey || await aiOpen(master, provider, options.keys[provider]);
     tx.set(userUsage, {day, count: usedByUser + 1});
     tx.set(siteUsage, {day, count: usedBySite + 1});
     return {provider, key};
@@ -213,15 +213,19 @@ export async function handleVactAi(request, env, path, reply) {
   try {
     const uid = await verifiedUid(request, env);
     if (settings && uid !== OWNER_UID) throw Error('owner-required');
-    const master = await aiMasterKey(env);
+    const directKey = typeof env.VACT_OPENAI_API_KEY === 'string' ? env.VACT_OPENAI_API_KEY.trim() : '';
+    const master = directKey ? null : await aiMasterKey(env);
     if (settings) {
       const account = await readDocument(env, 'users/' + uid);
       if (!account || account.status === 'banned') throw Error('access-denied');
+      if (directKey && request.method === 'GET') {
+        return reply({ok:true,result:{...aiConfigSummary({active:'openai',keys:{openai:true}},false), keyStatus:'direct-openai'}});
+      }
       return reply({ok: true, result: await aiSettings(request, env, master)});
     }
-    if (!master) throw Error('ai-disabled');
+    if (!master && !directKey) throw Error('ai-disabled');
     const png = await aiPng(request);
-    const {provider, key} = await aiReserve(env, uid, master);
+    const {provider, key} = await aiReserve(env, uid, master, directKey);
     return reply({ok: true, result: {text: await aiTranscribe(provider, key, png)}});
   } catch (error) {
     const code = error instanceof SyntaxError || error instanceof TypeError ? 'invalid-request' : error?.message;
