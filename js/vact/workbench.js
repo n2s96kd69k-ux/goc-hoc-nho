@@ -1,5 +1,5 @@
-import { boardSurface, boardToolbar } from './board-ui.js?v=teamsoclo';
-import { bindWhiteboard } from './whiteboard.js?v=teamsoclo';
+import { boardSurface, boardToolbar } from './board-ui.js?v=team-errors';
+import { bindWhiteboard } from './whiteboard.js?v=team-errors';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
 

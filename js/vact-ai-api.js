@@ -14,6 +14,12 @@ const errors = {
   'ai-invalid-key': 'Khóa API không hợp lệ. Hãy kiểm tra khoảng trắng và độ dài.',
   'ai-key-missing': 'Hãy lưu khóa API của nhà cung cấp này trước.',
   'ai-provider-key': 'Nhà cung cấp từ chối khóa API hoặc quyền truy cập mô hình.',
+  'ai-team-timeout': 'TeamSoclo trả lời quá thời gian chờ. Thử khoanh ít chữ hơn hoặc chọn model khác.',
+  'ai-team-connection': 'Worker chưa kết nối được TeamSoclo.',
+  'ai-team-credit': 'TeamSoclo báo khóa đã hết hạn mức. Hãy xem số dư của khóa.',
+  'ai-team-rate': 'TeamSoclo đang giới hạn tốc độ gọi. Hãy thử lại sau.',
+  'ai-team-gateway': 'Gateway TeamSoclo báo lỗi khi xử lý ảnh.',
+  'ai-team-incomplete': 'TeamSoclo trả về kết quả chưa đầy đủ. Hãy thử khoanh ít chữ hơn.',
   'ai-unavailable': 'AI chưa trả được kết quả. Hãy thử lại sau.',
   'ai-invalid-strokes': 'Vùng khoanh có dữ liệu nét bút không hợp lệ.',
   'ai-input-changed': 'Nhà cung cấp vừa thay đổi. Hãy bấm Chuyển thành chữ lần nữa.',
@@ -33,7 +39,7 @@ export async function requestVactAi(action, {body, type, signal} = {}) {
   if (getCurrentUser() !== user) throw apiError('account-changed');
   const headers = {Authorization: 'Bearer ' + token};
   if (type) headers['Content-Type'] = type;
-  const timeout = AbortSignal.timeout(25000);
+  const timeout = AbortSignal.timeout(action === 'recognize' && body !== undefined ? 55000 : 25000);
   const response = await fetch(worker + '/api/vact/' + action, {
     method: body === undefined ? 'GET' : 'POST',
     headers, body, cache: 'no-store',

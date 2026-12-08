@@ -47,6 +47,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
  const hmacKey = 'myscript-hmac-test';
  const providers = {'api.openai.com':'openai','api.anthropic.com':'claude','api.x.ai':'grok'};
  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/qS0AAAAASUVORK5CYII=', 'base64');
+ let teamStatus = 200;
  let calls = 0, readable = true, providerFailure = false;
  const original = global.fetch;
  global.fetch = async (url, options = {}) => {
@@ -74,6 +75,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(body.model,'gpt-5.6-luna');
    assert.equal(body.store,false);
    assert.deepEqual(body.input[0].content,[{type:'input_image',image_url:'data:image/png;base64,'+image.toString('base64')}]);
+   if (teamStatus !== 200) return Response.json({error:{message:'test-only provider details'}},{status:teamStatus});
    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"readable":true,"text":"Tiếng Việt"}'}]}]});
   }
   if (hostname === 'cloud.myscript.com') {
@@ -188,6 +190,12 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'image');
   assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Tiếng Việt');
   assert.equal(calls,13);
+  for (const [status, error] of [[402,'ai-team-credit'],[429,'ai-team-rate'],[502,'ai-team-gateway'],[504,'ai-team-timeout']]) {
+   teamStatus = status;
+   const failed = await recognize(OWNER_UID);
+   assert.equal(failed.status,status);
+   assert.deepEqual(await failed.json(),{ok:false,error});
+  }
  } finally {
   global.fetch = original;
  }

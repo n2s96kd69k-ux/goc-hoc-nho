@@ -37,11 +37,11 @@ const PAGES = {
 };
 
 const lazyPages = {
-  '/practice': { load: () => import('./pages/practice.js?v=teamsoclo').then(({renderPractice, disposePractice}) => ({render:renderPractice, dispose:disposePractice})) },
+  '/practice': { load: () => import('./pages/practice.js?v=team-errors').then(({renderPractice, disposePractice}) => ({render:renderPractice, dispose:disposePractice})) },
   '/room': { load: () => import('./pages/room.js').then(({renderRoom, disposeRoom}) => ({render:renderRoom, dispose:disposeRoom})) },
   '/stats': { load: () => import('./pages/stats.js?v=streak-fire').then(({renderStats}) => ({render:renderStats})) },
   '/goals': { load: () => import('./pages/goals.js').then(({renderGoals}) => ({render:renderGoals})) },
-  '/admin': { load: () => import('./pages/admin.js?v=teamsoclo').then(({renderAdmin, disposeAdmin}) => ({render:renderAdmin, dispose:disposeAdmin})) },
+  '/admin': { load: () => import('./pages/admin.js?v=team-errors').then(({renderAdmin, disposeAdmin}) => ({render:renderAdmin, dispose:disposeAdmin})) },
 };
 
 let pendingRoute;

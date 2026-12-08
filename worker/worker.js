@@ -829,23 +829,36 @@ async function aiTranscribe(provider, key, image) {
 async function aiTeamText(credentials, image) {
   const [key, model] = JSON.parse(credentials);
   if (!teamModels.includes(model)) throw Error('ai-invalid-model');
-  const response = await fetch(aiProviders.teamsoclo.url, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(14000),
-    headers: {Authorization:'Bearer ' + key, 'Content-Type':'application/json'},
-    body: JSON.stringify({
-      model, store: false, max_output_tokens: 512, instructions: aiPrompt + ' Output only the JSON object.',
-      input: [{role:'user', content:[{type:'input_image', image_url:'data:image/png;base64,' + aiBase64(image)}]}],
-    }),
-  }).catch(() => { throw Error('ai-unavailable'); });
+  const timeout = AbortSignal.timeout(45000);
+  let response, data;
+  try {
+    response = await fetch(aiProviders.teamsoclo.url, {
+      method: 'POST', redirect: 'error', signal: timeout,
+      headers: {Authorization:'Bearer ' + key, 'Content-Type':'application/json'},
+      body: JSON.stringify({
+        model, store: false, max_output_tokens: 512, instructions: aiPrompt + ' Output only the JSON object.',
+        input: [{role:'user', content:[{type:'input_image', image_url:'data:image/png;base64,' + aiBase64(image)}]}],
+      }),
+    });
+    data = await response.json().catch(error => {
+      if (timeout.aborted) throw error;
+      return null;
+    });
+  } catch {
+    throw Error(timeout.aborted ? 'ai-team-timeout' : 'ai-team-connection');
+  }
   if ([401,403].includes(response.status)) throw Error('ai-provider-key');
+  if (response.status === 402 || ['insufficient_quota','insufficient_user_quota','insufficient_token_quota'].includes(data?.error?.code)) throw Error('ai-team-credit');
+  if (response.status === 429) throw Error('ai-team-rate');
+  if ([408,504].includes(response.status)) throw Error('ai-team-timeout');
   if ([400,404,422].includes(response.status)) throw Error('ai-model-image');
-  if (!response.ok) throw Error('ai-unavailable');
-  const data = await response.json().catch(() => null);
-  if (data?.status && data.status !== 'completed') return '';
+  if (!response.ok || data?.error || data?.status === 'failed') throw Error('ai-team-gateway');
+  if (data?.status === 'incomplete') throw Error('ai-team-incomplete');
   const raw = data?.output_text ?? data?.output?.filter(item => item.type === 'message')
     .flatMap(item => item.content || []).filter(item => item.type === 'output_text')
     .map(item => item.text).join('');
-  return aiReadText(raw);
+  if (typeof raw !== 'string' || !raw.trim()) throw Error('ai-team-incomplete');
+  return aiReadText(raw.trim().replace(/^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i, '$1'));
 }
 
 function aiReadText(raw) {
@@ -859,6 +872,8 @@ const aiErrors = {
   'invalid-request': 400, 'ai-invalid-key': 400, 'ai-key-missing': 400,
   'unauthenticated': 401, 'access-denied': 403, 'owner-required': 403,
   'ai-invalid-model': 400, 'ai-model-image': 502, 'ai-invalid-strokes': 400, 'ai-input-changed': 409, 'request-too-large': 413, 'ai-invalid-image': 415, 'ai-limit': 429,
+  'ai-team-timeout': 504, 'ai-team-connection': 502, 'ai-team-credit': 402,
+  'ai-team-rate': 429, 'ai-team-gateway': 502, 'ai-team-incomplete': 502,
   'ai-provider-key': 502, 'ai-unavailable': 502,
   'ai-disabled': 503, 'ai-config-key': 503, 'configuration-error': 503, 'database-error': 503, 'service-auth-failed': 503,
 };
