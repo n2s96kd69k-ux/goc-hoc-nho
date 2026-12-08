@@ -224,7 +224,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   teamStatus=200;
   for (const [mode,verdict] of [['solve','missing'],['check','correct']]) {
    const exercise={items:[{problem:'3 × 2 = 6',answer:'6',verdict,steps:['3 × 2 = 3 + 3 = 6']}]};
-   teamText=JSON.stringify(exercise);
+   const [item] = exercise.items;
+   teamText=JSON.stringify({items:[{...item, subject:'other', form:'Đọc hiểu mã nguồn',
+     topics:['Lập trình','Lập trình','Vòng lặp'], outsideVact:false}]});
+   item.classification={subject:'other',form:'Đọc hiểu mã nguồn',topics:['Lập trình','Vòng lặp'],outsideVact:true};
    const route='recognize?mode='+mode;
    assert.deepEqual((await (await request(route,OWNER_UID)).json()).result,{input:'image',mode});
    const result = (await (await request(route,OWNER_UID,image,'image/png')).json()).result;

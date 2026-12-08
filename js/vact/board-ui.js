@@ -1,4 +1,4 @@
-import { inkControls } from './ink-selection.js?v=exercise-cards';
+import { inkControls } from './ink-selection.js?v=exercise-tags';
 import { backgrounds, templates } from './board-model.js?v=vact-ruler-length';
 
 const paths = {

@@ -1,5 +1,10 @@
 const verdicts = {correct:'Đúng', incorrect:'Sai', missing:'Chưa có đáp án', unclear:'Chưa đủ dữ kiện'};
 
+const subjects = {
+  math:'Toán học', vietnamese:'Tiếng Việt', english:'Tiếng Anh',
+  logic:'Logic', science:'Khoa học', other:'Chủ đề khác',
+};
+
 const mathSymbols = {
   times:'×', cdot:'·', div:'÷', pm:'±', le:'≤', leq:'≤', ge:'≥', geq:'≥',
   ne:'≠', neq:'≠', approx:'≈', pi:'π', theta:'θ', alpha:'α', beta:'β', infty:'∞',
@@ -52,7 +57,14 @@ export async function calculateBoardExercise(source, mode) {
         if (verdict === 'incorrect') steps.unshift(`Đáp án đã viết là ${right}. Kết quả đúng là ${answer}.`);
       }
     }
-    return {problem: equation, answer, verdict, steps};
+    const topics = ['Số học'];
+    const operations = [
+      [/[+]/,'Phép cộng'], [/[-−]/,'Phép trừ'], [/[×xX*]/,'Phép nhân'], [/[÷:/]/,'Phép chia'],
+    ];
+    for (const [pattern, label] of operations) if (pattern.test(left.slice(1))) topics.push(label);
+    return {problem:equation, answer, verdict, steps, classification:{
+      subject:'math', form:'Tính giá trị biểu thức', topics:topics.slice(0,3), outsideVact:false,
+    }};
   } catch {
     return null;
   }
@@ -83,6 +95,30 @@ function resultElement(tag, className, text) {
   return element;
 }
 
+function appendClassification(card, classification) {
+  const subject = classification?.subject;
+  if (!Object.hasOwn(subjects,subject)) return;
+  const details = resultElement('div','vact-solution-classification');
+  const label = [subjects[subject], classification.form].filter(Boolean).join(' · ');
+  const identity = resultElement('p','vact-solution-identity');
+  identity.append(resultElement('span','','Nhận diện dạng bài'), resultElement('strong','',label));
+  details.append(identity);
+  const topics = classification.outsideVact
+    ? ['Ngoài phạm vi V-ACT', ...(classification.topics || [])]
+    : classification.topics || [];
+  if (topics.length) {
+    const list = resultElement('ul','vact-solution-topics');
+    list.setAttribute('aria-label','Chủ đề');
+    for (const topic of new Set(topics)) {
+      const tag = resultElement('li','',topic);
+      if (topic === 'Ngoài phạm vi V-ACT') tag.dataset.outside = '';
+      list.append(tag);
+    }
+    details.append(list);
+  }
+  card.append(details);
+}
+
 export function showExerciseItems(container, items, mode) {
   const cards = items.map((item, index) => {
     const card = resultElement('article', 'vact-solution-card');
@@ -99,6 +135,7 @@ export function showExerciseItems(container, items, mode) {
       answer.append(resultElement('span', '', 'Đáp án'), resultElement('strong', '', item.answer));
       card.append(answer);
     }
+    appendClassification(card,item.classification);
     if (item.steps?.length) {
       const steps = resultElement('ol', 'vact-solution-steps');
       for (const [stepIndex, text] of item.steps.entries()) {

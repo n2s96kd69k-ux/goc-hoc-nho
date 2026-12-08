@@ -580,7 +580,7 @@ const aiExercisePrompts = {
   check: 'Đối chiếu đáp án người học viết. Với phép tính dạng A = B trên cùng dòng, lấy A là phép tính và B là đáp án. Ví dụ 3 × 2 = 6 có đáp án 6 và verdict correct, còn 3 × 2 = 7 là incorrect. Nếu vế phải trống thì là missing. Giải thích ngắn và sửa chỗ sai. Chỉ dùng unclear khi thiếu đề hoặc chữ thực sự không đọc được.',
 };
 const aiExerciseLimit = 4500;
-const aiExerciseFormat = 'Chỉ trả JSON theo dạng {"items":[{"problem":"chép nguyên đề hoặc phép tính nhìn thấy, gồm cả vế phải nếu có","answer":"kết quả đúng","verdict":"correct|incorrect|missing|unclear","steps":["mỗi bước là một chuỗi tiếng Việt"]}]}. Chọn đúng một giá trị verdict cho từng câu. Dùng Unicode cho công thức (×, ÷, √, ≤). Không dùng Markdown hoặc lệnh LaTeX. Tổng nội dung tối đa 4500 ký tự.';
+const aiExerciseFormat = 'Chỉ trả JSON theo dạng {"items":[{"problem":"chép nguyên đề hoặc phép tính nhìn thấy, gồm cả vế phải nếu có","answer":"kết quả đúng","verdict":"correct|incorrect|missing|unclear","steps":["mỗi bước là một chuỗi tiếng Việt"],"subject":"math|vietnamese|english|logic|science|other|unknown","form":"dạng bài ngắn, ví dụ Trắc nghiệm đọc hiểu","topics":["tối đa 3 chủ đề cụ thể"],"outsideVact":false}]}. Phân loại từng câu riêng. Chọn đúng một giá trị cho subject và cho verdict. Đặt outsideVact=true nếu bài nằm ngoài nội dung V-ACT, kể cả khi có môn xác định. Với bài ngoài phạm vi, vẫn gắn chủ đề cụ thể (ví dụ Lập trình). Nếu không đủ dữ kiện, dùng unknown và để trống form và topics. Dùng Unicode cho công thức (×, ÷, √, ≤). Không dùng Markdown hoặc lệnh LaTeX. Tổng nội dung tối đa 4500 ký tự.';
 const aiSchema = {
   type: 'object',
   properties: {readable: {type: 'boolean'}, text: {type: 'string'}},
@@ -935,14 +935,23 @@ function aiExerciseResult(raw) {
   let items;
   try { ({items} = JSON.parse(json)); } catch { throw Error('ai-exercise-format'); }
   if (!Array.isArray(items) || !items.length || items.length > 24) throw Error('ai-exercise-format');
+  const subjects = ['math','vietnamese','english','logic','science','other','unknown'];
   const exerciseItems = items.map(item => {
     if (!item || typeof item.problem !== 'string' || typeof item.answer !== 'string'
         || !['correct','incorrect','missing','unclear'].includes(item.verdict)
         || !Array.isArray(item.steps) || !item.steps.every(step => typeof step === 'string')) {
       throw Error('ai-exercise-format');
     }
-    return {problem:item.problem.trim(), answer:item.answer.trim(), verdict:item.verdict,
+    const result = {problem:item.problem.trim(), answer:item.answer.trim(), verdict:item.verdict,
       steps:item.steps.map(step => step.trim()).filter(Boolean)};
+    if (subjects.includes(item.subject) && item.subject !== 'unknown') {
+      const form = typeof item.form === 'string' ? item.form.trim().slice(0,72) : '';
+      const topics = Array.isArray(item.topics) ? [...new Set(item.topics
+        .filter(topic => typeof topic === 'string')
+        .map(topic => topic.trim().slice(0,48)).filter(Boolean))].slice(0,3) : [];
+      result.classification = {subject:item.subject, form, topics, outsideVact:item.subject === 'other' || item.outsideVact === true};
+    }
+    return result;
   });
   const fallback = exerciseItems.map(item => [
     item.problem, item.answer && 'Đáp án: ' + item.answer, ...item.steps,

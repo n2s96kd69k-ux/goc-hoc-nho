@@ -55,6 +55,8 @@ test('board checks complete equations and keeps answers when formatting the resu
   const right = await calculateBoardExercise('3 × 2 = 6','check');
   assert.equal(right.verdict,'correct');
   assert.equal(right.answer,'6');
+  assert.deepEqual(right.classification,{subject:'math',form:'Tính giá trị biểu thức',
+    topics:['Số học','Phép nhân'],outsideVact:false});
   assert.deepEqual(right.steps,['3 × 2 = 3 + 3 = 6']);
   assert.equal((await calculateBoardExercise('3 × 2 = 7','check')).verdict,'incorrect');
   assert.equal((await calculateBoardExercise('3 × 2 =','check')).verdict,'missing');

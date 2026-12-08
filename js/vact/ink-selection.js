@@ -99,7 +99,7 @@ export function bindInkSelection(stage,{getBoard,getPageImage,replace,message,on
     try {
       const stillActive=()=>!signal.aborted && current===generation && original===getBoard();
       if (mode!=='convert') {
-        const {calculateBoardExercise, readExerciseResult, showExerciseItems}=await import('./exercise-result.js');
+        const {calculateBoardExercise, readExerciseResult, showExerciseItems}=await import('./exercise-result.js?v=exercise-tags');
         if (!stillActive()) return;
         let local;
         if (!getPageImage() && problem.length===1 && problem[0].kind==='text') {

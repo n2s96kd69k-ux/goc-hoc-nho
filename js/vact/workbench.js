@@ -1,5 +1,5 @@
-import { boardSurface, boardToolbar, documentToolbar } from './board-ui.js?v=document-header';
-import { bindWhiteboard } from './whiteboard.js?v=exercise-cards';
+import { boardSurface, boardToolbar, documentToolbar } from './board-ui.js?v=exercise-tags';
+import { bindWhiteboard } from './whiteboard.js?v=exercise-tags';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
 

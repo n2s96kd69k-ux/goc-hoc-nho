@@ -28,6 +28,12 @@ const server=http.createServer(async (req,res)=>{
   }
   const exercise={items:[{problem:'3 × 2 = 6',answer:'6',verdict:'unclear',
    steps:['**Đáp án**: \\(3 \\times 2 = 6\\)']}]};
+  if (mode === 'solve') exercise.items.push(
+   {problem:'Tìm quy luật của dãy',answer:'8',verdict:'missing',steps:['Mỗi số gấp đôi số trước.'],
+    classification:{subject:'logic',form:'Tìm quy luật',topics:['Dãy số'],outsideVact:false}},
+   {problem:'Vòng lặp chạy mấy lần?',answer:'2',verdict:'missing',steps:['Đếm hai lần lặp.'],
+    classification:{subject:'other',form:'Đọc hiểu mã nguồn',topics:['Lập trình'],outsideVact:true}},
+  );
   return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
    ok:true,result: mode === 'convert' ? {mode,text:++inkRequests === 1 ? '' : 'Chữ nhận dạng'} : {mode,exercise},
   }));
@@ -397,7 +403,12 @@ const fixtureCloud=role=>`
   await drawButton('Giải bài').click();
   await exercisePanel.locator('.vact-solution-answer strong').filter({hasText:/^6$/}).waitFor();
   await exercisePanel.locator('li').filter({hasText:'3 × 2 = 3 + 3 = 6'}).waitFor();
-  assert.equal(await exercisePanel.locator('li').first().evaluate(step=>getComputedStyle(step).animationName),'vact-solution-enter');
+  assert.equal(await exercisePanel.locator('.vact-solution-steps li').first().evaluate(step=>getComputedStyle(step).animationName),'vact-solution-enter');
+  await exercisePanel.getByText('Toán học · Tính giá trị biểu thức',{exact:true}).waitFor();
+  await exercisePanel.getByText('Logic · Tìm quy luật',{exact:true}).waitFor();
+  await exercisePanel.getByText('Dãy số',{exact:true}).waitFor();
+  await exercisePanel.getByText('Ngoài phạm vi V-ACT',{exact:true}).waitFor();
+  await exercisePanel.getByText('Lập trình',{exact:true}).waitFor();
   assert.deepEqual((await savedBoard()).objects,initialInk);
   await exercisePanel.getByRole('button',{name:'Đóng',exact:true}).click();
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});

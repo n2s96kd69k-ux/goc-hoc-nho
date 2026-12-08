@@ -210,6 +210,15 @@
 }
 .vact-solution-answer span { font-size:.76rem; font-weight:800; }
 .vact-solution-answer strong { font-size:1.32rem; white-space:pre-wrap; }
+.vact-solution-classification { display:grid; gap:6px; }
+.vact-solution-identity { display:grid; gap:2px; margin:0; font-size:.84rem; }
+.vact-solution-identity span { color:var(--brown); font-size:.75rem; }
+.vact-solution-topics { display:flex; flex-wrap:wrap; gap:5px; list-style:none; margin:0; padding:0; }
+.vact-solution-topics li {
+  padding:3px 8px; border-radius:999px; background:var(--cream-2); color:var(--brown-dark);
+  font-size:.75rem; font-weight:700;
+}
+.vact-solution-topics li[data-outside] { background:var(--lavender); color:var(--brown-dark); }
 .vact-solution-steps { margin:0; padding-inline-start:1.5rem; font-size:.93rem; line-height:1.55; }
 .vact-solution-steps li { padding-inline-start:3px; white-space:pre-wrap; animation:vact-solution-enter .24s ease-out both; }
 .vact-solution-steps li + li { margin-top:6px; }
