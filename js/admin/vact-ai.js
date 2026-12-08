@@ -1,5 +1,5 @@
 import {confirmDialog} from '../components/modal.js';
-import {requestVactAi} from '../vact-ai-api.js?v=ai-owner-limit';
+import {requestVactAi} from '../vact-ai-api.js?v=ink-exercise';
 
 const teamModels = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-luna', 'gpt-6.2-sol'];
 const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI', myscript: 'MyScript / Nét bút', teamsoclo: 'TeamSoclo / GPT'};

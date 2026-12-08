@@ -4,18 +4,30 @@ const inkKinds = new Set(['pen','marker','line']);
 
 export const inkControls = `
   <div class="vact-ink-menu paper" hidden>
-    <button type="button" class="btn btn-soft btn-sm" data-ink-convert aria-describedby="vact-ink-ai-note">Chuyển thành chữ</button>
-    <small id="vact-ink-ai-note">Gửi nét bút đã khoanh cho bộ nhận dạng.</small>
+    <button type="button" class="btn btn-soft btn-sm" data-ink-action="convert">Chuyển thành chữ</button>
+    <button type="button" class="btn btn-soft btn-sm" data-ink-action="solve">Giải bài</button>
+    <button type="button" class="btn btn-soft btn-sm" data-ink-action="check">Kiểm tra</button>
+  </div>
+  <div class="vact-ink-result paper" role="region" aria-label="Kết quả AI" hidden>
+    <div class="vact-ink-result-head"><h3 data-ink-title></h3><button type="button" class="btn btn-soft btn-sm" data-ink-close>Đóng</button></div>
+    <p data-ink-result role="status"></p>
   </div>`;
 
-export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal) {
+export function bindInkSelection(stage,{getBoard,getPageImage,replace,message,onOpen,focusBoard},signal) {
   const menu=stage.querySelector('.vact-ink-menu');
-  let rect, strokes=[], original, generation=0, recognizing=false;
+  const buttons = [...menu.querySelectorAll('[data-ink-action]')];
+  const panel = stage.querySelector('.vact-ink-result');
+  const close = panel.querySelector('[data-ink-close]');
+  close.onclick = () => {panel.hidden=true;focusBoard();};
+  panel.onkeydown = event => {if (event.key==='Escape') {event.stopPropagation();close.click();}};
+  let rect, strokes=[], problem=[], original, generation=0, recognizing=false;
   const hideMenu=()=>{menu.hidden=true;};
   function reset() {
     generation++;
     rect=null;
     strokes=[];
+    problem=[];
+    panel.hidden=true;
     original=null;
     recognizing=false;
     hideMenu();
@@ -29,36 +41,64 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     original=getBoard();
     strokes=original.objects.filter(item=>inkKinds.has(item.kind) &&
       item.points.every(([px,py])=>px>=x && px<=x+w && py>=y && py<=y+h));
-    if(!strokes.length) {reset();message('Khoanh trọn các nét bút muốn chuyển thành chữ.');}
+    problem=original.objects.filter(item=>{
+      const [left,top,width,height]=objectBounds(item);
+      return left<=x+w && top<=y+h && left+width>=x && top+height>=y;
+    });
+    if(!w || !h || (!problem.length && !getPageImage())) {
+      reset();
+      message('Khoanh vùng có đề bài hoặc nét cần nhận dạng.');
+    }
   }
   function showMenu(point,clientX,clientY) {
-    if (recognizing || !strokes.length || original!==getBoard()) return false;
+    if (recognizing || !rect || original!==getBoard()) return false;
     const [x,y,w,h]=rect;
     if(point && (point[0]<x || point[0]>x+w || point[1]<y || point[1]>y+h))return false;
     const box=stage.getBoundingClientRect();
+    buttons[0].hidden=!strokes.length;
     menu.hidden=false;
     menu.style.left=`${Math.max(4,Math.min(clientX-box.left,stage.clientWidth-menu.offsetWidth-4))}px`;
     menu.style.top=`${Math.max(4,Math.min(clientY-box.top,stage.clientHeight-menu.offsetHeight-4))}px`;
-    menu.querySelector('button').focus({preventScroll:true});
+    buttons.find(button=>!button.hidden).focus({preventScroll:true});
     return true;
   }
   document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))hideMenu();},{signal});
-  menu.querySelector('button').onclick=async()=>{
+  for(const button of buttons) button.onclick=async()=>{
+    const mode=button.dataset.inkAction;
     hideMenu();
     if (recognizing || !rect || original!==getBoard()) return;
     onOpen();
     const current=++generation;
     recognizing=true;
-    message('AI đang đọc nét viết…');
-    const bounds=strokes.map(objectBounds);
-    const x=Math.min(...bounds.map(([left])=>left));
-    const y=Math.min(...bounds.map(([,top])=>top));
-    const w=Math.max(...bounds.map(([left,,width])=>left+width))-x;
-    const h=Math.max(...bounds.map(([,top,,height])=>top+height))-y;
+    if(mode!=='convert') {
+      panel.querySelector('[data-ink-title]').textContent=mode==='solve'?'Lời giải':'Kiểm tra đáp án';
+      panel.querySelector('[data-ink-result]').textContent=mode==='solve'?'Đang giải bài…':'Đang kiểm tra đáp án…';
+      panel.hidden=false;
+      close.focus({preventScroll:true});
+    } else {
+      panel.hidden=true;
+      message('AI đang đọc nét viết…');
+    }
+    let [x,y,w,h]=rect;
+    if(mode==='convert') {
+      const bounds=strokes.map(objectBounds);
+      x=Math.min(...bounds.map(([left])=>left));
+      y=Math.min(...bounds.map(([,top])=>top));
+      w=Math.max(...bounds.map(([left,,width])=>left+width))-x;
+      h=Math.max(...bounds.map(([,top,,height])=>top+height))-y;
+    }
+    const report=text=>{
+      if(mode==='convert') message(text);
+      else panel.querySelector('[data-ink-result]').textContent=text;
+    };
     try {
-      const {recognizeInk}=await import('./ink-ocr.js?v=ai-owner-limit');
-      const recognized=(await recognizeInk(strokes, {x,y,w,h}, signal)).trim();
+      const {recognizeInk}=await import('./ink-ocr.js?v=ink-exercise');
+      const recognized=(await recognizeInk(mode==='convert'?strokes:problem, {x,y,w,h}, signal, mode, getPageImage())).trim();
       if(signal.aborted || current!==generation || original!==getBoard())return;
+      if (mode!=='convert') {
+        report(recognized || 'Chưa đọc được đề trong vùng khoanh.');
+        return;
+      }
       if (!recognized || recognized.length>280) {
         message('AI chưa nhận ra nội dung vùng này. Nét viết vẫn còn trên bảng.');
         return;
@@ -72,7 +112,7 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     } catch (error) {
       if(!signal.aborted && current===generation) {
         const detail=error instanceof TypeError || error.name==='TimeoutError' ? 'Chưa kết nối được máy chủ AI.' : error.message;
-        message(detail + ' Nét viết vẫn còn trên bảng.');
+        report(detail + ' Nét viết vẫn còn trên bảng.');
       }
     } finally {
       if(current===generation)recognizing=false;

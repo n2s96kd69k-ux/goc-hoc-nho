@@ -7,9 +7,10 @@ const server=http.createServer(async (req,res)=>{
  const pathname=req.url.split('?')[0];
  if (pathname === inkFixture) {
   assert.equal(req.headers.authorization,'Bearer student-test-token');
-  const type = inkRequests === 0 ? 'image' : 'strokes';
+  const mode = new URL(req.url,'http://localhost').searchParams.get('mode') || 'convert';
+  const type = mode !== 'convert' || inkRequests === 0 ? 'image' : 'strokes';
   if (req.method === 'GET') {
-   return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({ok:true,result:{input:type}}));
+   return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({ok:true,result:{input:type,mode}}));
   }
   assert.equal(req.method,'POST');
   assert.equal(req.headers['content-type'],type === 'image' ? 'image/png' : 'application/json');
@@ -26,7 +27,7 @@ const server=http.createServer(async (req,res)=>{
    assert.ok(strokes[0][0][0] < strokes[0].at(-1)[0]);
   }
   return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
-   ok:true,result:{text:++inkRequests === 1 ? '' : 'Chữ nhận dạng'},
+   ok:true,result:{mode,text: mode === 'solve' ? '3 × 2 = 6' : mode === 'check' ? 'Đáp án đúng' : ++inkRequests === 1 ? '' : 'Chữ nhận dạng'},
   }));
  }
  const p=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
@@ -93,7 +94,7 @@ const fixtureCloud=role=>`
   await page.route('https://fonts.**/**',r=>r.abort());
   await page.addInitScript(({worker,fixture}) => {
     const nativeFetch = window.fetch.bind(window);
-    window.fetch = (input, options) => nativeFetch(input === worker ? fixture : input, options);
+    window.fetch = (input, options) => nativeFetch(typeof input === 'string' && (input === worker || input.startsWith(worker + '?')) ? fixture + input.slice(worker.length) : input, options);
   }, {worker:'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/vact/recognize',fixture:inkFixture});
   const deferredPages = [];
   page.on('request', request => {
@@ -388,6 +389,18 @@ const fixtureCloud=role=>`
   await page.mouse.down();
   await page.mouse.move(selectionBox.x+220,selectionBox.y+100,{steps:6});
   await page.mouse.up();
+  await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
+  const exercisePanel = bench.getByRole('region',{name:'Kết quả AI'});
+  const initialInk = (await savedBoard()).objects;
+  await drawButton('Giải bài').click();
+  await exercisePanel.getByRole('status').filter({hasText:'3 × 2 = 6'}).waitFor();
+  assert.deepEqual((await savedBoard()).objects,initialInk);
+  await exercisePanel.getByRole('button',{name:'Đóng',exact:true}).click();
+  await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
+  await drawButton('Kiểm tra').click();
+  await exercisePanel.getByRole('status').filter({hasText:'Đáp án đúng'}).waitFor();
+  assert.deepEqual((await savedBoard()).objects,initialInk);
+  await exercisePanel.getByRole('button',{name:'Đóng',exact:true}).click();
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
   await drawButton('Chuyển thành chữ').click();
   await bench.locator('[data-board-status]').filter({hasText:'AI chưa nhận ra nội dung vùng này'}).waitFor();

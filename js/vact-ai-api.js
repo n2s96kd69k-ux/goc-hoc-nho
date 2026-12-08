@@ -9,6 +9,8 @@ const errors = {
   'owner-required': 'Chỉ chủ hệ thống có quyền cấu hình AI.',
   'ai-disabled': 'AI nhận dạng chữ chưa được bật trong Quản lý.',
   'ai-config-key': 'Kiểm tra Secret VACT_AI_CONFIG_KEY trên Cloudflare Worker.',
+  'ai-exercise-incomplete': 'AI chưa trả đủ lời giải. Hãy khoanh từng câu để thử lại.',
+  'ai-vision-required': 'Hãy chọn nhà cung cấp đọc ảnh trong Quản lý để giải hoặc kiểm tra bài.',
   'ai-invalid-model': 'Chọn một model TeamSoclo trong danh sách.',
   'ai-model-image': 'TeamSoclo từ chối yêu cầu ảnh của model này. Hãy thử lưu khóa với model khác.',
   'ai-invalid-key': 'Khóa API không hợp lệ. Hãy kiểm tra khoảng trắng và độ dài.',
@@ -39,7 +41,7 @@ function apiError(code) {
   return Object.assign(new Error(errors[code] || 'Máy chủ AI chưa xử lý được thao tác. Hãy thử lại sau.'), {code});
 }
 
-export async function requestVactAi(action, {body, type, signal} = {}) {
+export async function requestVactAi(action, {body, type, signal, mode} = {}) {
   const user = getCurrentUser();
   if (!user) throw apiError('unauthenticated');
   const token = await user.getIdToken();
@@ -47,7 +49,7 @@ export async function requestVactAi(action, {body, type, signal} = {}) {
   const headers = {Authorization: 'Bearer ' + token};
   if (type) headers['Content-Type'] = type;
   const timeout = AbortSignal.timeout(action === 'recognize' && body !== undefined ? 55000 : 25000);
-  const response = await fetch(worker + '/api/vact/' + action, {
+  const response = await fetch(worker + '/api/vact/' + action + (mode && mode !== 'convert' ? '?mode=' + mode : ''), {
     method: body === undefined ? 'GET' : 'POST',
     headers, body, cache: 'no-store',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,

@@ -80,7 +80,8 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
    assert.equal(body.model,'gpt-5.6-luna');
    assert.equal(body.store,false);
-   assert.match(body.input[0].content[0].text,/TRANSCRIPT:/);
+   if (body.max_output_tokens === 512) assert.match(body.input[0].content[0].text,/TRANSCRIPT:/);
+   else assert.match(body.input[0].content[0].text,/giải từng câu|Đúng, Sai hoặc Chưa có đáp án/);
    assert.deepEqual(body.input[0].content[1],{type:'input_image',image_url:'data:image/png;base64,'+image.toString('base64')});
    if (teamStatus !== 200) return Response.json({error:{message:'test-only provider details'}},{status:teamStatus});
    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:teamText}]}]});
@@ -183,6 +184,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.ok(!JSON.stringify(docs.get(document('vactAi/config'))).includes(hmacKey));
   assert.equal((await settings({action:'activate',provider:'myscript'})).status,200);
   assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'strokes');
+  assert.equal((await (await request('recognize?mode=solve',OWNER_UID)).json()).error,'ai-vision-required');
   assert.equal((await recognize(OWNER_UID)).status,409);
   const sendStrokes = strokes => request('recognize',OWNER_UID,JSON.stringify({strokes}),'application/json');
   assert.equal((await sendStrokes([[[1,'2']]])).status,400);
@@ -219,6 +221,14 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(failed.status,status);
    assert.deepEqual(await failed.json(),{ok:false,error});
   }
+  teamStatus=200;
+  for (const [mode,text] of [['solve','Lời giải: 3 × 2 = 6'],['check','Đúng. Kết quả bằng 6.']]) {
+   teamText=text;
+   const route='recognize?mode='+mode;
+   assert.deepEqual((await (await request(route,OWNER_UID)).json()).result,{input:'image',mode});
+   assert.deepEqual((await (await request(route,OWNER_UID,image,'image/png')).json()).result,{text,mode});
+  }
+  assert.equal((await request('recognize?mode=other',OWNER_UID,image,'image/png')).status,400);
   docs.set(document('vactAiUserUsage/' + OWNER_UID),{day:site.day,count:30});
   const callsBeforeLimit = calls;
   assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-account-limit');

@@ -152,4 +152,9 @@
 .vact-document-commands [data-doc-delete] { color: var(--danger-ink); border-color: currentColor; }
 
 .vact-ink-menu { position: absolute; z-index: 9; padding: 8px; border-radius: 10px; }
-.vact-ink-menu small { display: block; margin: 4px 2px 0; color: var(--brown); }
+.vact-ink-menu:not([hidden]) { display:grid; gap:4px; }
+.vact-ink-menu button { text-align:left; }
+.vact-ink-menu button[hidden] { display:none; }
+.vact-ink-result { position:absolute; top:12px; right:12px; z-index:9; width:min(440px,calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; padding:14px; border-radius:14px; }
+.vact-ink-result-head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.vact-ink-result [data-ink-result] { margin:12px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }

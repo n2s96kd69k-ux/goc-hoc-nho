@@ -1,7 +1,7 @@
-import {requestVactAi} from '../vact-ai-api.js?v=ai-owner-limit';
+import {requestVactAi} from '../vact-ai-api.js?v=ink-exercise';
 import {drawObject} from './board-paint.js?v=vact-ruler-length';
 
-function inkCanvas(strokes, {x,y,w,h}) {
+function inkCanvas(strokes, {x,y,w,h}, pageImage, crop) {
   const scale=Math.min(5,1400/Math.max(w,h));
   const canvas=document.createElement('canvas');
   canvas.width=Math.ceil(w*scale)+48;
@@ -12,19 +12,27 @@ function inkCanvas(strokes, {x,y,w,h}) {
   context.translate(24,24);
   context.scale(scale,scale);
   context.translate(-x,-y);
+  if(crop) {
+    context.beginPath();
+    context.rect(x,y,w,h);
+    context.clip();
+    if(pageImage) context.drawImage(pageImage,0,0);
+  }
   for(const stroke of strokes)drawObject(context,{...stroke,kind:stroke.kind==='marker'?'pen':stroke.kind,color:'#000000'},false);
   return canvas;
 }
 
-export async function recognizeInk(strokes, bounds, signal) {
+export async function recognizeInk(strokes, bounds, signal, mode = 'convert', pageImage) {
   let input;
   try {
-    ({input} = await requestVactAi('recognize', {signal}));
+    const setup = await requestVactAi('recognize', {signal,mode});
+    if (mode !== 'convert' && setup?.mode !== mode) throw new Error('Cần cập nhật Cloudflare Worker để giải hoặc kiểm tra bài.');
+    input = setup.input;
   } catch (error) {
-    if (error.code !== 'not-found') throw error;
+    if (mode !== 'convert' || error.code !== 'not-found') throw error;
     input = 'image';
   }
-  const options = {signal};
+  const options = {signal,mode};
   if (input === 'strokes') {
     const normalize = value => Math.max(0, Math.round(value * 10) / 10);
     options.body = JSON.stringify({
@@ -32,11 +40,12 @@ export async function recognizeInk(strokes, bounds, signal) {
     });
     options.type = 'application/json';
   } else {
-    const canvas = inkCanvas(strokes, bounds);
+    const canvas = inkCanvas(strokes, bounds, pageImage, mode!=='convert');
     options.body = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
     if (!options.body) throw new Error('Chưa tạo được ảnh từ vùng khoanh.');
     options.type = 'image/png';
   }
   const result = await requestVactAi('recognize', options);
+  if (mode !== 'convert' && result?.mode !== mode) throw new Error('Cần cập nhật Cloudflare Worker để giải hoặc kiểm tra bài.');
   return typeof result?.text === 'string' ? result.text : '';
 }

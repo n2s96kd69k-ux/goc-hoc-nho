@@ -1,5 +1,5 @@
-import { boardSurface, boardToolbar } from './board-ui.js?v=ai-owner-limit';
-import { bindWhiteboard } from './whiteboard.js?v=ai-owner-limit';
+import { boardSurface, boardToolbar } from './board-ui.js?v=ink-exercise';
+import { bindWhiteboard } from './whiteboard.js?v=ink-exercise';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
 
