@@ -154,11 +154,11 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.deepEqual(await failure.json(),{ok:false,error:'ai-provider-key'});
   providerFailure = false;
   while (calls < 10) assert.equal((await recognize()).status,200);
-  assert.equal((await recognize()).status,429);
+  assert.equal((await (await recognize()).json()).error,'ai-account-limit');
   assert.equal(calls,10);
   const site = docs.get(document('vactAi/siteUsage'));
   docs.set(document('vactAi/siteUsage'),{...site,count:100});
-  assert.equal((await recognize(OWNER_UID)).status,429);
+  assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-site-limit');
   assert.equal(calls,10);
   const removed = await (await settings({action:'remove-key',provider:'grok'})).json();
   assert.equal(removed.result.active,null);
@@ -174,6 +174,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await runDirect('banned')).status,403);
   assert.equal((await runDirect('member')).status,429);
   docs.set(document('vactAi/siteUsage'),{...site,count:10});
+  docs.set(document('vactAiUserUsage/' + OWNER_UID),{day:site.day,count:10});
   readable=true;
   assert.equal((await (await runDirect(OWNER_UID)).json()).result.text,'Thử chữ tiếng Việt\n2 + 2 = 4');
   assert.equal(calls,11);
@@ -218,6 +219,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(failed.status,status);
    assert.deepEqual(await failed.json(),{ok:false,error});
   }
+  docs.set(document('vactAiUserUsage/' + OWNER_UID),{day:site.day,count:30});
+  const callsBeforeLimit = calls;
+  assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-account-limit');
+  assert.equal(calls,callsBeforeLimit);
  } finally {
   global.fetch = original;
  }

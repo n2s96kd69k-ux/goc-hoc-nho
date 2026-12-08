@@ -1,4 +1,4 @@
-import { inkControls } from './ink-selection.js?v=team-transcript';
+import { inkControls } from './ink-selection.js?v=ai-owner-limit';
 import { backgrounds, templates } from './board-model.js?v=vact-ruler-length';
 
 const paths = {

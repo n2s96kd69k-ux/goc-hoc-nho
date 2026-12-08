@@ -29,6 +29,8 @@ const errors = {
   'ai-invalid-strokes': 'Vùng khoanh có dữ liệu nét bút không hợp lệ.',
   'ai-input-changed': 'Nhà cung cấp vừa thay đổi. Hãy bấm Chuyển thành chữ lần nữa.',
   'ai-invalid-image': 'Ảnh nét bút không hợp lệ.',
+  'ai-account-limit': 'Tài khoản đã hết lượt nhận dạng hôm nay. Hạn mức làm mới lúc 0 giờ Việt Nam.',
+  'ai-site-limit': 'Toàn web đã dùng hết lượt nhận dạng hôm nay. Hạn mức làm mới lúc 0 giờ Việt Nam.',
   'ai-limit': 'Đã đạt giới hạn nhận dạng hôm nay. Hãy thử lại sau 0 giờ.',
   'request-too-large': 'Vùng khoanh quá lớn. Hãy khoanh ít chữ hơn.',
 };

@@ -1,4 +1,4 @@
-import {requestVactAi} from '../vact-ai-api.js?v=team-transcript';
+import {requestVactAi} from '../vact-ai-api.js?v=ai-owner-limit';
 import {drawObject} from './board-paint.js?v=vact-ruler-length';
 
 function inkCanvas(strokes, {x,y,w,h}) {

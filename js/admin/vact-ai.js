@@ -1,5 +1,5 @@
 import {confirmDialog} from '../components/modal.js';
-import {requestVactAi} from '../vact-ai-api.js?v=team-transcript';
+import {requestVactAi} from '../vact-ai-api.js?v=ai-owner-limit';
 
 const teamModels = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-luna', 'gpt-6.2-sol'];
 const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI', myscript: 'MyScript / Nét bút', teamsoclo: 'TeamSoclo / GPT'};
@@ -61,7 +61,9 @@ export function renderVactAiAdmin(view, alive) {
     }
     if (state) {
       selector.value = state.active || '';
-      view.querySelector('[data-ai-limit]').textContent = `Tối đa ${state.limits.account} lượt mỗi tài khoản và ${state.limits.site} lượt toàn web mỗi ngày. Hạn mức làm mới lúc 0 giờ Việt Nam.`;
+      const {account, owner, site} = state.limits;
+      const ownerLimit = owner ? ` Chủ hệ thống có tối đa ${owner} lượt, tính trong hạn mức toàn web.` : '';
+      view.querySelector('[data-ai-limit]').textContent = `Tối đa ${account} lượt mỗi tài khoản và ${site} lượt toàn web mỗi ngày.${ownerLimit} Hạn mức làm mới lúc 0 giờ Việt Nam.`;
     }
   }
 
