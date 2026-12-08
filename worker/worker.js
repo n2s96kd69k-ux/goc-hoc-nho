@@ -944,7 +944,10 @@ function aiExerciseResult(raw) {
     return {problem:item.problem.trim(), answer:item.answer.trim(), verdict:item.verdict,
       steps:item.steps.map(step => step.trim()).filter(Boolean)};
   });
-  return {exercise:{items:exerciseItems}};
+  const fallback = exerciseItems.map(item => [
+    item.problem, item.answer && 'Đáp án: ' + item.answer, ...item.steps,
+  ].filter(Boolean).join('\n')).join('\n\n');
+  return {text:fallback, exercise:{items:exerciseItems}};
 }
 
 function aiReadText(raw) {

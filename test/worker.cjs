@@ -227,7 +227,8 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    teamText=JSON.stringify(exercise);
    const route='recognize?mode='+mode;
    assert.deepEqual((await (await request(route,OWNER_UID)).json()).result,{input:'image',mode});
-   assert.deepEqual((await (await request(route,OWNER_UID,image,'image/png')).json()).result,{exercise,mode});
+   const result = (await (await request(route,OWNER_UID,image,'image/png')).json()).result;
+   assert.deepEqual(result,{exercise,mode,text:'3 × 2 = 6\nĐáp án: 6\n3 × 2 = 3 + 3 = 6'});
   }
   assert.equal((await request('recognize?mode=other',OWNER_UID,image,'image/png')).status,400);
   docs.set(document('vactAiUserUsage/' + OWNER_UID),{day:site.day,count:30});
