@@ -68,10 +68,14 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    return stored ? Response.json({fields:encode(stored).mapValue.fields}) : new Response(null,{status:404});
   }
   if (hostname === 'gpt.teamsoclo.site') {
+   assert.equal(options.redirect,'manual');
+   if (pathname === '/v1/models') {
+    assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
+    return Response.json({data:[{id:'gpt-5.6-luna'}]});
+   }
    calls++;
    assert.equal(pathname,'/v1/responses');
    assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
-   assert.equal(options.redirect,'error');
    assert.equal(body.model,'gpt-5.6-luna');
    assert.equal(body.store,false);
    assert.deepEqual(body.input[0].content,[{type:'input_image',image_url:'data:image/png;base64,'+image.toString('base64')}]);
@@ -190,6 +194,11 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'image');
   assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Tiếng Việt');
   assert.equal(calls,13);
+  assert.equal((await request('team-check','member')).status,403);
+  const teamCheck = await request('team-check',OWNER_UID);
+  assert.deepEqual((await teamCheck.json()).result,{model:'gpt-5.6-luna',listed:true});
+  teamStatus=307;
+  assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-team-redirect');
   for (const [status, error] of [[402,'ai-team-credit'],[429,'ai-team-rate'],[502,'ai-team-gateway'],[504,'ai-team-timeout']]) {
    teamStatus = status;
    const failed = await recognize(OWNER_UID);

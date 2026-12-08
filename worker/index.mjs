@@ -13,7 +13,7 @@ export default {async fetch(request,env){
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const path=new URL(request.url).pathname;
   if(path==='/health'&&request.method==='GET')return reply({ok:true,service:'goc-hoc-nho-api',configured:!!(env.FIREBASE_PROJECT_ID&&env.FIREBASE_SERVICE_ACCOUNT&&env.FIREBASE_WEB_API_KEY),walletMigrationEnabled:false});
-  if(path==='/api/vact/ai-settings'||path==='/api/vact/recognize')return handleVactAi(request,env,path,reply);
+  if(path==='/api/vact/ai-settings'||path==='/api/vact/team-check'||path==='/api/vact/recognize')return handleVactAi(request,env,path,reply);
   const diagnostic=path==='/api/status'&&request.method==='GET';
   if(!diagnostic&&(path!=='/api/economy'||request.method!=='POST'))return reply({error:'not-found'},404);
   try{

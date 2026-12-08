@@ -264,6 +264,31 @@ async function aiTranscribe(provider, key, image) {
   return aiReadText(raw);
 }
 
+async function aiTeamModels(env, master) {
+  if (!master) throw Error('ai-config-key');
+  const config = await readDocument(env, aiConfigPath);
+  if (!config?.keys?.teamsoclo) throw Error('ai-key-missing');
+  const [key, model] = JSON.parse(await aiOpen(master, 'teamsoclo', config.keys.teamsoclo));
+  const timeout = AbortSignal.timeout(10000);
+  const response = await fetch(new URL('models', aiProviders.teamsoclo.url), {
+    redirect: 'manual', signal: timeout, headers: {Authorization:'Bearer ' + key},
+  }).catch(error => { throw aiTeamConnectionError(error, timeout); });
+  if (response.status >= 300 && response.status < 400) throw Error('ai-team-redirect');
+  if ([401,403].includes(response.status)) throw Error('ai-provider-key');
+  if (!response.ok) throw Error('ai-team-gateway');
+  const result = await response.json().catch(() => null);
+  if (!Array.isArray(result?.data)) throw Error('ai-team-gateway');
+  return {model, listed: result.data.some(item => item?.id === model)};
+}
+
+function aiTeamConnectionError(error, timeout) {
+  if (timeout.aborted) return Error('ai-team-timeout');
+  const message = String(error?.message || '');
+  if (/(?:dns|enotfound|eai_again)/i.test(message)) return Error('ai-team-dns');
+  if (/(?:tls|ssl|certificate)/i.test(message)) return Error('ai-team-tls');
+  return Error('ai-team-connection');
+}
+
 async function aiTeamText(credentials, image) {
   const [key, model] = JSON.parse(credentials);
   if (!teamModels.includes(model)) throw Error('ai-invalid-model');
@@ -271,7 +296,7 @@ async function aiTeamText(credentials, image) {
   let response, data;
   try {
     response = await fetch(aiProviders.teamsoclo.url, {
-      method: 'POST', redirect: 'error', signal: timeout,
+      method: 'POST', redirect: 'manual', signal: timeout,
       headers: {Authorization:'Bearer ' + key, 'Content-Type':'application/json'},
       body: JSON.stringify({
         model, store: false, max_output_tokens: 512, instructions: aiPrompt + ' Output only the JSON object.',
@@ -282,9 +307,10 @@ async function aiTeamText(credentials, image) {
       if (timeout.aborted) throw error;
       return null;
     });
-  } catch {
-    throw Error(timeout.aborted ? 'ai-team-timeout' : 'ai-team-connection');
+  } catch (error) {
+    throw aiTeamConnectionError(error, timeout);
   }
+  if (response.status >= 300 && response.status < 400) throw Error('ai-team-redirect');
   if ([401,403].includes(response.status)) throw Error('ai-provider-key');
   if (response.status === 402 || ['insufficient_quota','insufficient_user_quota','insufficient_token_quota'].includes(data?.error?.code)) throw Error('ai-team-credit');
   if (response.status === 429) throw Error('ai-team-rate');
@@ -310,6 +336,7 @@ const aiErrors = {
   'invalid-request': 400, 'ai-invalid-key': 400, 'ai-key-missing': 400,
   'unauthenticated': 401, 'access-denied': 403, 'owner-required': 403,
   'ai-invalid-model': 400, 'ai-model-image': 502, 'ai-invalid-strokes': 400, 'ai-input-changed': 409, 'request-too-large': 413, 'ai-invalid-image': 415, 'ai-limit': 429,
+  'ai-team-redirect': 502, 'ai-team-dns': 502, 'ai-team-tls': 502,
   'ai-team-timeout': 504, 'ai-team-connection': 502, 'ai-team-credit': 402,
   'ai-team-rate': 429, 'ai-team-gateway': 502, 'ai-team-incomplete': 502,
   'ai-provider-key': 502, 'ai-unavailable': 502,
@@ -317,7 +344,9 @@ const aiErrors = {
 };
 
 export async function handleVactAi(request, env, path, reply) {
-  const settings = path === '/api/vact/ai-settings';
+  const teamCheck = path === '/api/vact/team-check';
+  const settings = path === '/api/vact/ai-settings' || teamCheck;
+  if (teamCheck && request.method !== 'GET') return reply({error:'not-found'},404);
   if (request.method !== 'POST' && request.method !== 'GET') return reply({error: 'not-found'}, 404);
   try {
     const uid = await verifiedUid(request, env);
@@ -327,6 +356,7 @@ export async function handleVactAi(request, env, path, reply) {
     if (settings) {
       const account = await readDocument(env, 'users/' + uid);
       if (!account || account.status === 'banned') throw Error('access-denied');
+      if (teamCheck) return reply({ok:true,result:await aiTeamModels(env,master)});
       if (directKey && request.method === 'GET') {
         return reply({ok:true,result:{...aiConfigSummary({active:'openai',keys:{openai:true}},false), keyStatus:'direct-openai'}});
       }
