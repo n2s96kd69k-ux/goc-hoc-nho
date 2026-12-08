@@ -8,7 +8,7 @@ import { applyAdminCredits } from './sync.js';
 import { initState, subscribe, getState, syncCloudForUser, selectAccountState, update, retrySave } from './state.js';
 import { registerRoute, startRouter, onRoute, currentRoute } from './router.js';
 import { renderHeader, refreshHeaderStats, refreshHeaderAuth, setHeaderMascotState } from './components/header.js?v=streak-fire';
-import { renderSidebar, renderBottomNav, setSidebarMascotState } from './components/sidebar.js';
+import { renderSidebar, renderBottomNav, setSidebarMascotState } from './components/sidebar.js?v=research-nav';
 import { mascot } from './mascot.js';
 import { onTimer, getTimer, restoreTimer, startTimerAccount } from './timer.js';
 import { recomputeStreak } from './gamification.js';
@@ -32,6 +32,7 @@ const PAGES = {
   '/': renderOverview,
   '/week': renderWeek,
   '/subjects': renderSubjects,
+  '/research': el => el.replaceChildren(),
   '/pomodoro': renderPomodoro,
   '/settings': renderSettings,
 };
