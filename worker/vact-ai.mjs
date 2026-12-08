@@ -284,8 +284,8 @@ async function aiTeamModels(env, master) {
 function aiTeamConnectionError(error, timeout) {
   if (timeout.aborted) return Error('ai-team-timeout');
   const message = String(error?.message || '');
-  if (/(?:dns|enotfound|eai_again)/i.test(message)) return Error('ai-team-dns');
-  if (/(?:tls|ssl|certificate)/i.test(message)) return Error('ai-team-tls');
+  if (/\b(?:dns|enotfound|eai_again)\b/i.test(message)) return Error('ai-team-dns');
+  if (/\b(?:tls|ssl|certificate)\b/i.test(message)) return Error('ai-team-tls');
   return Error('ai-team-connection');
 }
 

@@ -74,6 +74,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
     return Response.json({data:[{id:'gpt-5.6-luna'}]});
    }
    calls++;
+   if (teamStatus === 0) throw new TypeError('DNS lookup failed');
    assert.equal(pathname,'/v1/responses');
    assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
    assert.equal(body.model,'gpt-5.6-luna');
@@ -199,6 +200,8 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.deepEqual((await teamCheck.json()).result,{model:'gpt-5.6-luna',listed:true});
   teamStatus=307;
   assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-team-redirect');
+  teamStatus=0;
+  assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-team-dns');
   for (const [status, error] of [[402,'ai-team-credit'],[429,'ai-team-rate'],[502,'ai-team-gateway'],[504,'ai-team-timeout']]) {
    teamStatus = status;
    const failed = await recognize(OWNER_UID);
