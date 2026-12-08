@@ -1,4 +1,4 @@
-import { bindInkSelection } from './ink-selection.js?v=ink-math';
+import { bindInkSelection } from './ink-selection.js?v=team-transcript';
 import { boardKey, boardSize, emptyBoard, hitTest, objectBounds, readBoard, saveBoard, templates, pixelsPerCm } from './board-model.js?v=vact-ruler-length';
 import { drawBackground, drawObject } from './board-paint.js?v=vact-ruler-length';
 

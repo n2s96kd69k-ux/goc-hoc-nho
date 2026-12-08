@@ -22,6 +22,8 @@ const errors = {
   'ai-team-credit': 'TeamSoclo báo khóa đã hết hạn mức. Hãy xem số dư của khóa.',
   'ai-team-rate': 'TeamSoclo đang giới hạn tốc độ gọi. Hãy thử lại sau.',
   'ai-team-gateway': 'Gateway TeamSoclo báo lỗi khi xử lý ảnh.',
+  'ai-team-unreadable': 'Model TeamSoclo đã nhận ảnh nhưng báo không đọc được.',
+  'ai-team-format': 'TeamSoclo đã phản hồi nhưng nội dung không đúng định dạng bản chép.',
   'ai-team-incomplete': 'TeamSoclo trả về kết quả chưa đầy đủ. Hãy thử khoanh ít chữ hơn.',
   'ai-unavailable': 'AI chưa trả được kết quả. Hãy thử lại sau.',
   'ai-invalid-strokes': 'Vùng khoanh có dữ liệu nét bút không hợp lệ.',

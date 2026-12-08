@@ -80,7 +80,8 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
    assert.equal(body.model,'gpt-5.6-luna');
    assert.equal(body.store,false);
-   assert.deepEqual(body.input[0].content,[{type:'input_image',image_url:'data:image/png;base64,'+image.toString('base64')}]);
+   assert.match(body.input[0].content[0].text,/TRANSCRIPT:/);
+   assert.deepEqual(body.input[0].content[1],{type:'input_image',image_url:'data:image/png;base64,'+image.toString('base64')});
    if (teamStatus !== 200) return Response.json({error:{message:'test-only provider details'}},{status:teamStatus});
    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:teamText}]}]});
   }
@@ -196,6 +197,12 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'image');
   assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Tiếng Việt');
   assert.equal(calls,13);
+  teamText='TRANSCRIPT: Góc Học Nhỏ';
+  assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Góc Học Nhỏ');
+  teamText='UNREADABLE';
+  assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-team-unreadable');
+  teamText='Không có ảnh đính kèm.';
+  assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-team-format');
   teamText='3 × 2 = 6';
   assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'3 × 2 = 6');
   assert.equal((await request('team-check','member')).status,403);
@@ -207,7 +214,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-team-dns');
   for (const [status, error] of [[402,'ai-team-credit'],[429,'ai-team-rate'],[502,'ai-team-gateway'],[504,'ai-team-timeout']]) {
    teamStatus = status;
-   const failed = await recognize(OWNER_UID);
+   const failed = await recognize('delegate');
    assert.equal(failed.status,status);
    assert.deepEqual(await failed.json(),{ok:false,error});
   }
