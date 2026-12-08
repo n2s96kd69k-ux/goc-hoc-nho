@@ -1,4 +1,4 @@
-import {requestVactAi} from '../vact-ai-api.js?v=ink-exercise';
+import {requestVactAi} from '../vact-ai-api.js?v=exercise-cards';
 import {drawObject} from './board-paint.js?v=vact-ruler-length';
 
 function inkCanvas(strokes, {x,y,w,h}, pageImage, crop) {
@@ -47,5 +47,6 @@ export async function recognizeInk(strokes, bounds, signal, mode = 'convert', pa
   }
   const result = await requestVactAi('recognize', options);
   if (mode !== 'convert' && result?.mode !== mode) throw new Error('Cần cập nhật Cloudflare Worker để giải hoặc kiểm tra bài.');
+  if (mode !== 'convert') return result;
   return typeof result?.text === 'string' ? result.text : '';
 }

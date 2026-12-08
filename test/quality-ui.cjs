@@ -26,8 +26,10 @@ const server=http.createServer(async (req,res)=>{
    assert.ok(strokes[0].length > 2);
    assert.ok(strokes[0][0][0] < strokes[0].at(-1)[0]);
   }
+  const exercise={items:[{problem:'3 × 2 = 6',answer:'6',verdict:'unclear',
+   steps:['**Đáp án**: \\(3 \\times 2 = 6\\)']}]};
   return res.writeHead(200,{'Content-Type':'application/json'}).end(JSON.stringify({
-   ok:true,result:{mode,text: mode === 'solve' ? '3 × 2 = 6' : mode === 'check' ? 'Đáp án đúng' : ++inkRequests === 1 ? '' : 'Chữ nhận dạng'},
+   ok:true,result: mode === 'convert' ? {mode,text:++inkRequests === 1 ? '' : 'Chữ nhận dạng'} : {mode,exercise},
   }));
  }
  const p=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
@@ -393,12 +395,15 @@ const fixtureCloud=role=>`
   const exercisePanel = bench.getByRole('region',{name:'Kết quả AI'});
   const initialInk = (await savedBoard()).objects;
   await drawButton('Giải bài').click();
-  await exercisePanel.getByRole('status').filter({hasText:'3 × 2 = 6'}).waitFor();
+  await exercisePanel.locator('.vact-solution-answer strong').filter({hasText:/^6$/}).waitFor();
+  await exercisePanel.locator('li').filter({hasText:'3 × 2 = 3 + 3 = 6'}).waitFor();
+  assert.equal(await exercisePanel.locator('li').first().evaluate(step=>getComputedStyle(step).animationName),'vact-solution-enter');
   assert.deepEqual((await savedBoard()).objects,initialInk);
   await exercisePanel.getByRole('button',{name:'Đóng',exact:true}).click();
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
   await drawButton('Kiểm tra').click();
-  await exercisePanel.getByRole('status').filter({hasText:'Đáp án đúng'}).waitFor();
+  await exercisePanel.locator('[data-verdict="correct"]').filter({hasText:'Đúng'}).waitFor();
+  await exercisePanel.locator('.vact-solution-answer strong').filter({hasText:/^6$/}).waitFor();
   assert.deepEqual((await savedBoard()).objects,initialInk);
   await exercisePanel.getByRole('button',{name:'Đóng',exact:true}).click();
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});

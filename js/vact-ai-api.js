@@ -9,6 +9,7 @@ const errors = {
   'owner-required': 'Chỉ chủ hệ thống có quyền cấu hình AI.',
   'ai-disabled': 'AI nhận dạng chữ chưa được bật trong Quản lý.',
   'ai-config-key': 'Kiểm tra Secret VACT_AI_CONFIG_KEY trên Cloudflare Worker.',
+  'ai-exercise-format': 'AI trả lời sai định dạng lời giải. Bạn có thể thử lại hoặc chọn model khác.',
   'ai-exercise-incomplete': 'AI chưa trả đủ lời giải. Hãy khoanh từng câu để thử lại.',
   'ai-vision-required': 'Hãy chọn nhà cung cấp đọc ảnh trong Quản lý để giải hoặc kiểm tra bài.',
   'ai-invalid-model': 'Chọn một model TeamSoclo trong danh sách.',

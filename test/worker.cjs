@@ -81,7 +81,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(body.model,'gpt-5.6-luna');
    assert.equal(body.store,false);
    if (body.max_output_tokens === 512) assert.match(body.input[0].content[0].text,/TRANSCRIPT:/);
-   else assert.match(body.input[0].content[0].text,/giải từng câu|Đúng, Sai hoặc Chưa có đáp án/);
+   else assert.match(body.input[0].content[0].text,/giải từng câu|Đối chiếu đáp án/);
    assert.deepEqual(body.input[0].content[1],{type:'input_image',image_url:'data:image/png;base64,'+image.toString('base64')});
    if (teamStatus !== 200) return Response.json({error:{message:'test-only provider details'}},{status:teamStatus});
    return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:teamText}]}]});
@@ -222,11 +222,12 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.deepEqual(await failed.json(),{ok:false,error});
   }
   teamStatus=200;
-  for (const [mode,text] of [['solve','Lời giải: 3 × 2 = 6'],['check','Đúng. Kết quả bằng 6.']]) {
-   teamText=text;
+  for (const [mode,verdict] of [['solve','missing'],['check','correct']]) {
+   const exercise={items:[{problem:'3 × 2 = 6',answer:'6',verdict,steps:['3 × 2 = 3 + 3 = 6']}]};
+   teamText=JSON.stringify(exercise);
    const route='recognize?mode='+mode;
    assert.deepEqual((await (await request(route,OWNER_UID)).json()).result,{input:'image',mode});
-   assert.deepEqual((await (await request(route,OWNER_UID,image,'image/png')).json()).result,{text,mode});
+   assert.deepEqual((await (await request(route,OWNER_UID,image,'image/png')).json()).result,{exercise,mode});
   }
   assert.equal((await request('recognize?mode=other',OWNER_UID,image,'image/png')).status,400);
   docs.set(document('vactAiUserUsage/' + OWNER_UID),{day:site.day,count:30});

@@ -49,3 +49,18 @@ test('advanced modes compute numeric results and validate invalid input', () => 
   assert.throws(()=>calculateMode('table','table','x\n0 100 1'));
   assert.throws(()=>calculateMode('base','2','21'));
 });
+
+test('board checks complete equations and keeps answers when formatting the result', async () => {
+  const {calculateBoardExercise, cleanExerciseText, readExerciseResult} = await import('../js/vact/exercise-result.js');
+  const right = await calculateBoardExercise('3 × 2 = 6','check');
+  assert.equal(right.verdict,'correct');
+  assert.equal(right.answer,'6');
+  assert.deepEqual(right.steps,['3 × 2 = 3 + 3 = 6']);
+  assert.equal((await calculateBoardExercise('3 × 2 = 7','check')).verdict,'incorrect');
+  assert.equal((await calculateBoardExercise('3 × 2 =','check')).verdict,'missing');
+  assert.equal((await calculateBoardExercise('0.1 + 0.2 = 0.3','check')).verdict,'correct');
+  assert.equal(await calculateBoardExercise('5x + 2 = 17','check'),null);
+  const legacy = await readExerciseResult({text:String.raw`**Đáp án:** \(\boxed{6}\)`},'solve');
+  assert.equal(legacy[0].answer,'6');
+  assert.equal(cleanExerciseText(String.raw`\[3 \times 2 = \frac{12}{2}\]`),'3 × 2 = 12⁄2');
+});

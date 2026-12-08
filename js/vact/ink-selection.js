@@ -10,13 +10,14 @@ export const inkControls = `
   </div>
   <div class="vact-ink-result paper" role="region" aria-label="Kết quả AI" hidden>
     <div class="vact-ink-result-head"><h3 data-ink-title></h3><button type="button" class="btn btn-soft btn-sm" data-ink-close>Đóng</button></div>
-    <p data-ink-result role="status"></p>
+    <div class="vact-ink-result-body" data-ink-result role="status"></div>
   </div>`;
 
 export function bindInkSelection(stage,{getBoard,getPageImage,replace,message,onOpen,focusBoard},signal) {
   const menu=stage.querySelector('.vact-ink-menu');
   const buttons = [...menu.querySelectorAll('[data-ink-action]')];
   const panel = stage.querySelector('.vact-ink-result');
+  const results = panel.querySelector('[data-ink-result]');
   const close = panel.querySelector('[data-ink-close]');
   close.onclick = () => {panel.hidden=true;focusBoard();};
   panel.onkeydown = event => {if (event.key==='Escape') {event.stopPropagation();close.click();}};
@@ -72,7 +73,8 @@ export function bindInkSelection(stage,{getBoard,getPageImage,replace,message,on
     recognizing=true;
     if(mode!=='convert') {
       panel.querySelector('[data-ink-title]').textContent=mode==='solve'?'Lời giải':'Kiểm tra đáp án';
-      panel.querySelector('[data-ink-result]').textContent=mode==='solve'?'Đang giải bài…':'Đang kiểm tra đáp án…';
+      panel.dataset.state='pending';
+      results.textContent=mode==='solve'?'Đang giải bài…':'Đang kiểm tra đáp án…';
       panel.hidden=false;
       close.focus({preventScroll:true});
     } else {
@@ -89,16 +91,43 @@ export function bindInkSelection(stage,{getBoard,getPageImage,replace,message,on
     }
     const report=text=>{
       if(mode==='convert') message(text);
-      else panel.querySelector('[data-ink-result]').textContent=text;
+      else {
+        panel.dataset.state='message';
+        results.textContent=text;
+      }
     };
     try {
-      const {recognizeInk}=await import('./ink-ocr.js?v=ink-exercise');
-      const recognized=(await recognizeInk(mode==='convert'?strokes:problem, {x,y,w,h}, signal, mode, getPageImage())).trim();
-      if(signal.aborted || current!==generation || original!==getBoard())return;
+      const stillActive=()=>!signal.aborted && current===generation && original===getBoard();
       if (mode!=='convert') {
-        report(recognized || 'Chưa đọc được đề trong vùng khoanh.');
+        const {calculateBoardExercise, readExerciseResult, showExerciseItems}=await import('./exercise-result.js');
+        if (!stillActive()) return;
+        let local;
+        if (!getPageImage() && problem.length===1 && problem[0].kind==='text') {
+          const [left,top,width,height]=objectBounds(problem[0]);
+          if (left>=x && top>=y && left+width<=x+w && top+height<=y+h) {
+            local=await calculateBoardExercise(problem[0].text, mode);
+          }
+        }
+        if (!stillActive()) return;
+        let items=local ? [local] : [];
+        if (!local) {
+          const {recognizeInk}=await import('./ink-ocr.js?v=exercise-cards');
+          if (!stillActive()) return;
+          items=await readExerciseResult(await recognizeInk(problem, {x,y,w,h}, signal, mode, getPageImage()),mode);
+        }
+        if (!stillActive()) return;
+        if (items.length) {
+          panel.dataset.state='ready';
+          showExerciseItems(results,items,mode);
+        } else {
+          report('Chưa đọc được đề trong vùng khoanh.');
+        }
         return;
       }
+      const {recognizeInk}=await import('./ink-ocr.js?v=exercise-cards');
+      if (!stillActive()) return;
+      const recognized=(await recognizeInk(strokes, {x,y,w,h}, signal)).trim();
+      if (!stillActive()) return;
       if (!recognized || recognized.length>280) {
         message('AI chưa nhận ra nội dung vùng này. Nét viết vẫn còn trên bảng.');
         return;
