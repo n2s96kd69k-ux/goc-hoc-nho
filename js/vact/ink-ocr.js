@@ -1,4 +1,4 @@
-import {requestVactAi} from '../vact-ai-api.js?v=team-check';
+import {requestVactAi} from '../vact-ai-api.js?v=ink-math';
 import {drawObject} from './board-paint.js?v=vact-ruler-length';
 
 function inkCanvas(strokes, {x,y,w,h}) {
@@ -12,7 +12,7 @@ function inkCanvas(strokes, {x,y,w,h}) {
   context.translate(24,24);
   context.scale(scale,scale);
   context.translate(-x,-y);
-  for(const stroke of strokes)drawObject(context,{...stroke,color:'#000000'},false);
+  for(const stroke of strokes)drawObject(context,{...stroke,kind:stroke.kind==='marker'?'pen':stroke.kind,color:'#000000'},false);
   return canvas;
 }
 

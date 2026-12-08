@@ -17,7 +17,7 @@ const errors = {
   'ai-team-redirect': 'TeamSoclo trả về chuyển hướng. Worker đã dừng để bảo vệ khóa.',
   'ai-team-dns': 'Worker không phân giải được tên miền TeamSoclo.',
   'ai-team-tls': 'Worker không thiết lập được kết nối HTTPS với TeamSoclo.',
-  'ai-team-timeout': 'TeamSoclo trả lời quá thời gian chờ. Thử khoanh ít chữ hơn hoặc chọn model khác.',
+  'ai-team-timeout': 'TeamSoclo chưa phản hồi trong 45 giây.',
   'ai-team-connection': 'Worker chưa kết nối được TeamSoclo.',
   'ai-team-credit': 'TeamSoclo báo khóa đã hết hạn mức. Hãy xem số dư của khóa.',
   'ai-team-rate': 'TeamSoclo đang giới hạn tốc độ gọi. Hãy thử lại sau.',

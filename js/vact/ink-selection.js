@@ -1,5 +1,7 @@
 import { objectBounds } from './board-model.js?v=vact-ruler-length';
 
+const inkKinds = new Set(['pen','marker','line']);
+
 export const inkControls = `
   <div class="vact-ink-menu paper" hidden>
     <button type="button" class="btn btn-soft btn-sm" data-ink-convert aria-describedby="vact-ink-ai-note">Chuyển thành chữ</button>
@@ -25,7 +27,7 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     if(!rect)return;
     const [x,y,w,h]=rect;
     original=getBoard();
-    strokes=original.objects.filter(item=>item.kind==='pen' &&
+    strokes=original.objects.filter(item=>inkKinds.has(item.kind) &&
       item.points.every(([px,py])=>px>=x && px<=x+w && py>=y && py<=y+h));
     if(!strokes.length) {reset();message('Khoanh trọn các nét bút muốn chuyển thành chữ.');}
   }
@@ -54,11 +56,11 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     const w=Math.max(...bounds.map(([left,,width])=>left+width))-x;
     const h=Math.max(...bounds.map(([,top,,height])=>top+height))-y;
     try {
-      const {recognizeInk}=await import('./ink-ocr.js?v=team-check');
+      const {recognizeInk}=await import('./ink-ocr.js?v=ink-math');
       const recognized=(await recognizeInk(strokes, {x,y,w,h}, signal)).trim();
       if(signal.aborted || current!==generation || original!==getBoard())return;
       if (!recognized || recognized.length>280) {
-        message('Chưa đọc được vùng này. Hãy khoanh ít chữ hơn hoặc viết rõ nét hơn.');
+        message('AI chưa nhận ra nội dung vùng này. Nét viết vẫn còn trên bảng.');
         return;
       }
       const first=strokes[0], size=Math.max(4,first.size);

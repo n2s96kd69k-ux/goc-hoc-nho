@@ -390,7 +390,7 @@ const fixtureCloud=role=>`
   await page.mouse.up();
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
   await drawButton('Chuyển thành chữ').click();
-  await bench.locator('[data-board-status]').filter({hasText:'Chưa đọc được vùng này'}).waitFor();
+  await bench.locator('[data-board-status]').filter({hasText:'AI chưa nhận ra nội dung vùng này'}).waitFor();
   assert.equal((await savedBoard()).objects[0].kind,'pen');
   await surfaceCanvas.click({button:'right',position:{x:80,y:60}});
   await drawButton('Chuyển thành chữ').click();

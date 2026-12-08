@@ -1,6 +1,6 @@
 import { listAnnouncements, publishAnnouncement, deleteAnnouncement } from '../admin/announcements.js';
 import { renderVactAdmin } from '../admin/vact.js?v=vact-format-2';
-import { renderVactAiAdmin } from '../admin/vact-ai.js?v=team-check';
+import { renderVactAiAdmin } from '../admin/vact-ai.js?v=ink-math';
 import { requireAdmin, getCurrentUser, getAccountAccess, OWNER_UID } from '../cloud.js';
 import { navigate, currentRoute } from '../router.js';
 import { escapeHtml as esc } from '../utils.js';
