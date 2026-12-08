@@ -29,3 +29,7 @@ Có thể thêm Production Secret `VACT_OPENAI_API_KEY` với khóa OpenAI và t
 ### Nhận dạng theo tọa độ nét bút với MyScript
 
 Triển khai Worker mới. Vào **Quản lý → AI nhận dạng chữ**, chọn **MyScript / Nét bút**, nhập **Application Key** và **HMAC Key** từ [MyScript Cloud](https://cloud.myscript.com/), lưu khóa rồi chọn MyScript ở mục **AI đang dùng**. Mỗi lần bấm **Chuyển thành chữ**, web gửi các tọa độ đã khoanh theo thứ tự nét. Worker gọi MyScript với cấu hình tiếng Việt và cùng hạn mức nhận dạng hiện có. Tài khoản MyScript cần quyền gọi API nhận dạng. [Tài liệu MyScript](https://developer.myscript.com/docs/cloud/4.5/rest/new-api/)
+
+### Dùng khóa TeamSoclo
+
+Triển khai Worker mới, mở **Quản lý → AI nhận dạng chữ**, chọn **TeamSoclo / GPT**, chọn model và nhập khóa do TeamSoclo cấp. Lưu khóa rồi chọn TeamSoclo ở mục **AI đang dùng** và bấm **Áp dụng**. Worker gửi ảnh vùng nét bút tới `https://gpt.teamsoclo.site/v1/responses`. Danh sách loại trừ model tạo ảnh. Khả năng nhận ảnh phụ thuộc model và gói bên bán.

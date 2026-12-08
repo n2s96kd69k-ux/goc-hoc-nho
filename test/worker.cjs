@@ -66,6 +66,16 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    const stored = docs.get(decodeURIComponent(pathname.slice('/v1/'.length)));
    return stored ? Response.json({fields:encode(stored).mapValue.fields}) : new Response(null,{status:404});
   }
+  if (hostname === 'gpt.teamsoclo.site') {
+   calls++;
+   assert.equal(pathname,'/v1/responses');
+   assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
+   assert.equal(options.redirect,'error');
+   assert.equal(body.model,'gpt-5.6-luna');
+   assert.equal(body.store,false);
+   assert.deepEqual(body.input[0].content,[{type:'input_image',image_url:'data:image/png;base64,'+image.toString('base64')}]);
+   return Response.json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'{"readable":true,"text":"Tiếng Việt"}'}]}]});
+  }
   if (hostname === 'cloud.myscript.com') {
    calls++;
    assert.equal(pathname,'/api/v4.0/iink/recognize');
@@ -169,6 +179,15 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(calls,11);
   assert.equal((await (await sendStrokes([[[4,2],[7,5]]])).json()).result.text,'Góc Học Nhỏ');
   assert.equal(calls,12);
+  const gateway = {action:'save-key',provider:'teamsoclo',apiKey:'teamsoclo-test-key'};
+  assert.equal((await settings({...gateway,model:'gpt-image-2'})).status,400);
+  const gatewaySave = await settings({...gateway,model:'gpt-5.6-luna'});
+  assert.equal(gatewaySave.status,200);
+  assert.ok(!(await gatewaySave.text()).includes(gateway.apiKey));
+  assert.equal((await settings({action:'activate',provider:'teamsoclo'})).status,200);
+  assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'image');
+  assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Tiếng Việt');
+  assert.equal(calls,13);
  } finally {
   global.fetch = original;
  }

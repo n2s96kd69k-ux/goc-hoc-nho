@@ -54,7 +54,7 @@ export function bindInkSelection(stage,{getBoard,replace,message,onOpen},signal)
     const w=Math.max(...bounds.map(([left,,width])=>left+width))-x;
     const h=Math.max(...bounds.map(([,top,,height])=>top+height))-y;
     try {
-      const {recognizeInk}=await import('./ink-ocr.js?v=ink-strokes');
+      const {recognizeInk}=await import('./ink-ocr.js?v=teamsoclo');
       const recognized=(await recognizeInk(strokes, {x,y,w,h}, signal)).trim();
       if(signal.aborted || current!==generation || original!==getBoard())return;
       if (!recognized || recognized.length>280) {

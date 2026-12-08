@@ -563,7 +563,9 @@ async function readDocument(env, path) {
 }
 
 
+const teamModels = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-luna', 'gpt-6.2-sol'];
 const aiProviders = {
+  teamsoclo: {url: 'https://gpt.teamsoclo.site/v1/responses'},
   myscript: {url: 'https://cloud.myscript.com/api/v4.0/iink/recognize'},
   openai: {model: 'gpt-4.1-mini', url: 'https://api.openai.com/v1/chat/completions'},
   claude: {model: 'claude-sonnet-4-6', url: 'https://api.anthropic.com/v1/messages'},
@@ -726,12 +728,14 @@ async function aiSettings(request, env, master) {
   }
   if (!master) throw Error('ai-config-key');
   if (request.headers.get('Content-Type') !== 'application/json') throw Error('invalid-request');
-  const {action, provider, apiKey, hmacKey} = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
+  const {action, provider, apiKey, hmacKey, model} = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
   if (!['save-key', 'remove-key', 'activate'].includes(action)) throw Error('invalid-request');
   if (!Object.hasOwn(aiProviders, provider) && !(action === 'activate' && provider === null)) throw Error('invalid-request');
   const validKey = key => typeof key === 'string' && /^[!-~]{12,512}$/.test(key);
   if (action === 'save-key' && (!validKey(apiKey) || (provider === 'myscript' && !validKey(hmacKey)))) throw Error('ai-invalid-key');
-  const secret = provider === 'myscript' ? JSON.stringify([apiKey, hmacKey]) : apiKey;
+  if (action === 'save-key' && provider === 'teamsoclo' && !teamModels.includes(model)) throw Error('ai-invalid-model');
+  const secret = provider === 'myscript' ? JSON.stringify([apiKey, hmacKey])
+    : provider === 'teamsoclo' ? JSON.stringify([apiKey, model]) : apiKey;
   const sealed = action === 'save-key' ? await aiSeal(master, provider, secret) : null;
   const db = firestore(env);
   const ref = db.doc(aiConfigPath);
@@ -781,6 +785,7 @@ async function aiReserve(env, uid, master, directKey, useStrokes) {
 }
 
 async function aiTranscribe(provider, key, image) {
+  if (provider === 'teamsoclo') return aiTeamText(key, image);
   const {model, url} = aiProviders[provider];
   const isClaude = provider === 'claude';
   const png = aiBase64(image);
@@ -818,6 +823,32 @@ async function aiTranscribe(provider, key, image) {
   const raw = isClaude
     ? data?.content?.find(block => block.type === 'text')?.text
     : data?.choices?.[0]?.message?.content;
+  return aiReadText(raw);
+}
+
+async function aiTeamText(credentials, image) {
+  const [key, model] = JSON.parse(credentials);
+  if (!teamModels.includes(model)) throw Error('ai-invalid-model');
+  const response = await fetch(aiProviders.teamsoclo.url, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(14000),
+    headers: {Authorization:'Bearer ' + key, 'Content-Type':'application/json'},
+    body: JSON.stringify({
+      model, store: false, max_output_tokens: 512, instructions: aiPrompt + ' Output only the JSON object.',
+      input: [{role:'user', content:[{type:'input_image', image_url:'data:image/png;base64,' + aiBase64(image)}]}],
+    }),
+  }).catch(() => { throw Error('ai-unavailable'); });
+  if ([401,403].includes(response.status)) throw Error('ai-provider-key');
+  if ([400,404,422].includes(response.status)) throw Error('ai-model-image');
+  if (!response.ok) throw Error('ai-unavailable');
+  const data = await response.json().catch(() => null);
+  if (data?.status && data.status !== 'completed') return '';
+  const raw = data?.output_text ?? data?.output?.filter(item => item.type === 'message')
+    .flatMap(item => item.content || []).filter(item => item.type === 'output_text')
+    .map(item => item.text).join('');
+  return aiReadText(raw);
+}
+
+function aiReadText(raw) {
   let output;
   try { output = JSON.parse(raw); } catch { return ''; }
   const value = typeof output?.text === 'string' ? output.text.trim() : '';
@@ -827,7 +858,7 @@ async function aiTranscribe(provider, key, image) {
 const aiErrors = {
   'invalid-request': 400, 'ai-invalid-key': 400, 'ai-key-missing': 400,
   'unauthenticated': 401, 'access-denied': 403, 'owner-required': 403,
-  'ai-invalid-strokes': 400, 'ai-input-changed': 409, 'request-too-large': 413, 'ai-invalid-image': 415, 'ai-limit': 429,
+  'ai-invalid-model': 400, 'ai-model-image': 502, 'ai-invalid-strokes': 400, 'ai-input-changed': 409, 'request-too-large': 413, 'ai-invalid-image': 415, 'ai-limit': 429,
   'ai-provider-key': 502, 'ai-unavailable': 502,
   'ai-disabled': 503, 'ai-config-key': 503, 'configuration-error': 503, 'database-error': 503, 'service-auth-failed': 503,
 };

@@ -1,7 +1,8 @@
 import {confirmDialog} from '../components/modal.js';
-import {requestVactAi} from '../vact-ai-api.js';
+import {requestVactAi} from '../vact-ai-api.js?v=teamsoclo';
 
-const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI', myscript: 'MyScript / Nét bút'};
+const teamModels = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-luna', 'gpt-6.2-sol'];
+const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI', myscript: 'MyScript / Nét bút', teamsoclo: 'TeamSoclo / GPT'};
 const options = Object.entries(providers).map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
 
 export function renderVactAiAdmin(view, alive) {
@@ -21,6 +22,7 @@ export function renderVactAiAdmin(view, alive) {
       <form class="admin-form" data-ai-key autocomplete="off">
         <label>Nhà cung cấp<select name="provider">${options}</select></label>
         <label>Khóa API<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" maxlength="512" required></label>
+        <div data-ai-model hidden><label>Model TeamSoclo<select name="model">${teamModels.map(model => `<option value="${model}">${model}</option>`).join('')}</select></label></div>
         <div data-ai-hmac hidden><label>Khóa HMAC của MyScript<input name="hmacKey" type="password" autocomplete="new-password" spellcheck="false" maxlength="512"></label></div>
         <div class="admin-toolbar">
           <button class="admin-button" type="submit">Lưu khóa</button>
@@ -40,6 +42,9 @@ export function renderVactAiAdmin(view, alive) {
   function paint() {
     const disabled = pending || !state?.ready;
     for (const element of [...activeForm.elements, ...keyForm.elements]) element.disabled = disabled;
+    const isTeamSoclo = keyForm.elements.provider.value === 'teamsoclo';
+    keyForm.querySelector('[data-ai-model]').hidden = !isTeamSoclo;
+    keyForm.elements.model.disabled = disabled || !isTeamSoclo;
     const needsHmac = keyForm.elements.provider.value === 'myscript';
     keyForm.querySelector('[data-ai-hmac]').hidden = !needsHmac;
     keyForm.elements.hmacKey.required = needsHmac;
@@ -87,6 +92,7 @@ export function renderVactAiAdmin(view, alive) {
     const {apiKey, hmacKey, provider} = keyForm.elements;
     const key = apiKey.value.trim();
     const credentials = {apiKey: key};
+    if (provider.value === 'teamsoclo') credentials.model = keyForm.elements.model.value;
     if (provider.value === 'myscript') credentials.hmacKey = hmacKey.value.trim();
     apiKey.value = hmacKey.value = '';
     update({action: 'save-key', provider: provider.value, ...credentials}, 'Đã lưu khóa API.');
