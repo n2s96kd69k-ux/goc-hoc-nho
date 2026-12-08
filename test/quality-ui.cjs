@@ -599,12 +599,30 @@ const fixtureCloud=role=>`
   await bench.locator('[data-doc-file]').setInputFiles({name:'vact-test.pdf',mimeType:'application/pdf',buffer:Buffer.from(sourcePdf)});
   try { await page.locator('#vact-workbench[data-document-open]').waitFor({timeout:45000}); }
   catch (error) {throw new Error(`PDF import failed: ${await page.locator('[data-board-status]').textContent()}`,{cause:error});}
-  assert.equal(await bench.locator('.vact-document-tools').evaluate(group=>{
-    const importer=group.querySelector('[data-doc-import]');
-    const pages=group.querySelector('[data-doc-pages]');
-    return importer.scrollWidth<=importer.clientWidth &&
-      importer.getBoundingClientRect().right<pages.getBoundingClientRect().left;
+  for (const width of [1920,1280,390,320]) {
+    await page.setViewportSize({width,height:720});
+    assert.equal(await bench.locator('.vact-board-toolbar').evaluate(toolbar=>{
+      const title=toolbar.querySelector('h1').getBoundingClientRect();
+      const importer=toolbar.querySelector('[data-doc-import]');
+      const upload=importer.getBoundingClientRect();
+      const pages=toolbar.querySelector('[data-doc-pages]');
+      const pageButton=pages.getBoundingClientRect();
+      const drawing=toolbar.querySelector('.vact-board-controls').getBoundingClientRect();
+      return importer.scrollWidth<=importer.clientWidth && pages.scrollWidth<=pages.clientWidth &&
+        upload.right<pageButton.left && upload.top===pageButton.top &&
+        upload.top<=title.bottom && title.top<=upload.bottom &&
+        upload.bottom<=drawing.top && pageButton.right<=toolbar.getBoundingClientRect().right &&
+        document.documentElement.scrollWidth<=innerWidth;
+    }),true,`PDF actions fit above drawing controls at ${width}px`);
+  }
+  await docToggle.click();
+  await docPanel.getByRole('button',{name:'Trang 1',exact:true}).waitFor();
+  assert.equal(await docPanel.evaluate(panel=>{
+    const box=panel.getBoundingClientRect();
+    return box.left>=0 && box.right<=innerWidth;
   }),true);
+  await docPanel.getByRole('button',{name:'Đóng danh sách trang',exact:true}).click();
+  await page.setViewportSize({width:1280,height:720});
   const oldZoom=await bench.locator('[data-reset-view]').textContent();
   await drawButton('Vừa ngang').click();
   assert.ok(parseInt(await bench.locator('[data-reset-view]').textContent(),10)>parseInt(oldZoom,10));

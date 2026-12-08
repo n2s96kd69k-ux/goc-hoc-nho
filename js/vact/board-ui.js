@@ -46,7 +46,9 @@ export const boardToolbar = `
     ${action('export','Tải ảnh PNG')}
     ${action('fullscreen','Toàn màn hình')}
     ${action('settings','Cài đặt bảng','aria-expanded="false" aria-controls="vact-board-settings"')}
-  </div>
+  </div>`;
+
+export const documentToolbar = `
   <div class="vact-board-group vact-document-tools" role="group" aria-label="Tài liệu V-ACT">
     <button type="button" class="vact-document-shortcut" data-doc-import>Nhập tài liệu</button>
     <div class="vact-catalog-anchor">

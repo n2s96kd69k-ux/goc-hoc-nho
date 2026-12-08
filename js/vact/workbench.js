@@ -1,4 +1,4 @@
-import { boardSurface, boardToolbar } from './board-ui.js?v=exercise-cards';
+import { boardSurface, boardToolbar, documentToolbar } from './board-ui.js?v=document-header';
 import { bindWhiteboard } from './whiteboard.js?v=exercise-cards';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
@@ -85,12 +85,13 @@ export const workbench = catalog => `
   <section class="vact-workbench" id="vact-workbench" aria-labelledby="vact-workbench-title">
     <div class="paper vact-board-toolbar">
       <h1 id="vact-workbench-title" tabindex="-1">Bảng nháp</h1>
-      <div class="vact-board-controls">${boardToolbar}</div>
       <div class="vact-board-group vact-tools" role="group" aria-label="Công cụ bàn nháp">
         <button type="button" class="vact-shortcut" data-tool="note" aria-controls="vact-note" aria-expanded="false">Ghi chú</button>
         <button type="button" class="vact-shortcut" data-tool="calculator" aria-controls="vact-calculator" aria-expanded="false">Máy tính</button>
         ${catalog}
       </div>
+      ${documentToolbar}
+      <div class="vact-board-controls">${boardToolbar}</div>
     </div>
     ${boardSurface(panels)}
     <article class="paper vact-detail" id="vact-detail" aria-labelledby="vact-detail-title" hidden></article>
