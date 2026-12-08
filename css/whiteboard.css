@@ -36,8 +36,8 @@
 .vact-board-swatch[aria-pressed="true"] { outline: 2px solid var(--brown); outline-offset: 1px; }
 /* The three shortcuts stay together when the toolbar wraps. */
 .vact-board-toolbar .vact-tools { grid-area: shortcuts; justify-content: flex-end; justify-self: end; margin: 0; gap: 5px; }
-.vact-board-toolbar .vact-catalog-anchor { position: static; }
-.vact-board-toolbar .vact-catalog { top: 8px; inset-inline-end: 10px; max-width: calc(100% - 20px); }
+.vact-document-tools .vact-catalog-anchor { position: static; }
+.vact-board-toolbar .vact-document-pages { top: 8px; inset-inline-end: 10px; max-width: calc(100% - 20px); }
 .vact-board-group.vact-tools :is(.vact-shortcut,.vact-catalog-toggle) {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   width: auto; min-height: 34px; padding: 4px 8px;
@@ -112,7 +112,7 @@
     grid-template-columns: minmax(0,1fr) auto;
     grid-template-areas: "title documents" "shortcuts shortcuts" "drawing drawing";
   }
-  .vact-board-toolbar .vact-catalog { top: 6px; inset-inline-end: 6px; max-width: calc(100% - 12px); }
+  .vact-board-toolbar .vact-document-pages { top: 6px; inset-inline-end: 6px; max-width: calc(100% - 12px); }
 }
 @media (max-width: 768px) {
   .vact-board-toolbar { padding: 6px; gap: 4px; }
