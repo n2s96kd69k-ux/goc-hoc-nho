@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {readFile} from 'node:fs/promises';
+import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {resolve, extname} from 'node:path';
 import {chromium} from 'playwright';
@@ -174,7 +176,7 @@ try {
   await page.getByRole('heading',{name:'Huấn luyện AI',exact:true}).waitFor();
   await notice('Đề nghiên cứu giao diện');
   await click('Phòng thực nghiệm');
-  await notice('Chưa triển khai.');
+  await page.getByRole('heading',{name:'Phòng thực nghiệm',exact:true}).waitFor();
 
   await page.goto(address+'/#/research');
   await notice('Đề nghiên cứu giao diện');
@@ -216,6 +218,50 @@ try {
   await notice('Nghiên cứu tổng hai số');
   await notice('Sẵn sàng thực nghiệm');
   console.log('PASS: phase 2 browser selects real phase 1 source, previews, imports 3 stages and reloads');
+  await click('Kho phương pháp');
+  await click('Tạo bản ghi');
+  const methodForm=activeDialogs().last();
+  await methodForm.getByLabel('Tên phương pháp').fill('Phương pháp rút gọn Q3');
+  await click('Lưu bản ghi',methodForm);
+  await notice('Phương pháp rút gọn Q3');
+  await click('Phòng thực nghiệm');
+  await page.getByRole('heading',{name:'Phòng thực nghiệm',exact:true}).waitFor();
+  await click('Tạo thực nghiệm');
+  const experiment=page.getByRole('dialog',{name:'Tạo thực nghiệm',exact:true});
+  await experiment.getByLabel('Chọn phương pháp',{exact:true}).selectOption({label:'Phương pháp rút gọn Q3 · v1'});
+  await experiment.getByLabel('Công thức cần kiểm tra').fill('x*x/x');
+  await experiment.getByLabel('Biểu thức gốc hoặc đối chứng độc lập').fill('x');
+  await experiment.getByRole('checkbox',{name:'special',exact:true}).check();
+  await click('Lưu nháp',experiment);
+  const job=page.getByRole('dialog',{name:'Phương pháp rút gọn Q3 · v1'});
+  await click('Xếp lịch',job);
+  const savedPackage=page.waitForEvent('download');
+  await click('Tải gói JSON',job);
+  const downloaded=await savedPackage;
+  const tmp=await mkdtemp(resolve(tmpdir(),'ghn-phase3-'));
+  try {
+    const report=resolve(tmp,'bao-cao.json');
+    execFileSync(process.env.RESEARCH_PYTHON||'python3',['-m','research_engine','run',await downloaded.path(),
+      '--output',report],{cwd:root,timeout:40000});
+    await click('Xem tiến độ từ checkpoint',job);
+    const progress=page.getByRole('dialog',{name:'Tiến độ Python cục bộ'});
+    await progress.getByLabel('Checkpoint cục bộ').setInputFiles(resolve(tmp,'bao-cao.checkpoint.json'));
+    await progress.getByText('10 / 10',{exact:true}).waitFor();
+    await click('Đóng',progress);
+    await click('Nhập báo cáo',job);
+    const reportForm=page.getByRole('dialog',{name:'Nhập báo cáo Python'});
+    await reportForm.getByLabel('Tệp báo cáo JSON').setInputFiles(report);
+    await click('Kiểm tra và lưu',reportForm);
+    await job.getByText('Phản ví dụ 1', {exact:false}).waitFor();
+    await click('Đề nghị nghiên cứu lại',job);
+    const handoff=page.getByRole('dialog',{name:'Chuyển lại Bước 2'});
+    await click('Lưu đề nghị',handoff);
+    await job.getByText('Đã lưu đề nghị.',{exact:true}).waitFor();
+    await click('Đóng',job);
+    await click('Nghiên cứu lại');
+    await page.locator('[data-lab-body] li').filter({hasText:'WAITING'}).waitFor();
+  } finally {await rm(tmp,{recursive:true,force:true});}
+  console.log('PASS: phase 3 browser exports real package, runs Python, imports a counterexample and requests revision');
   await click('Kho đề thi');
   await page.setViewportSize({width:320,height:740});
   await notice('Đề nghiên cứu giao diện');

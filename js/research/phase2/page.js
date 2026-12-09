@@ -40,6 +40,12 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
   const store=phase2Store();
   let token=0;
   const view=views[section];
+  if(view==='experiments') {
+    container.innerHTML='<p role="status">Đang tải Phòng thực nghiệm…</p>';
+    void import('../phase3/page.js').then(({mountLab})=>{if(alive())mountLab(container,dialogs,{alive});})
+      .catch(error=>{if(alive())container.textContent=error.message;});
+    return;
+  }
   const heading=view?labels[view]||'Nhà cung cấp AI':'Tổng quan nghiên cứu V-ACT';
   container.innerHTML='<section class="research-panel"><h2>'+esc(heading)+'</h2><div data-phase2-body></div><p data-phase2-status role="status"></p></section>';
   const body=container.querySelector('[data-phase2-body]'), notice=container.querySelector('[data-phase2-status]');
@@ -104,6 +110,28 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       block('Phiên bản phương pháp',row.methodVersion)+block('Xác minh',row.verificationStatus?'Đề xuất, chờ kiểm chứng':'')+
       (kind==='knowledge'?'<div data-math class="research-math"></div>':''));
     if(kind==='knowledge')void renderMath(node.querySelector('[data-math]'),row.formula);
+    if(kind==='methods') {
+      const link=document.createElement('button');
+      link.type='button';
+      link.className='btn btn-soft btn-sm';
+      link.textContent='Xem đề nghị nghiên cứu lại';
+      node.querySelector('.research-dialog-body').append(link);
+      link.onclick=async()=>{
+        try {
+          const {experimentStore}=await import('../phase3/store.js');
+          const found=await experimentStore().feedbackFor(row.id);
+          const details=dialog(dialogs,'Phản hồi thực nghiệm',found.rows.length?
+            '<pre class="research-text">'+esc(JSON.stringify(found.rows,null,2))+'</pre>':
+            '<p>Chưa có đề nghị nghiên cứu lại.</p>');
+          if(found.rows.length) {
+            const download=document.createElement('button');
+            download.type='button';download.className='btn btn-soft';download.textContent='Tải phản hồi JSON';
+            download.onclick=()=>saveJson(found.rows,'phan-hoi-thuc-nghiem');
+            details.querySelector('.research-dialog-body').append(download);
+          }
+        } catch(error){status(node.querySelector('.research-status'),error.message,true);}
+      };
+    }
   }
   async function makeTask() {
     const groups=await store.page('groups');
@@ -239,7 +267,6 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
     if(run!==token||!alive())return;
     body.innerHTML=(kind==='tasks'&&view!=='review'?actions(button('Tạo nhiệm vụ','create')):
       ['groups','knowledge','methods'].includes(kind)?actions(button('Tạo bản ghi','new')):'')+
-      (kind==='experiments'?'<p>Chỉ chuẩn bị dữ liệu. Bộ chạy thực nghiệm</p><p>Chưa triển khai.</p>':'')+
       '<ul class="research-list" data-phase2-rows></ul>'+button('Trang sau','more',rows.cursor?'':'hidden');
     const lookup=new Map(), list=body.querySelector('[data-phase2-rows]');
     function append(items) {

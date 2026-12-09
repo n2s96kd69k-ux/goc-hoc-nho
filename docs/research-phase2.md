@@ -9,7 +9,7 @@ Quản trị viên có thể vào mục **Nghiên Cứu** hoặc **Quản lý �
 3. Tạo nhiệm vụ, xem trước dữ liệu rồi đưa vào hàng đợi và bấm **Bắt đầu nghiên cứu**. Mỗi lô có từ một đến bốn câu và một trạng thái riêng. Nhiệm vụ có tối đa 60 câu và ba lượt. Tập Holdout và Validation nằm ngoài quy trình này.
 4. Với chế độ thủ công, mở gói của vai trò hiện tại, dùng phiên Claude riêng và nhập kết quả JSON. Khi câu phụ thuộc ảnh, tải bản ảnh từ phần xem gói và đính kèm trong phiên phù hợp. Phiên giải độc lập dùng đề gốc. Phiên phản biện nhận hai kết quả trước và nguồn đáp án. Chỉ xuất gói khi có quyền sử dụng tài liệu với nhà cung cấp bên ngoài.
 5. Xem kết quả trong nhiệm vụ hoặc trung tâm phản biện. Lưu đề xuất vào kho kiến thức hoặc phương pháp, rồi chỉnh sửa để tạo phiên bản. Mọi bản ghi ở trạng thái **Đề xuất**. AI Tutor không đọc kho này.
-6. Khi phản biện đề nghị thực nghiệm, mở phương pháp đã lưu và bấm **Đưa vào hàng đợi**. Điền công thức, biến, miền, điều kiện, trường hợp biên, phản ví dụ, đối chứng, số mẫu và tiêu chí. Hàng đợi chỉ lưu đầu vào theo phiên bản phương pháp.
+6. Khi phản biện đề nghị thực nghiệm, mở phương pháp đã lưu và bấm **Đưa vào hàng đợi**. Điền công thức, biến, miền, điều kiện, trường hợp biên, phản ví dụ, đối chứng, số mẫu và tiêu chí. Hàng đợi lưu đầu vào theo phiên bản phương pháp để [Phòng thực nghiệm Bước 3](research-phase3.md) sử dụng.
 
 ## Dữ liệu và chi phí
 

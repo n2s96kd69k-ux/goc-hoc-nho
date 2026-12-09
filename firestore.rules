@@ -578,6 +578,108 @@ service cloud.firestore {
       allow read, create: if admin() && kind in ['tasks', 'groups', 'knowledge', 'methods', 'experiments'];
     }
 
+    // Bước 3: thực nghiệm cục bộ. Báo cáo cục bộ luôn có nguồn chưa xác thực.
+    function labJob(id) {
+      return /databases/$(database)/documents/research/phase3/jobs/$(id);
+    }
+    function labReport(id) {
+      return /databases/$(database)/documents/research/phase3/reports/$(id);
+    }
+    function labMethod(value) {
+      let methodPath = /databases/$(database)/documents/research/phase2/methods/$(value.methodId);
+      let versionId = string(value.methodVersion);
+      let historyPath = /databases/$(database)/documents/research/phase2/methods/$(value.methodId)/versions/$(versionId);
+      return value.methodVersion is int && value.methodVersion > 0
+        && ((exists(methodPath) && get(methodPath).data.version == value.methodVersion)
+          || (exists(historyPath) && get(historyPath).data.version == value.methodVersion));
+    }
+    function labTransition(before, after, id) {
+      let prev = before.status;
+      let next = after.status;
+      let receipt = getAfter(labReport(id));
+      return (after.outcome == before.outcome && after.reportChecksum == before.reportChecksum && (
+          (prev == 'DRAFT' && next in ['QUEUED','CANCELLED'])
+          || (prev in ['QUEUED','PAUSED'] && next in ['RUNNING','CANCELLED'])
+          || (prev == 'RUNNING' && next in ['PAUSED','CANCELLED'])))
+        || (prev in ['QUEUED','RUNNING','PAUSED','CANCELLED'] && before.reportChecksum == ''
+          && existsAfter(labReport(id)) && receipt.data.checksum == after.reportChecksum
+          && receipt.data.outcome == after.outcome
+          && ((next == 'COMPLETED' && prev != 'CANCELLED' && after.outcome != 'CANCELLED')
+            || (next == 'CANCELLED' && after.outcome == 'CANCELLED')));
+    }
+    function labQuota(uid) {
+      return /databases/$(database)/documents/research/phase3/quotas/$(uid);
+    }
+    match /research/phase3/quotas/{uid} {
+      allow create, update: if admin() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['lastJob','at']) && request.resource.data.at == request.time
+        && (!exists(labQuota(uid)) || request.time >= resource.data.at + duration.value(2,'s'))
+        && getAfter(labJob(request.resource.data.lastJob)).data.actor == uid
+        && getAfter(labJob(request.resource.data.lastJob)).data.status == 'DRAFT';
+    }
+    match /research/phase3/jobs/{id} {
+      allow read: if admin();
+      allow create: if admin() && id.matches('^[a-zA-Z0-9_-]{1,100}$')
+        && request.resource.data.keys().hasOnly(['methodId','methodVersion','methodContentHash','packageChecksum',
+          'referenceSolverVersion','problemTypeId','topicId','title','variables','sampleCount','randomSeed','testStrategies',
+          'minEvaluated','minPassRate','schemaVersion','package','queueId','status','outcome','reportChecksum',
+          'createdAt','updatedAt','actor'])
+        && request.resource.data.actor == request.auth.uid
+        && request.resource.data.schemaVersion == 1 && request.resource.data.status == 'DRAFT'
+        && request.resource.data.outcome == '' && request.resource.data.reportChecksum == ''
+        && request.resource.data.sampleCount is int && request.resource.data.sampleCount > 0
+        && request.resource.data.sampleCount <= 20000
+        && request.resource.data.methodContentHash.matches('^[a-f0-9]{64}$')
+        && request.resource.data.packageChecksum.matches('^[a-f0-9]{64}$')
+        && request.resource.data.package.schema == 'ghn-experiment-package/1'
+        && request.resource.data.package.sha256 == request.resource.data.packageChecksum
+        && request.resource.data.package.payload is string && request.resource.data.package.payload.size() <= 500000
+        && labMethod(request.resource.data)
+        && getAfter(labQuota(request.auth.uid)).data.lastJob == id
+        && getAfter(labQuota(request.auth.uid)).data.at == request.time;
+      allow update: if admin() && request.resource.data.actor == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','outcome','reportChecksum','updatedAt','actor'])
+        && labTransition(resource.data,request.resource.data,id);
+    }
+    match /research/phase3/reports/{id} {
+      allow read: if admin();
+      allow create: if admin() && request.resource.data.actor == request.auth.uid
+        && request.resource.data.keys().hasOnly(['jobId','methodId','methodVersion','packageChecksum','methodContentHash',
+          'checksum','payload','source','assurance','outcome','createdAt','actor'])
+        && request.resource.data.jobId == id && request.resource.data.source == 'LOCAL'
+        && request.resource.data.assurance == 'UNVERIFIED' && request.resource.data.checksum.matches('^[a-f0-9]{64}$')
+        && request.resource.data.payload is string && request.resource.data.payload.size() <= 500000
+        && request.resource.data.outcome in ['PASSED','FAILED','INCONCLUSIVE','UNSUPPORTED','CANCELLED','ERROR']
+        && getAfter(labJob(id)).data.reportChecksum == request.resource.data.checksum
+        && getAfter(labJob(id)).data.methodId == request.resource.data.methodId
+        && getAfter(labJob(id)).data.methodVersion == request.resource.data.methodVersion
+        && getAfter(labJob(id)).data.methodContentHash == request.resource.data.methodContentHash
+        && getAfter(labJob(id)).data.packageChecksum == request.resource.data.packageChecksum;
+    }
+    match /research/phase3/{kind}/{id} {
+      allow read: if admin() && kind in ['feedback','reviews','annotations','summaries','logs'];
+      allow create: if admin() && request.resource.data.actor == request.auth.uid && (
+        (kind in ['feedback','reviews'] && request.resource.data.status == 'WAITING'
+          && request.resource.data.assurance == 'UNVERIFIED'
+          && request.resource.data.jobId == id
+          && request.resource.data.notes is string && request.resource.data.notes.size() <= 2000
+          && request.resource.data.examples is list && request.resource.data.examples.size() <= 20
+          && (kind != 'reviews' || request.resource.data.examples.size() == 0)
+          && get(labReport(id)).data.checksum == request.resource.data.reportChecksum
+          && get(labReport(id)).data.methodId == request.resource.data.methodId
+          && get(labReport(id)).data.methodVersion == request.resource.data.methodVersion
+          && get(labReport(id)).data.outcome == (kind == 'feedback' ? 'FAILED' : 'PASSED'))
+        || kind == 'logs');
+      allow create, update: if admin() && request.resource.data.actor == request.auth.uid && (
+        (kind == 'summaries' && getAfter(labJob(request.resource.data.jobId)).data.methodId == id
+          && getAfter(labJob(request.resource.data.jobId)).data.methodVersion == request.resource.data.methodVersion
+          && getAfter(labJob(request.resource.data.jobId)).data.outcome == request.resource.data.outcome)
+        || (kind == 'annotations' && request.resource.data.notes is string && request.resource.data.notes.size() <= 2000
+          && request.resource.data.cause is string && request.resource.data.cause.size() <= 150
+          && request.resource.data.index is int && request.resource.data.index >= 0 && request.resource.data.index < 20
+          && get(labReport(request.resource.data.jobId)).data.checksum == request.resource.data.reportChecksum));
+    }
+
     // ============================================================
     // 14. MẶC ĐỊNH CHẶN CÁC ĐƯỜNG DẪN CHƯA CẤP QUYỀN
     //

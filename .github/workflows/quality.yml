@@ -18,6 +18,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r research_engine/requirements-test.txt
+      - run: python -m pytest -q engine_tests
       - run: npm ci
       - run: npm test
       - run: npm run test:rules
