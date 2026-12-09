@@ -142,3 +142,14 @@ def test_independent_solver_registry():
     for name,candidate,reference,variables,inputs,answer in cases:
         _, expression=prepare(spec(referenceSolverId=name,candidateExpression=candidate,referenceExpression=reference,variables=variables))
         assert compare(solve(name,expression,inputs,variables),answer)[0]
+
+
+def test_dashboard_analysis_counts_all_failures_and_separates_input_types():
+    settings = spec(testStrategies=["exhaustive"], sampleCount=5,
+                    variableDomains={"x": {"min": "-1", "max": "1", "step": "1/2"}})
+    analysis = evaluate_cases(settings, list(generate_cases(settings)))["analysis"]
+    assert analysis == {
+        "integers": {"matches": 2, "mismatches": 1},
+        "fractions": {"matches": 2, "mismatches": 0},
+        "undefined": 1,
+    }

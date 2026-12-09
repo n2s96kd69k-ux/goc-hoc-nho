@@ -45,6 +45,11 @@ class Evaluation:
         self.properties = [Formula(value,set(settings["variables"]) | {"result"},True) for value in settings.get("properties",[])]
         self.out = {**{key:0 for key in COUNT_KEYS}}
         self.coverage = Counter()
+        self.analysis = {
+            "integers": {"matches": 0, "mismatches": 0},
+            "fractions": {"matches": 0, "mismatches": 0},
+            "undefined": 0,
+        }
         self.seen = set()
         self.counterexamples = []
         self.candidate_ns = 0
@@ -99,6 +104,11 @@ class Evaluation:
         self.out[status] += 1
         if status in ("matches","mismatches"):
             self.out["evaluated"] += 1
+            if self.analysis is not None:
+                group = "integers" if all(value.denominator == 1 for value in inputs.values()) else "fractions"
+                self.analysis[group][status] += 1
+                if cause == "candidate-undefined":
+                    self.analysis["undefined"] += 1
         if status not in ("outside","invalid") and cause != "condition-undefined":
             self.out["valid"] += 1
         if status == "inconclusive":
@@ -137,6 +147,7 @@ class Evaluation:
                 outcome = "PASSED"
         return {"outcome":outcome,"counts":self.out, "coverage":dict(self.coverage),
                 "counterexamples":self.counterexamples,"referenceErrors":dict(self.reference_errors),
+                **({"analysis":self.analysis} if self.analysis is not None else {}),
                 "passRate":rate,"benchmark":{"candidateNs":self.candidate_ns,"referenceNs":self.reference_ns,
                     "candidateOperations":self.candidate.operations,"referenceOperations":self.reference.operations if self.reference else None}}
 

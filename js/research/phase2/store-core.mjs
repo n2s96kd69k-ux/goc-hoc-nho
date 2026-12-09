@@ -8,7 +8,7 @@ const kinds=['groups','knowledge','methods','experiments'];
 export const nextAfterResult=(role,result)=>stageNext[role] || (result.decision==='experiment'?'READY_FOR_EXPERIMENT':'NEEDS_REVISION');
 
 export function createPhase2Store(sdk,db,uid) {
-  const {doc,collection,query,orderBy,limit,startAfter,getDocFromServer,getDocsFromServer,getCountFromServer,runTransaction}=sdk;
+  const {doc,collection,query,where,orderBy,limit,startAfter,getDocFromServer,getDocsFromServer,getCountFromServer,runTransaction}=sdk;
   const ref=(...path)=>doc(db,...root,...path);
   const sourceRef=(kind,id)=>doc(db,...source,kind,id);
   const map=snap=>({...snap.data(),id:snap.id});
@@ -166,8 +166,16 @@ export function createPhase2Store(sdk,db,uid) {
     const values=await getDocsFromServer(query(collection(db,...root,kind,id,'versions'),orderBy('version','desc'),limit(25)));
     return values.docs.map(map);
   }
-  const counts=async()=>Object.fromEntries(await Promise.all(
-    ['tasks','groups','knowledge','methods','experiments'].map(async kind=>[kind,
-      (await getCountFromServer(collection(db,...root,kind))).data().count])));
+  const counts=async()=>{
+    const coll=kind=>collection(db,...root,kind);
+    const targets={
+      groups:coll('groups'),
+      methods:coll('methods'),
+      reviewing:query(coll('tasks'),where('status','==','REVIEWING')),
+      waiting:query(coll('experiments'),where('status','==','WAITING')),
+    };
+    return Object.fromEntries(await Promise.all(Object.entries(targets).map(async ([key,target])=>
+      [key,(await getCountFromServer(target)).data().count])));
+  };
   return {get,page,counts,questions,originals,createTasks,mutate,saveRecord,regroup,history};
 }

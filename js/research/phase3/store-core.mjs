@@ -1,4 +1,4 @@
-import {PACKAGE, REPORT, createPackage, unwrap, verifyReport, outcomes} from './protocol.mjs';
+import {PACKAGE, REPORT, createPackage, unwrap, verifyReport, outcomes} from './protocol.mjs?v=workflow';
 
 const root=['research','phase3'];
 const phase2=['research','phase2'];
@@ -99,11 +99,19 @@ export function createExperimentStore(sdk,db,uid) {
       return {...row(job),...patch};
     });
   }
-  async function report(current) {
-    const saved=await get('reports',current.id);
+  async function report(current,record) {
+    const saved=record||await get('reports',current.id);
     if(!saved)return null;
     const file={schema:REPORT,payload:saved.payload,sha256:saved.checksum};
     return {file,result:await verifyReport(file,current)};
+  }
+  async function latestReport() {
+    const result=await getDocsFromServer(query(collection(db,...root,'reports'),orderBy('createdAt','desc'),limit(1)));
+    const saved=result.docs[0];
+    if(!saved)return null;
+    const current=await get('jobs',saved.id);
+    if(!current)throw Error('Không còn tìm thấy thực nghiệm của báo cáo gần nhất.');
+    return {job:current,...await report(current,row(saved))};
   }
   async function transfer(current,kind,notes) {
     if(typeof notes!=='string'||notes.length>2000)throw Error('Ghi chú quá dài.');
@@ -152,7 +160,7 @@ export function createExperimentStore(sdk,db,uid) {
     if(!snapshot.exists())throw Error('Không tìm thấy phương pháp.');
     return row(snapshot);
   };
-  return {get,page,methods,methodCurrent,methodVersions,pending,method,create,transition,importReport,report,transfer,annotate,counts,packageData,
+  return {get,page,methods,methodCurrent,methodVersions,pending,method,create,transition,importReport,report,latestReport,transfer,annotate,counts,packageData,
     logs:jobId=>page('logs',null,[where('jobId','==',jobId)]),
     annotations:jobId=>page('annotations',null,[where('jobId','==',jobId)]),
     byCause:(cause,cursor=null)=>page('annotations',cursor,[where('cause','==',cause)]),

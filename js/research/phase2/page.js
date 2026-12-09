@@ -1,18 +1,25 @@
 import {getCurrentUser} from '../../cloud.js';
 import {escapeHtml as esc} from '../../utils.js';
 import {block,button,dialog,download,field,renderMath,saveButton,saveJson,status,submit} from '../ui.js';
-import {phase2Store} from './store.js';
+import {phase2Store} from './store.js?v=workflow';
 import {researchStore} from '../store.js';
 import {showAssets} from '../editors.js';
-import {states,roles,roleLabels,knowledgeFields,methodFields,experimentFields,promptFor,estimate,eligible,maxResultBytes,splitBatches} from './model.mjs';
+import {formatNumber,researchIcon,researchMetrics,researchRoles,researchWorkflow} from '../layouts.js?v=workflow';
+import {states,roles,knowledgeFields,methodFields,experimentFields,promptFor,estimate,eligible,maxResultBytes,splitBatches} from './model.mjs';
 
-export const phase2Sections=['Nghiên cứu AI','Nhóm dạng bài','Nhiệm vụ nghiên cứu','Kho tri thức','Kho phương pháp',
-  'Kiểm định phương pháp','Phòng thực nghiệm','Cài đặt','Nhật ký hoạt động'];
-const labels={groups:'Nhóm dạng bài',knowledge:'Kho kiến thức nền tảng',methods:'Kho phương pháp giải',
-  experiments:'Hàng đợi thực nghiệm',logs:'Nhật ký nghiên cứu',tasks:'Nhiệm vụ nghiên cứu',review:'Trung tâm phản biện'};
+const labels={groups:'Phân loại kiến thức',knowledge:'Kho kiến thức nền tảng',methods:'Kho phương pháp giải',
+  experiments:'Hàng đợi thực nghiệm',logs:'Lịch sử nghiên cứu',tasks:'Nhiệm vụ nghiên cứu',
+  review:'Phản biện nghiên cứu',settings:'Nhà cung cấp AI'};
+const menu=[
+  ['groups','layers','Quản lý nhóm dạng bài'],
+  ['tasks','task','Tạo và quản lý phiên Claude hoặc nhập thủ công'],
+  ['knowledge','book','Công thức, định nghĩa, lý thuyết'],
+  ['methods','idea','Phương pháp chuẩn và giải nhanh'],
+  ['review','shield','Kiểm tra tính hợp lệ'],
+  ['logs','history','Phiên bản, chi phí và nhật ký'],
+];
 const fields={groups:{subject:'Môn thi',topic:'Chủ đề',foundation:'Kiến thức nền tảng',title:'Dạng bài',variant:'Biến thể',notes:'Ghi chú'},
   knowledge:knowledgeFields,methods:methodFields,experiments:experimentFields};
-const views=[null,'groups','tasks','knowledge','methods','review','experiments','settings','logs'];
 const actions=(...children)=>'<div class="research-actions">'+children.join('')+'</div>';
 const form=html=>'<form class="research-form">'+html+'</form>';
 const full=html=>'<div class="research-wide">'+html+'</div>';
@@ -39,15 +46,15 @@ async function api(action,body) {
 export function mountPhase2(container,dialogs,section,{alive,preselected=[],go}) {
   const store=phase2Store();
   let token=0;
-  const view=views[section];
-  if(view==='experiments') {
-    container.innerHTML='<p role="status">Đang tải Phòng thực nghiệm…</p>';
-    void import('../phase3/page.js').then(({mountLab})=>{if(alive())mountLab(container,dialogs,{alive});})
-      .catch(error=>{if(alive())container.textContent=error.message;});
-    return;
-  }
-  const heading=view?labels[view]||'Nhà cung cấp AI':'Tổng quan nghiên cứu V-ACT';
-  container.innerHTML='<section class="research-panel"><h2>'+esc(heading)+'</h2><div data-phase2-body></div><p data-phase2-status role="status"></p></section>';
+  const view=section==='research'?null:section;
+  const heading=view?labels[view]:'Phòng nghiên cứu V-ACT';
+  container.innerHTML='<section class="research-panel research-center">'+
+    (view?'<button type="button" class="research-back" data-back>← Trung tâm nghiên cứu</button>':'')+
+    '<header class="research-panel-heading"><h2>'+(!view?researchIcon('flask'):'')+esc(heading)+'</h2>'+
+    (!view?'<button type="button" class="btn btn-soft btn-sm" data-settings>Cài đặt</button>':'')+
+    '</header><div data-phase2-body></div><p class="research-status" data-phase2-status role="status"></p></section>';
+  container.querySelector('[data-back]')?.addEventListener('click',()=>go('research'));
+  container.querySelector('[data-settings]')?.addEventListener('click',()=>go('settings'));
   const body=container.querySelector('[data-phase2-body]'), notice=container.querySelector('[data-phase2-status]');
   const show=(message,error=false)=>status(notice,message,error);
   const report=error=>show(error.message||'Không tải được dữ liệu.',true);
@@ -189,15 +196,22 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
     const labels={QUEUED:'Đưa vào hàng đợi',RESEARCHING:'Bắt đầu nghiên cứu',NEEDS_REVISION:'Yêu cầu nghiên cứu lại',
       CANCELLED:'Hủy nhiệm vụ',ARCHIVED:'Lưu trữ'};
     const refresh=async()=>{task=await store.get('tasks',task.id);paint();await renderList();};
-    async function packet() {
+    async function packet(requestedRole) {
       const current=await store.get('tasks',task.id);
       if(!current||current.version!==task.version||current.paused||!roles[current.status])throw Error('Nhiệm vụ đã thay đổi. Hãy tải lại.');
+      const role=roles[current.status];
+      const requested=requestedRole||role;
+      const earlyIndependent=current.mode==='manual'&&role==='researcher'&&requested==='independent';
+      if(requested!==role&&!earlyIndependent)throw Error('Nhiệm vụ chưa đến phiên này.');
       const source=await store.originals(current);
-      return {...promptFor(roles[current.status],source,current.result,current.objective),attachmentIds:[...new Set(source.flatMap(q=>q.attachmentIds))]};
+      return {...promptFor(requested,source,current.result,current.objective),attachmentIds:[...new Set(source.flatMap(q=>q.attachmentIds))]};
     }
     function paint() {
       const role=roles[task.status], canRun=role&&!task.paused, result=task.result||{};
-      target.innerHTML=block('Trạng thái',states[task.status]+(task.paused?' · Tạm dừng':''))+
+      target.innerHTML='<ol class="research-task-roles" aria-label="Các phiên nghiên cứu">'+Object.entries(researchRoles).map(([key,label])=>
+        '<li'+(key===role?' aria-current="step"':'')+'><strong>'+esc(label)+'</strong><small>'+
+        (result[key]?'Đã lưu':key===role?'Đang xử lý':'Chờ')+'</small></li>').join('')+'</ol>'+
+        block('Trạng thái',states[task.status]+(task.paused?' · Tạm dừng':''))+
         block('Lô và phiên bản','Lô '+task.batch+'/'+task.batches+' · Lượt '+task.attempt+' · Bản '+task.version)+
         block('Mục tiêu',task.objective)+block('Ngân sách lô / đã giữ hoặc ghi nhận',dollar(task.budget)+' / '+dollar(task.spent||0))+
         block('Nguồn',task.sources.map(q=>q.id+' v'+q.version).join(', '))+
@@ -205,10 +219,11 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
         actions(...(transitions[task.status]||[]).map(to=>button(labels[to],'state','data-state="'+to+'"')),
           ...((role||task.status==='QUEUED')?[button(task.paused?'Tiếp tục':'Tạm dừng',task.paused?'resume':'pause')]:[]),
           button('Tải lại','reload'),button('Phiên bản','history'))+
-        (canRun?block('Phiên đang chờ',roleLabels[role])+actions(button('Xem gói','preview'),
-          ...(task.mode==='manual'?[button('Xuất gói JSON','json'),button('Xuất prompt','text'),button('Nhập kết quả JSON','import')]:
+        (canRun?block('Phiên đang chờ',researchRoles[role])+actions(button('Xem gói','preview'),
+          ...(task.mode==='manual'?[button('Xuất gói JSON','json'),button('Xuất prompt','text'),
+            ...(role==='researcher'?[button('Xuất prompt giải độc lập','independent-text')]:[]),button('Nhập kết quả JSON','import')]:
             [button('Chạy Claude','paid')]))+'<pre class="research-text" data-packet></pre><div data-original-assets class="research-attachments"></div>':'')+
-        Object.entries(result).map(([key,val])=>'<details><summary>'+esc(roleLabels[key])+'</summary>'+
+        Object.entries(result).map(([key,val])=>'<details><summary>'+esc(researchRoles[key])+'</summary>'+
           '<pre class="research-text">'+esc(JSON.stringify(val,null,2))+'</pre></details>').join('')+
         (result.researcher?actions(button('Lưu kiến thức đề xuất','save-knowledge'),button('Lưu phương pháp đề xuất','save-methods')):'');
     }
@@ -234,8 +249,12 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       preview:async()=>{const data=await packet();target.querySelector('[data-packet]').textContent=data.system+'\n\n'+data.text;await showAssets(researchStore(),target.querySelector('[data-original-assets]'),data.attachmentIds);},
       json:async()=>saveJson({taskId:task.id,role:roles[task.status],...await packet()},'goi-nghien-cuu'),
       text:async()=>{const p=await packet();download(new Blob([p.system+'\n\n'+p.text],{type:'text/plain'}),'prompt-nghien-cuu.txt');},
+      'independent-text':async()=>{
+        const p=await packet('independent');
+        download(new Blob([p.system+'\n\n'+p.text],{type:'text/plain'}),'prompt-giai-doc-lap.txt');
+      },
       import:()=>{
-        const editor=dialog(dialogs,'Nhập kết quả '+roleLabels[roles[task.status]],
+        const editor=dialog(dialogs,'Nhập kết quả '+researchRoles[roles[task.status]],
           '<p>Dán kết quả JSON hoặc chọn tệp. Kết quả được lưu ở trạng thái đề xuất.</p>'+
           form(full('<label><span>Tệp JSON</span><input name="file" type="file" accept=".json,application/json"></label>')+
             field('result','Kết quả JSON','',{type:'textarea',wide:true,max:maxResultBytes})+full(saveButton('Kiểm tra và lưu'))));
@@ -305,14 +324,26 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
     };
   }
   if(!view) {
-    body.innerHTML='<p>Phân tích câu trong tập Research, phản biện qua ba phiên và chuẩn bị dữ liệu thực nghiệm.</p>'+
-      actions(button('Mở nhiệm vụ','tasks'),button('Mở nhóm dạng bài','groups'),button('Mở trung tâm phản biện','review'))+
-      '<div class="research-cards" data-summary role="status">Đang tải thống kê…</div>';
-    void store.counts().then(counts=>{if(alive())body.querySelector('[data-summary]').innerHTML=Object.entries(counts)
-      .map(([key,value])=>'<div><strong>'+value+'</strong><span>'+esc(labels[key])+'</span></div>').join('');}).catch(error=>{
+    body.innerHTML='<div data-summary role="status">Đang tải thống kê…</div>'+
+      '<nav class="research-center-menu" aria-label="Trung tâm nghiên cứu"><h3>Trung tâm nghiên cứu</h3>'+
+      menu.map(([key,icon,description])=>'<button type="button" data-view="'+key+'" aria-label="'+esc(labels[key])+'">'+
+        '<span class="research-menu-icon">'+researchIcon(icon)+'</span><span><strong>'+esc(labels[key])+'</strong><small>'+
+        esc(description)+'</small></span><span class="research-menu-chevron" aria-hidden="true">›</span></button>').join('')+
+      '</nav>'+researchWorkflow();
+    body.addEventListener('click',event=>{
+      const control=event.target.closest('[data-view],[data-flow]');
+      if(!control)return;
+      const destination=control.dataset.view||control.dataset.flow;
+      if(destination==='pending')void go('lab','pending');
+      else void go(destination);
+    });
+    const overviewLabels={groups:'Dạng bài',methods:'Phương pháp',reviewing:'Đang phản biện',waiting:'Chờ thực nghiệm'};
+    void store.counts().then(counts=>{
+      if(alive())body.querySelector('[data-summary]').innerHTML=researchMetrics(
+        Object.entries(overviewLabels).map(([key,label])=>[label,formatNumber(counts[key])]));
+    }).catch(error=>{
       if(alive())status(body.querySelector('[data-summary]'),error.message,true);
     });
-    bind(body,{tasks:()=>go(3),groups:()=>go(2),review:()=>go(6)});
   } else if(view==='settings') {
     body.innerHTML='<p>Chế độ thủ công dùng gói JSON hoặc prompt. Khóa Claude và giới hạn nhà cung cấp được cấu hình trên Worker.</p>'+
       button('Kiểm tra máy chủ','config')+'<pre class="research-text" data-config></pre>';

@@ -117,7 +117,16 @@ export async function verifyReport(file,job) {
       !string(row.detectedAt,100)||!Number.isFinite(Date.parse(row.detectedAt))||
       ['expected','actual','difference'].some(key=>row[key]!==null&&!string(row[key],1280))||
       ['candidateExpression','referenceExpression','applicabilityConditions'].some(key=>!string(row[key],4800))))invalid('Phản ví dụ không hợp lệ.');
-  const expectedKeys=['outcome','counts','coverage','counterexamples','referenceErrors','passRate','benchmark','status','schemaVersion','experimentId','methodId','methodVersion','methodContentHash','packageChecksum','randomSeed','referenceSolverVersion','engineVersion','symbolic','elapsedSeconds','limitations','source','assurance','createdAt'];
+  if(Object.hasOwn(report,'analysis')) {
+    const a=report.analysis;
+    const groups=['integers','fractions'];
+    const keys=['matches','mismatches'];
+    if(!plain(a)||Object.keys(a).length!==3||!integer(a.undefined,0,c.mismatches)||
+      groups.some(key=>!plain(a[key])||Object.keys(a[key]).length!==2||
+        keys.some(metric=>!integer(a[key][metric],0,c[metric])))||
+      keys.some(metric=>a.integers[metric]+a.fractions[metric]!==c[metric]))invalid('Phân tích mẫu không nhất quán.');
+  }
+  const expectedKeys=['outcome','counts','coverage','counterexamples','referenceErrors','analysis','passRate','benchmark','status','schemaVersion','experimentId','methodId','methodVersion','methodContentHash','packageChecksum','randomSeed','referenceSolverVersion','engineVersion','symbolic','elapsedSeconds','limitations','source','assurance','createdAt'];
   if(Object.keys(report).some(key=>!expectedKeys.includes(key)))invalid('Báo cáo chứa trường nằm ngoài schema.');
   if(report.outcome==='PASSED'&&(c.mismatches||c.timeouts||c.evaluated<job.minEvaluated||report.passRate<job.minPassRate||
     job.testStrategies.some(k=>!report.coverage[k])))invalid('Báo cáo không đạt tiêu chí để ghi PASSED.');

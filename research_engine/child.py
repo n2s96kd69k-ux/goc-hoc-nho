@@ -36,6 +36,8 @@ def main():
         out=saved["result"]
         engine.out.update(out["counts"])
         engine.coverage.update(out["coverage"])
+        # Legacy checkpoints have no full breakdown, so omit it when resuming them.
+        engine.analysis = out.get("analysis")
         engine.counterexamples=out["counterexamples"]
         engine.reference_errors.update(out["referenceErrors"])
         engine.seen={tuple((name,Fraction(value)) for name,value in item) for item in saved["seen"]}

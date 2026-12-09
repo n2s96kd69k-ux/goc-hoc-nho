@@ -7,8 +7,11 @@ import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHi
 import {jsonImport, pdfImport} from './import-ui.js';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 
-const sections = ['Kho đề thi','Nghiên cứu AI','Nhóm dạng bài','Nhiệm vụ nghiên cứu','Kho tri thức','Kho phương pháp',
-  'Kiểm định phương pháp','Phòng thực nghiệm','Cài đặt','Nhật ký hoạt động'];
+const researchSteps = [
+  {id:'bank', step:'Bước 1', label:'Kho dữ liệu đề thi'},
+  {id:'research', step:'Bước 2', label:'Nghiên cứu AI'},
+  {id:'lab', step:'Bước 3', label:'Phòng thực nghiệm'},
+];
 const statsLabels = {
   exams:'Bộ đề', questions:'Câu hỏi', withAnswer:'Có đáp án', verified:'Đã xác minh',
   unverified:'Chưa xác minh', duplicates:'Trùng lặp', unclassified:'Chưa phân loại', withMedia:'Có ảnh hoặc bảng',
@@ -51,20 +54,21 @@ export function mountResearch(root, alive, standalone = false) {
   const store = researchStore();
   root.innerHTML = '<section class="research-shell" aria-label="Kho dữ liệu nghiên cứu">' +
     (standalone ? '<header class="research-heading"><h1>Nghiên Cứu</h1></header>' : '') +
-    '<nav class="research-nav" aria-label="Khu vực nghiên cứu">' + sections.map((label,index) =>
-      button(label,'section','data-section="' + index + '" aria-current="' + (index ? 'false' : 'page') + '"')).join('') +
+    '<nav class="research-step-nav" aria-label="Các bước nghiên cứu">'+researchSteps.map(({id,step,label})=>
+      '<button type="button" data-section="'+id+'" aria-label="'+step+' — '+label+'" aria-current="'+(id==='bank'?'step':'false')+'"><small>'+
+      step+'</small><strong>'+label+'</strong></button>').join('')+
     '</nav><p class="research-status" role="status"></p><div data-workspace></div><div data-dialogs></div></section>';
 
   const content = root.querySelector('[data-workspace]');
   const dialogs = root.querySelector('[data-dialogs]');
   const notice = root.querySelector('.research-status');
-  let section = 0, exam = null, examPage = pager(), questionPage = pager(), deletedExams = false, deletedQuestions = false;
+  let section = 'bank', sectionTicket = 0, exam = null, examPage = pager(), questionPage = pager(), deletedExams = false, deletedQuestions = false;
   let examRows = [], questionRows = [], filter = {};
   let examTicket = 0, questionTicket = 0, statsTicket = 0, chooseTicket = 0;
   const selected = new Map();
   const pendingCopies = new Map();
   const valid = () => alive() && root.isConnected && root.contains(content);
-  const rendered = () => valid() && section === 0;
+  const rendered = () => valid() && section === 'bank';
   const show = (message, error) => { if (valid()) status(notice,message,error); };
 
   function workspace() {
@@ -362,7 +366,7 @@ export function mountResearch(root, alive, standalone = false) {
       if (valid()) saveJson(payload,'cau-hoi-nghien-cuu');
     },
     'bulk':bulk,
-    'research-selected':()=>{if(!selected.size)throw Error('Chọn ít nhất một câu trong tập Research.'); switchSection(3);},
+    'research-selected':()=>{if(!selected.size)throw Error('Chọn ít nhất một câu trong tập Research.'); return switchSection('tasks');},
   };
   content.onchange = event => {
     if (!event.target.dataset.pick) return;
@@ -381,25 +385,32 @@ export function mountResearch(root, alive, standalone = false) {
     finally { control.disabled = false; }
   };
 
-  async function switchSection(next) {
+  async function switchSection(next, panel) {
     if (section === next) return;
     section = next;
-    root.querySelectorAll('[data-section]').forEach(control => control.setAttribute('aria-current',Number(control.dataset.section) === next?'page':'false'));
-    dialogs.querySelectorAll('dialog[open]').forEach(node => node.close());
+    const ticket = ++sectionTicket;
+    const step = next==='bank'||next==='lab' ? next : 'research';
+    const isCurrent = () => valid() && ticket===sectionTicket;
+    root.querySelectorAll('[data-section]').forEach(control=>control.setAttribute('aria-current',control.dataset.section===step?'step':'false'));
+    dialogs.querySelectorAll('dialog[open]').forEach(node=>node.close());
     show('');
-    if (section === 0) {workspace();return;}
+    if(next==='bank') {workspace();return;}
     content.innerHTML='<p role="status">Đang tải phần nghiên cứu…</p>';
     try {
-      const {mountPhase2}=await import('./phase2/page.js');
-      if(valid()&&section===next) mountPhase2(content,dialogs,next-1,{alive:()=>valid()&&section===next,
-        preselected:[...selected.values()],go:switchSection});
+      if(next==='lab') {
+        const {mountLab}=await import('./phase3/page.js?v=workflow');
+        if(isCurrent())mountLab(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
+      } else {
+        const {mountPhase2}=await import('./phase2/page.js?v=workflow');
+        if(isCurrent())mountPhase2(content,dialogs,next,{alive:isCurrent,preselected:[...selected.values()],go:switchSection});
+      }
     } catch(error) {
-      if(valid()&&section===next)show(error.message,true);
+      if(isCurrent())show(error.message,true);
     }
   }
-  root.querySelector('.research-nav').onclick = event => {
-    const control = event.target.closest('[data-section]');
-    if(control)void switchSection(Number(control.dataset.section));
+  root.querySelector('.research-step-nav').onclick = event => {
+    const control=event.target.closest('[data-section]');
+    if(control)void switchSection(control.dataset.section);
   };
   workspace();
 }

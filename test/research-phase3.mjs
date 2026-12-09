@@ -11,6 +11,11 @@ test('versioned report validates identity and deliberately remains unverified',a
   const report=reportFor(job);
   const envelopeOK=await envelope(REPORT,report);
   assert.equal((await verifyReport(envelopeOK,job)).assurance,'UNVERIFIED');
+  const analysis={integers:{matches:6,mismatches:0},fractions:{matches:4,mismatches:0},undefined:0};
+  const analyzed=await verifyReport(await envelope(REPORT,{...report,analysis}),job);
+  assert.deepEqual(analyzed.analysis,analysis);
+  await assert.rejects(verifyReport(await envelope(REPORT,{...report,analysis:{...analysis,undefined:1}}),job),
+    /Phân tích mẫu/);
   await assert.rejects(verifyReport({...envelopeOK,payload:envelopeOK.payload+' '},job),/checksum/);
   await assert.rejects(verifyReport(await envelope(REPORT,{...report,methodVersion:3}),job),/phiên bản/);
   await assert.rejects(verifyReport(await envelope(REPORT,{...report,assurance:'VERIFIED'}),job),/Nguồn/);

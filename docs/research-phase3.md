@@ -1,6 +1,6 @@
 # Phòng thực nghiệm Bước 3
 
-Dùng **Nghiên Cứu → Phòng thực nghiệm** hoặc **Quản lý → Huấn luyện AI → Phòng thực nghiệm**. Phòng thực nghiệm lấy phương pháp và phiên bản từ Bước 2. Tác vụ Python chạy trên máy cá nhân với các gói JSON, không cần khóa AI và không gọi API AI.
+Dùng **Nghiên Cứu → Bước 3 — Phòng thực nghiệm** hoặc **Quản lý → Huấn luyện AI → Bước 3 — Phòng thực nghiệm**. Phòng thực nghiệm lấy phương pháp và phiên bản từ Bước 2. Tác vụ Python chạy trên máy cá nhân với các gói JSON, không cần khóa AI và không gọi API AI.
 
 ## Cài và chạy cục bộ
 
@@ -43,6 +43,8 @@ Công thức chỉ được đọc bằng parser giới hạn. Dùng tên biến
 Các chiến lược có seed gồm biên, đặc biệt, đối nghịch, ngẫu nhiên, duyệt hữu hạn, tính chất, hồi quy và Holdout nhập riêng. Bộ sinh loại trùng trước khi đánh giá. Độ bao phủ mỗi chiến lược đếm ca duy nhất được gán cho chiến lược đó. Holdout được ưu tiên gắn nhãn khi trùng với chiến lược khác. Giữ tập Holdout ở ngoài gói phản hồi nghiên cứu.
 
 ## Kết quả và Bước 4
+
+**Tổng quan** lấy số liệu và tiến độ từ báo cáo nhập gần nhất. Phân tích mẫu ghi riêng ca đầu vào nguyên, ca có phân số và ca phương pháp không xác định. Báo cáo cũ vẫn mở được và có thể thiếu số liệu phân theo nhóm.
 
 - `COMPLETED` ghi nhận kết thúc. `PASSED` chỉ ghi nhận đạt ngưỡng đã khai báo, đủ độ bao phủ và không có phản ví dụ hợp lệ.
 - Phản ví dụ lưu đầu vào, điều kiện, công thức, kết quả đối chứng, sai lệch, seed và phiên bản. Có thể tải ca thu nhỏ để chạy riêng hoặc đưa ca cũ vào phiên bản mới. Thời gian CPU là số đo máy tính. Số bước biến đổi và thao tác máy tính cầm tay là ước tính do quản trị viên nhập.

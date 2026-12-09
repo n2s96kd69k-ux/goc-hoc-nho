@@ -14,6 +14,7 @@ const projectId = 'demo-goc-hoc-nho';
 const [host,port] = (process.env.FIRESTORE_EMULATOR_HOST || '').split(':');
 if (!host || !port) throw Error('Run with the Firestore emulator.');
 const env = await initializeTestEnvironment({projectId,firestore:{rules:await readFile(resolve(root,'firestore.rules'),'utf8')}});
+await env.clearFirestore();
 await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(ctx.firestore(),'users','research-ui-admin'),{role:'admin'});
   await setDoc(doc(ctx.firestore(),'users','research-ui-member'),{role:'member'});
@@ -175,8 +176,8 @@ try {
   await page.goto(address+'/#/admin?tab=research');
   await page.getByRole('heading',{name:'Huấn luyện AI',exact:true}).waitFor();
   await notice('Đề nghiên cứu giao diện');
-  await click('Phòng thực nghiệm');
-  await page.getByRole('heading',{name:'Phòng thực nghiệm',exact:true}).waitFor();
+  await click('Bước 3 — Phòng thực nghiệm');
+  await page.getByRole('heading',{name:'Phòng thực nghiệm V-ACT',exact:true}).waitFor();
 
   await page.goto(address+'/#/research');
   await notice('Đề nghiên cứu giao diện');
@@ -200,6 +201,9 @@ try {
   const mission=page.getByRole('dialog',{name:'Nghiên cứu tổng hai số'});
   await click('Đưa vào hàng đợi',mission);
   await click('Bắt đầu nghiên cứu',mission);
+  const independentFile=page.waitForEvent('download');
+  await click('Xuất prompt giải độc lập',mission);
+  assert.match(await readFile(await (await independentFile).path(),'utf8'),/Giải từ đề gốc/);
   for (const answer of [
     {analysis:'Cộng theo thứ tự',knowledge:[],methods:[]},
     {solution:'Cộng từ trái sang phải'},
@@ -214,19 +218,35 @@ try {
   await mission.getByText('Sẵn sàng thực nghiệm',{exact:true}).waitFor();
   await click('Đóng',mission);
   await page.reload();
+  await click('Bước 2 — Nghiên cứu AI');
+  await page.getByRole('heading',{name:'Phòng nghiên cứu V-ACT',exact:true}).waitFor();
+  const center=page.locator('[data-phase2-body]');
+  await center.locator('[data-summary] dt').filter({hasText:'Đang phản biện'}).waitFor();
+  assert.deepEqual(await center.locator('[data-summary] dt').allTextContents(),
+    ['Dạng bài','Phương pháp','Đang phản biện','Chờ thực nghiệm']);
+  const branches=center.locator('.research-flow-row.is-split');
+  assert.deepEqual(await branches.locator('strong').allTextContents(),['Claude nghiên cứu','Claude giải độc lập']);
+  const [a,b]=await Promise.all((await branches.locator('.research-flow-node').all()).map(item=>item.boundingBox()));
+  assert.ok(a.x<b.x&&a.y===b.y);
+  await center.locator('[data-flow="pending"]').click();
+  await page.locator('.research-lab [data-key="pending"][aria-current="page"]').waitFor();
+  await click('Bước 2 — Nghiên cứu AI');
   await click('Nhiệm vụ nghiên cứu');
   await notice('Nghiên cứu tổng hai số');
   await notice('Sẵn sàng thực nghiệm');
   console.log('PASS: phase 2 browser selects real phase 1 source, previews, imports 3 stages and reloads');
-  await click('Kho phương pháp');
+  await click('Bước 2 — Nghiên cứu AI');
+  await click('Kho phương pháp giải');
   await click('Tạo bản ghi');
   const methodForm=activeDialogs().last();
   await methodForm.getByLabel('Tên phương pháp').fill('Phương pháp rút gọn Q3');
   await click('Lưu bản ghi',methodForm);
   await notice('Phương pháp rút gọn Q3');
-  await click('Phòng thực nghiệm');
-  await page.getByRole('heading',{name:'Phòng thực nghiệm',exact:true}).waitFor();
-  await click('Tạo thực nghiệm');
+  await click('Bước 3 — Phòng thực nghiệm');
+  await page.getByRole('heading',{name:'Phòng thực nghiệm V-ACT',exact:true}).waitFor();
+  await page.getByText('Chưa có báo cáo thực nghiệm.',{exact:true}).waitFor();
+  assert.deepEqual(await page.locator('[data-lab-metrics] dd').allTextContents(),['—','—','—','—']);
+  await page.locator('[data-flow="create"]').click();
   const experiment=page.getByRole('dialog',{name:'Tạo thực nghiệm',exact:true});
   await experiment.getByLabel('Chọn phương pháp',{exact:true}).selectOption({label:'Phương pháp rút gọn Q3 · v1'});
   await experiment.getByLabel('Công thức cần kiểm tra').fill('x*x/x');
@@ -258,13 +278,37 @@ try {
     await click('Lưu đề nghị',handoff);
     await job.getByText('Đã lưu đề nghị.',{exact:true}).waitFor();
     await click('Đóng',job);
+    await click('Tổng quan');
+    const overview=page.locator('[data-lab-summary]');
+    await overview.getByText('Chưa đạt tiêu chuẩn kiểm chứng',{exact:true}).waitFor();
+    const result=JSON.parse(JSON.parse(await readFile(report,'utf8')).payload);
+    assert.equal(await overview.locator('[data-lab-metrics] dd').first().textContent(),String(result.counts.evaluated));
+    assert.equal(await overview.getByRole('progressbar').getAttribute('value'),String(result.counts.unique));
+    const sampleRows=overview.locator('.research-sample-rows');
+    assert.equal(await sampleRows.locator('li').count(),3);
+    assert.match(await sampleRows.locator('li').last().innerText(),/Kiểm tra miền xác định.*1 lỗi/s);
+    await click('Mở báo cáo',overview);
+    await job.waitFor();
+    await click('Đóng',job);
     await click('Nghiên cứu lại');
-    await page.locator('[data-lab-body] li').filter({hasText:'WAITING'}).waitFor();
+    const feedback=page.locator('[data-lab-body] li').filter({hasText:'WAITING'});
+    await click('Mở',feedback);
+    await click('Mở kho phương pháp Bước 2');
+    await page.getByRole('heading',{name:'Kho phương pháp giải',exact:true}).waitFor();
   } finally {await rm(tmp,{recursive:true,force:true});}
   console.log('PASS: phase 3 browser exports real package, runs Python, imports a counterexample and requests revision');
-  await click('Kho đề thi');
+  await click('Bước 1 — Kho dữ liệu đề thi');
   await page.setViewportSize({width:320,height:740});
   await notice('Đề nghiên cứu giao diện');
+  assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
+  await click('Bước 2 — Nghiên cứu AI');
+  const mobileBranches=page.locator('[data-phase2-body] .research-flow-row.is-split .research-flow-node');
+  await mobileBranches.last().waitFor();
+  const [top,bottom]=await Promise.all((await mobileBranches.all()).map(item=>item.boundingBox()));
+  assert.ok(top.x===bottom.x&&top.y<bottom.y);
+  assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
+  await click('Bước 3 — Phòng thực nghiệm');
+  await page.locator('[data-lab-metrics]').waitFor();
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
   const member=await open('member');
   await member.waitForURL(address+'/#/');
