@@ -7,6 +7,8 @@ export const inkControls = `
     <button type="button" class="btn btn-soft btn-sm" data-ink-action="convert">Chuyển thành chữ</button>
     <button type="button" class="btn btn-soft btn-sm" data-ink-action="solve">Giải bài</button>
     <button type="button" class="btn btn-soft btn-sm" data-ink-action="check">Kiểm tra</button>
+    <button type="button" class="btn btn-soft btn-sm" data-ink-action="tutor-question">Mở trong Tutor</button>
+    <button type="button" class="btn btn-soft btn-sm" data-ink-action="tutor-work">Dùng làm bài làm trong Tutor</button>
   </div>
   <div class="vact-ink-result paper" role="region" aria-label="Kết quả AI" hidden>
     <div class="vact-ink-result-head"><h3 data-ink-title></h3><button type="button" class="btn btn-soft btn-sm" data-ink-close>Đóng</button></div>
@@ -64,10 +66,43 @@ export function bindInkSelection(stage,{getBoard,getPageImage,replace,message,on
     return true;
   }
   document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target))hideMenu();},{signal});
+  async function openTutor(role) {
+    const current=++generation;
+    const [x,y,w,h]=rect;
+    const page=getPageImage();
+    const caption=stage.closest('.vact-workbench')?.querySelector('[data-doc-name]')?.textContent || '';
+    const pdf=page && /\.pdf\s*·/i.test(caption);
+    const selected=problem;
+    recognizing=true;
+    try {
+      const {captureInkCrop}=await import('./ink-ocr.js?v=vact-tutor-5');
+      if (signal.aborted || current!==generation || original!==getBoard()) return;
+      const blob=await captureInkCrop(selected,{x,y,w,h},page);
+      if (signal.aborted || current!==generation || original!==getBoard()) return;
+      const text=!page && selected.every(item=>{
+        if (item.kind!=='text') return false;
+        const [left,top,width,height]=objectBounds(item);
+        return left>=x && top>=y && left+width<=x+w && top+height<=y+h;
+      }) ? [...selected].sort((one,two)=>one.points[0][1]-two.points[0][1]).map(item=>item.text).join('\n') : '';
+      stage.dispatchEvent(new CustomEvent('vact:tutor-crop',{
+        bubbles:true,detail:{blob,role,text,source:pdf?'PDF':'BOARD',caption:page?caption.split(' · ')[0]:undefined},
+      }));
+    } catch {
+      if (!signal.aborted && current===generation) {
+        message('Chưa tạo được ảnh vùng khoanh. Bạn có thể nhập nội dung trực tiếp vào Tutor.');
+      }
+    } finally {
+      if(current===generation)recognizing=false;
+    }
+  }
   for(const button of buttons) button.onclick=async()=>{
     const mode=button.dataset.inkAction;
     hideMenu();
     if (recognizing || !rect || original!==getBoard()) return;
+    if(mode.startsWith('tutor-')) {
+      await openTutor(mode==='tutor-work'?'work':'question');
+      return;
+    }
     onOpen();
     const current=++generation;
     recognizing=true;

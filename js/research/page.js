@@ -402,7 +402,7 @@ export function mountResearch(root, alive, standalone = false) {
         const {mountLab}=await import('./phase3/page.js?v=phase4');
         if(isCurrent())mountLab(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else if(next==='validation') {
-        const {mountValidation}=await import('./phase4/page.js?v=phase4');
+        const {mountValidation}=await import('./phase4/page.js?v=vact-tutor-5');
         if(isCurrent())mountValidation(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else {
         const {mountPhase2}=await import('./phase2/page.js?v=phase4');

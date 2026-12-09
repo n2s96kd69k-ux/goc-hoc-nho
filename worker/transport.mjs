@@ -68,18 +68,21 @@ export function firestore(env) {
         };
         /**
          * @param {string} collection
-         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string}} [options]
+         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string, afterValue?: unknown, descending?: boolean, orderField?: string}} [options]
          */
-        const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after} = {}) => {
+        const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after, afterValue, descending = false, orderField = '__name__'} = {}) => {
           const segments = collection.slice(prefix.length).split('/');
           const collectionId = segments.pop();
           const parent = segments.map(encodeURIComponent).join('/');
+          const direction = descending ? 'DESCENDING' : 'ASCENDING';
+          const orderBy = [{field: {fieldPath: orderField}, direction}];
+          if (afterValue !== undefined) orderBy.push({field: {fieldPath: '__name__'}, direction});
           const rows = await api('/documents/' + parent + ':runQuery', {
             transaction,
             structuredQuery: {
-              from: [{collectionId}], limit, orderBy: [{field: {fieldPath: '__name__'}, direction: 'ASCENDING'}],
+              from: [{collectionId}], limit, orderBy,
               ...(field ? {where: {fieldFilter: {field: {fieldPath: field}, op: operator, value: encode(value)}}} : {}),
-              ...(after ? {startAt: {values: [{referenceValue: after}], before: false}} : {}),
+              ...(after ? {startAt: {values: [...(afterValue === undefined ? [] : [encode(afterValue)]), {referenceValue: after}], before: false}} : {}),
             },
           });
           return rows.flatMap(({document}) => document ? [{
@@ -91,6 +94,7 @@ export function firestore(env) {
           getAll, list, find: (collection, field, value, limit) => list(collection, {field, value, limit}),
           set:(name,value)=>writes.push({update:{name,fields:encode(value).mapValue.fields}}),
           create:(name,value)=>writes.push({update:{name,fields:encode(value).mapValue.fields},currentDocument:{exists:false}}),
+          delete:name=>writes.push({delete:name}),
           update:(name,value)=>writes.push({update:{name,fields:encode(value).mapValue.fields},updateMask:{fieldPaths:Object.keys(value)},currentDocument:{exists:true}}),
         });
         await api('/documents:commit',{transaction,writes});return result;

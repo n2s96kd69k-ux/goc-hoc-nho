@@ -735,6 +735,17 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    // AI Tutor validates identity and scopes student records in the Worker.
+    match /users/{uid}/tutorLessons/{id} {
+      allow read, write: if false;
+    }
+    match /users/{uid}/tutorPrivate/{id} {
+      allow read, write: if false;
+    }
+    match /tutor/{document=**} {
+      allow read, write: if false;
+    }
+
     // ============================================================
     // 14. MẶC ĐỊNH CHẶN CÁC ĐƯỜNG DẪN CHƯA CẤP QUYỀN
     //

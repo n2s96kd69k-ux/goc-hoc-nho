@@ -22,10 +22,22 @@ def main():
     replay=sub.add_parser("case")
     replay.add_argument("package",type=Path)
     replay.add_argument("inputs",type=Path)
+    tutor=sub.add_parser("verify-tutor",help="Check a tutor answer against its original question")
+    tutor.add_argument("question",type=Path)
+    tutor.add_argument("--output",type=Path,required=True)
     args=parser.parse_args()
     try:
         if args.command=="control":
             stop_flag(args.checkpoint,args.action)
+            return 0
+        if args.command=="verify-tutor":
+            from .tutor import MAX_PACKET_BYTES, verify_isolated
+            temporary=args.output.with_name(args.output.name+".tmp")
+            if args.question.resolve() in {args.output.resolve(),temporary.resolve()}:
+                raise ValueError("Tutor question and report must use separate files")
+            result=verify_isolated(read(args.question,MAX_PACKET_BYTES))
+            write(args.output,result)
+            print(result["status"],args.output)
             return 0
         package, checksum=load_package(args.package)
         if args.command=="case":

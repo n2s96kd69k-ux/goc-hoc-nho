@@ -265,6 +265,10 @@ export function mountValidation(root, dialogs, {alive, go, initialTab = 'summary
     const pending = records().filter(row => activeStates.includes(row.status));
     return '<div class="validation-section-bar"><h3>Phương pháp chờ xét duyệt</h3>' +
       actions(button('Tạo hồ sơ thủ công','create-manual'),button('Tải lại','refresh')) + '</div>' +
+      (overview.tutorReviews?.length ? '<h4>Yêu cầu kiểm định lại từ AI Tutor</h4><ul class="research-list">'+
+        overview.tutorReviews.map(item=>'<li><div><strong>'+esc(item.knowledgeId)+'</strong><p>'+esc(item.note)+'</p></div>'+
+          actions(button('Mở hồ sơ','open-record',datum('id',item.knowledgeId)),
+            button('Ghi nhận đã xem','close-tutor-review',datum('id',item.id)))+'</li>').join('')+'</ul>':'')+
       (matching ? '<div class="research-shared">' + rows([matching]) + '</div>' : '') +
       '<h4>Đề nghị từ Phòng thực nghiệm</h4>' + (queueRows.length ? '<ul class="research-list validation-rows">' + queueRows.map(row => {
         const job = row.jobId || row.id;
@@ -742,6 +746,15 @@ export function mountValidation(root, dialogs, {alive, go, initialTab = 'summary
       if (!current()) return;
       void refresh('Đã tiếp nhận hồ sơ từ Bước 3.');
       openRecord(id,'report');
+    },
+    'close-tutor-review':trigger=>{
+      const node=validationDialog(dialogs,'Ghi nhận phản hồi AI Tutor',form(
+        textarea('reason','Kết quả xem xét','',2000,true)+full(saveButton('Lưu kết quả'))));
+      submit(node,async data=>{
+        await api('close-tutor-review',{id:trigger.dataset.id,reason:data.reason});
+        node.close();
+        await refresh('Đã lưu kết quả xem xét.');
+      });
     },
     'weights':weightsSettings,
     'export':async trigger => {

@@ -1,0 +1,182 @@
+import {test,before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {generateKeyPairSync} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {initializeTestEnvironment,assertFails} from '@firebase/rules-unit-testing';
+import {doc,setDoc,getDocFromServer} from 'firebase/firestore';
+import {firestore} from '../worker/transport.mjs';
+import {transactTutor} from '../worker/tutor.mjs';
+import {OWNER_UID} from '../worker/economy.mjs';
+import worker from '../worker/worker.js';
+
+const projectId='demo-goc-hoc-nho';
+const emulator=process.env.FIRESTORE_EMULATOR_HOST;
+const [host,port]=emulator.split(':');
+const originalFetch=globalThis.fetch;
+const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const env={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'tutor-fixture-web',
+  FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:projectId,client_email:'tutor@fixture.test',
+    private_key:privateKey.export({type:'pkcs8',format:'pem'})})};
+let rules;
+const question={text:'Tính 2 + 3',source:'TEXT'};
+const set=async(path,data)=>rules.withSecurityRulesDisabled(context=>setDoc(doc(context.firestore(),...path.split('/')),data));
+const post=async(action,fields={},uid='tutor-student')=>{
+  const request=new Request('https://worker/api/vact/tutor',{method:'POST',
+    headers:{Origin:'https://gochocnho.id.vn',...(uid?{Authorization:'Bearer '+uid}:{})},body:JSON.stringify({...fields,action})});
+  const response=await worker.fetch(request,env);
+  return {status:response.status,...await response.json()};
+};
+const result=async(action,fields={},uid)=>{
+  const response=await post(action,fields,uid);
+  assert.equal(response.status,200,JSON.stringify(response));
+  return response.result;
+};
+before(async()=>{
+  rules=await initializeTestEnvironment({projectId,firestore:{host,port:Number(port),rules:readFileSync('firestore.rules','utf8')}});
+  await Promise.all([set('users/tutor-student',{role:'member'}),set('users/tutor-other',{role:'member'}),
+    set('users/tutor-admin',{role:'admin'}),set('users/tutor-banned',{role:'admin',status:'banned'}),
+    set('users/'+OWNER_UID,{role:'admin'})]);
+  globalThis.fetch=async(url,options={})=>{
+    const uri=new URL(url);
+    if(uri.hostname===host&&uri.port===port)return originalFetch(url,options);
+    if(uri.hostname==='identitytoolkit.googleapis.com')return Response.json({users:[{localId:JSON.parse(options.body).idToken}]});
+    if(uri.hostname==='oauth2.googleapis.com')return Response.json({access_token:'tutor-local-oauth',expires_in:3600});
+    assert.equal(uri.hostname,'firestore.googleapis.com','Bước 5 never calls a real AI in technical tests');
+    return originalFetch('http://'+emulator+uri.pathname,{...options,headers:{...options.headers,Authorization:'Bearer owner'}});
+  };
+});
+after(async()=>{globalThis.fetch=originalFetch;await rules?.cleanup();});
+
+test('offline Worker solves a confirmed question and guards personal history, deletion and errors',async()=>{
+  assert.equal((await post('capabilities',{},null)).status,401);
+  assert.equal((await post('capabilities',{},'tutor-banned')).status,403);
+  assert.equal((await post('packet',{question})).status,403);
+  assert.equal((await post('solve',{question:{...question,source:'PDF'}})).error,'tutor-confirm-question');
+  const packet=await result('packet',{question,mode:'STANDARD'},'tutor-admin');
+  assert.equal(packet.schema,'ghn-tutor-prompt/1');
+  assert.ok(packet.prompt.includes(question.text));
+  const imported=await result('import',{question,mode:'STANDARD',result:{explanation:'Phép cộng.',
+    solutionSteps:[{text:'Cộng hai số.',latex:'2+3=6'}],finalAnswer:'6',answerLatex:'6',answerUnit:'',answerChoice:'',
+    knowledgeVersionIds:[],limitations:[],unresolvedIssues:[],suggestedNextTopic:''}},'tutor-admin');
+  assert.equal(imported.source,'MANUAL_AI');
+  assert.equal(imported.verification.status,'MISMATCH');
+  assert.equal(imported.finalAnswer,'');
+  const local=await result('solve',{question,mode:'FOUNDATION'});
+  assert.equal(local.finalAnswer,'5');
+  assert.equal(local.verification.status,'VERIFIED_RESULT');
+  assert.equal(local.knowledgeStatus,'EMPTY');
+  const hint=await result('solve',{question,mode:'HINT'});
+  assert.equal(hint.finalAnswer,'');
+  assert.ok(!hint.verificationPayload);
+  const id=local.responseId;
+  const report=await result('verification-package',{id});
+  assert.equal(report.claimedAnswer,'5');
+  if(process.env.RESEARCH_PYTHON) {
+    const dir=mkdtempSync(join(tmpdir(),'ghn-tutor-'));
+    try {
+      const input=join(dir,'question.json'),output=join(dir,'verification.json');
+      writeFileSync(input,JSON.stringify(report));
+      execFileSync(process.env.RESEARCH_PYTHON,['-m','research_engine','verify-tutor',input,'--output',output]);
+      const localReport=JSON.parse(readFileSync(output,'utf8'));
+      const saved=await result('verify',{id,report:localReport});
+      assert.equal(saved.verification.local.status,'VERIFIED_RESULT');
+      assert.equal(saved.verification.local.assurance,'UNVERIFIED');
+    } finally {rmSync(dir,{recursive:true,force:true});}
+  }
+  assert.equal((await post('verify',{id,report:{...report,schema:'ghn-tutor-verification/1',source:'LOCAL_PYTHON',
+    assurance:'VERIFIED',status:'VERIFIED_RESULT'}})).status,400);
+  await result('edit',{id,favorite:true,note:'Ôn lại phép cộng.'});
+  await result('feedback',{id,category:'WRONG_ANSWER',comment:'Đề kiểm thử.'});
+  const savedRows=await result('history');
+  assert.equal(savedRows.find(row=>row.id===id).favorite,true);
+  assert.deepEqual((await result('history',{before:savedRows[0].id})).map(row=>row.id),savedRows.slice(1).map(row=>row.id));
+  assert.equal((await post('history',{before:id},'tutor-other')).status,404);
+  assert.equal((await result('history',{},'tutor-other')).length,0);
+  assert.equal((await post('delete',{id},'tutor-other')).status,404);
+  const db=rules.authenticatedContext('tutor-student').firestore();
+  await assertFails(getDocFromServer(doc(db,'users','tutor-student','tutorLessons',id)));
+  await result('delete',{id});
+  assert.equal((await result('history')).some(row=>row.id===id),false);
+});
+
+test('live Bước 4 index stops using revoked entries and access to research stays private',async()=>{
+  const create=(id,content,dependencies=[])=>set('research/phase4/registry/'+id,{id,
+    methodId:id.replace(/-1$/,''),methodVersion:1,title:'Tính biểu thức số học',
+    problemTypeId:'arithmetic',status:'APPROVED',content,dependencies,holdoutHashes:[]});
+  const content={applicabilityConditions:'Mẫu số khác 0',recognition:'Tính biểu thức số học',
+    formula:'Phép cộng',standardSolution:'Tính từ trái sang phải.',pedagogy:{foundation:'Cộng hai số.',standard:'Tính tổng.'}};
+  await create('tutor-fixture-1',content);
+  await set('research/phase4/active/tutor-fixture',{releaseId:'tutor-fixture-1'});
+  const diag=await result('diagnose',{question},'tutor-admin');
+  assert.equal(diag.registryCount,1);
+  assert.ok(diag.result.applicabilityChecks.length);
+  const saved=await result('solve',{question});
+  assert.deepEqual(saved.knowledgeVersionIds,['tutor-fixture-1']);
+  await result('feedback',{id:saved.responseId,category:'SOURCE_ISSUE',comment:'Cần xem lại phương pháp.'});
+  await result('review-feedback',{id:saved.responseId,status:'REQUEST_VALIDATION',note:'Xem lại phạm vi.'},'tutor-admin');
+  const validation=await worker.fetch(new Request('https://worker/api/research/validation',{method:'POST',
+    headers:{Authorization:'Bearer tutor-admin'},body:JSON.stringify({action:'overview'})}),env);
+  assert.equal(validation.status,200);
+  assert.ok((await validation.json()).result.tutorReviews.some(row=>row.knowledgeId==='tutor-fixture-1'));
+  await set('research/phase4/active/tutor-fixture',{releaseId:''});
+  const historical=(await result('history')).find(row=>row.id===saved.responseId);
+  assert.equal(historical.affected,true);
+  assert.equal(historical.result.selectedKnowledge,null);
+  assert.equal(historical.result.finalAnswer,'');
+  assert.equal((await result('diagnose',{question},'tutor-admin')).registryCount,0);
+  assert.equal((await result('solve',{question})).knowledgeStatus,'EMPTY');
+  const db=rules.authenticatedContext('tutor-student').firestore();
+  await assertFails(getDocFromServer(doc(db,'research','phase4','registry','tutor-fixture-1')));
+});
+
+test('connected is opt-in, mock timeout and schema failures release reservations and count toward budget',async()=>{
+  const other={text:'Tính tích phân của hàm chưa cho biểu thức.',source:'TEXT'};
+  assert.equal((await post('solve',{question:other,engine:'CONNECTED',allowPaid:true})).status,403);
+  const config={connected:true,model:'mock-test-model',limit:5,maxTokens:300,timeoutMs:3000,
+    dailyCalls:2,dailyMicros:1000000,inputRate:1,outputRate:2,promptNote:''};
+  assert.equal((await post('config',{version:1,config},'tutor-admin')).status,403);
+  await result('config',{version:1,config},OWNER_UID);
+  const command={action:'solve',question:other,engine:'CONNECTED',allowPaid:true};
+  const transport=firestore(env);
+  const providerEnv={VACT_OPENAI_API_KEY:'fake-frozen-token'};
+  let calls=0;
+  const fail=async()=>{calls++;throw Error('fixture-timeout');};
+  const malformed=async()=>{calls++;return {output:'{"verification":"VERIFIED_RESULT"}',inputTokens:5,outputTokens:5};};
+  await assert.rejects(transactTutor(transport,'tutor-other',{...command,allowPaid:false},{env:providerEnv,provider:fail}),/connected-disabled/);
+  await assert.rejects(transactTutor(transport,'tutor-other',command,{env:providerEnv,provider:fail}),/fixture-timeout/);
+  await assert.rejects(transactTutor(transport,'tutor-other',command,{env:providerEnv,provider:malformed}),/invalid-result/);
+  await assert.rejects(transactTutor(transport,'tutor-other',command,{env:providerEnv,provider:malformed}),/budget/);
+  assert.equal(calls,2);
+  const dashboard=await result('admin',{},'tutor-admin');
+  assert.equal(dashboard.budget.count,2);
+  assert.ok(dashboard.budget.micros>0);
+  assert.doesNotMatch(JSON.stringify(dashboard),/fake-frozen-token|Ôn lại phép cộng/);
+});
+
+test('revocation mid-generation stops the result before it reaches history',async()=>{
+  const id='tutor-fixture-integral-1',methodId='tutor-fixture-integral';
+  const path='research/phase4/active/'+methodId;
+  await set('research/phase4/registry/'+id,{id,methodId,methodVersion:1,title:'Nguyên hàm và tích phân',
+    problemTypeId:'integral',status:'APPROVED',content:{applicabilityConditions:'Có đủ hàm số.'},dependencies:[],holdoutHashes:[]});
+  await set(path,{releaseId:id});
+  const request={question:{text:'Tính tích phân của hàm chưa cho biểu thức.'},engine:'CONNECTED',allowPaid:true};
+  const checked=await result('diagnose',request,'tutor-admin');
+  assert.ok(checked.result.relatedKnowledge.some(method=>method.id===id));
+  const envWithKey={VACT_OPENAI_API_KEY:'mock-only'};
+  const clock=()=>new Date(Date.now()+86400000);
+  const response=JSON.stringify({explanation:'Cần bổ sung hàm số.',solutionSteps:[],finalAnswer:'',answerLatex:'',answerUnit:'',
+    answerChoice:'',knowledgeVersionIds:[],limitations:[],unresolvedIssues:['Thiếu hàm số'],suggestedNextTopic:''});
+  let invoked=false;
+  await assert.rejects(transactTutor(firestore(env),'tutor-other',{...request,action:'solve'},{env:envWithKey,clock,
+    provider:async()=>{
+      invoked=true;
+      await set(path,{releaseId:''});
+      return {output:response,inputTokens:10,outputTokens:10};
+    }}),/tutor-refresh/);
+  assert.ok(invoked);
+  assert.equal((await result('history',{},'tutor-other')).length,0);
+});

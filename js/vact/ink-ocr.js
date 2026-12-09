@@ -1,7 +1,7 @@
 import {requestVactAi} from '../vact-ai-api.js?v=exercise-cards';
 import {drawObject} from './board-paint.js?v=vact-ruler-length';
 
-function inkCanvas(strokes, {x,y,w,h}, pageImage, crop) {
+function inkCanvas(strokes, {x,y,w,h}, pageImage, crop, preserveColor=false) {
   const scale=Math.min(5,1400/Math.max(w,h));
   const canvas=document.createElement('canvas');
   canvas.width=Math.ceil(w*scale)+48;
@@ -18,8 +18,17 @@ function inkCanvas(strokes, {x,y,w,h}, pageImage, crop) {
     context.clip();
     if(pageImage) context.drawImage(pageImage,0,0);
   }
-  for(const stroke of strokes)drawObject(context,{...stroke,kind:stroke.kind==='marker'?'pen':stroke.kind,color:'#000000'},false);
+  for(const stroke of strokes)drawObject(context,preserveColor ? stroke : {...stroke,kind:stroke.kind==='marker'?'pen':stroke.kind,color:'#000000'},false);
   return canvas;
+}
+
+export function captureInkCrop(objects, bounds, pageImage) {
+  const canvas=inkCanvas(objects, bounds, pageImage, true, true);
+  return new Promise((resolve,reject)=>canvas.toBlob(blob=>{
+    canvas.width=canvas.height=0;
+    if (blob) resolve(blob);
+    else reject(new Error('Chưa tạo được ảnh từ vùng khoanh.'));
+  },'image/png'));
 }
 
 export async function recognizeInk(strokes, bounds, signal, mode = 'convert', pageImage) {

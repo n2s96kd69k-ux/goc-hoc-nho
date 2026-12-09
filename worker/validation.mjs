@@ -43,6 +43,29 @@ const v4DownloadFields=['applicabilityConditions','excludedConditions','prerequi
 const v4Pick=(row,fields)=>Object.fromEntries(fields.filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
 const v4Last=(a,b)=>String(b.updatedAt||b.createdAt||b.at||'').localeCompare(String(a.updatedAt||a.createdAt||a.at||''));
 
+export function validationKnowledgeReader(read) {
+  const memo=new Map();
+  const fetch=(bucket,id)=>{
+    const path=bucket+'/'+id;
+    if(!memo.has(path))memo.set(path,read(bucket,id));
+    return memo.get(path);
+  };
+  const readKnowledge=id=>fetch('registry',id);
+  const readActive=id=>fetch('active',id);
+  async function activeKnowledge(id,visited=new Set()) {
+    if(visited.has(id))return false;
+    const row=await readKnowledge(id);
+    if(row?.status!=='APPROVED'||(await readActive(row.methodId))?.releaseId!==id)return false;
+    if(!Array.isArray(row.holdoutHashes)||!Array.isArray(row.dependencies))return false;
+    const exposures=await Promise.all(row.holdoutHashes.map(hash=>fetch('holdoutExposures',hash)));
+    if(exposures.some(Boolean))return false;
+    const path=new Set([...visited,id]);
+    const dependencies=await Promise.all(row.dependencies.map(dep=>activeKnowledge(dep,path)));
+    return dependencies.every(Boolean);
+  }
+  return {readKnowledge,readActive,activeKnowledge};
+}
+
 /** @param {Record<string, {min: string, max: string, step: string}>} domains */
 function v4DomainSize(domains) {
   /** @param {string} value
@@ -243,31 +266,7 @@ export async function transactValidation(db,uid,command,clock=()=>new Date()) {
       if(!record)v4Error(404,'Không tìm thấy hồ sơ kiểm định.');
       return record;
     }
-    const knowledgeCache=new Map();
-    function readKnowledge(id) {
-      if(!knowledgeCache.has(id))knowledgeCache.set(id,v4Get('registry',id));
-      return knowledgeCache.get(id);
-    }
-    const activeCache=new Map();
-    const exposureCache=new Map();
-    function readExposure(hash) {
-      if(!exposureCache.has(hash))exposureCache.set(hash,v4Get('holdoutExposures',hash));
-      return exposureCache.get(hash);
-    }
-    function readActive(id) {
-      if(!activeCache.has(id))activeCache.set(id,v4Get('active',id));
-      return activeCache.get(id);
-    }
-    async function activeKnowledge(id,visited=new Set()) {
-      if(visited.has(id))return false;
-      const row=await readKnowledge(id);
-      if(row?.status!=='APPROVED'||(await readActive(row.methodId))?.releaseId!==id)return false;
-      const exposures=await Promise.all(row.holdoutHashes.map(readExposure));
-      if(exposures.some(Boolean))return false;
-      const path=new Set([...visited,id]);
-      const dependencies=await Promise.all(row.dependencies.map(dep=>activeKnowledge(dep,path)));
-      return dependencies.every(Boolean);
-    }
+    const {readKnowledge,readActive,activeKnowledge}=validationKnowledgeReader(v4Get);
     async function evaluate(record,method) {
       const evidence=record.assessment.evidence;
       const rules=record.scoreWeights;
@@ -343,8 +342,9 @@ export async function transactValidation(db,uid,command,clock=()=>new Date()) {
       const page=command.page===undefined?1:v4Version(command.page);
       const start=(page-1)*100;
       const focused=command.jobId?v4Key(command.jobId):null;
-      const [records,reviews,registry,events,scores]=await Promise.all([
+      const [records,reviews,registry,events,scores,tutorReviews]=await Promise.all([
         list(v4Root+'records'),list('research/phase3/reviews'),list(v4Root+'registry'),list(v4Root+'audit'),policy(),
+        list(v4Root+'tutorReview',{field:'status',value:'WAITING'}),
       ]);
       const release=await Promise.all(registry.map(async row=>({id:row.id,methodId:row.methodId,methodVersion:row.methodVersion,
         title:row.title,problemTypeId:row.problemTypeId,problemTypeLabel:row.problemTypeLabel,status:row.status,validationId:row.validationId,quality:row.quality,
@@ -364,7 +364,7 @@ export async function transactValidation(db,uid,command,clock=()=>new Date()) {
       rejected:records.filter(row=>row.finalDecision?.status==='REJECTED').length};
       const window=items=>items.slice(start,start+100);
       const prioritized=(values,matches)=>page===1&&focused?values.sort((a,b)=>Number(matches(b))-Number(matches(a))):values;
-      const more=Math.max(records.length,queue.length,release.length,events.length)>start+100;
+      const more=Math.max(records.length,queue.length,release.length,events.length,tutorReviews.length)>start+100;
       return {counts,pagination:{page,more},
         queue:window(prioritized(queue,row=>(row.jobId||row.id)===focused)),
         records:await Promise.all(window(prioritized(records.sort(v4Last),row=>row.experimentRunIds.includes(focused))).map(async row=>({...short(row),
@@ -372,7 +372,17 @@ export async function transactValidation(db,uid,command,clock=()=>new Date()) {
         ...v4Pick(row,['title','methodId','methodVersion','problemTypeId','problemTypeLabel','createdAt','updatedAt','gates','scoreVersion','experimentRunIds']),
         evidenceCount:row.assessment.evidence.length+(row.experimentRunIds.length?1:0),
         quality:qualityScore(row.assessment.qualityScores,row.scoreWeights)}))),
-        registry:window(release.sort(v4Last)),audit:window(events.sort(v4Last)),scores};
+        registry:window(release.sort(v4Last)),audit:window(events.sort(v4Last)),tutorReviews:window(tutorReviews.sort(v4Last)),scores};
+    }
+    if(action==='close-tutor-review') {
+      const id=command.id;
+      if(typeof id!=='string'||!/^[A-Za-z0-9_-]{1,160}$/.test(id))v4Error(400,'Mã phản hồi không hợp lệ.');
+      const item=await v4Get('tutorReview',id);
+      if(item?.status!=='WAITING')v4Error(409,'Yêu cầu đã được xử lý.');
+      const reason=v4Reason(command.reason);
+      v4Set('tutorReview',id,{...item,status:'REVIEWED',resolution:reason,reviewedAt:stamp,reviewedBy:uid});
+      audit(item.knowledgeId,'TUTOR_REVIEW',reason,{report:item.report});
+      return {id};
     }
     if(action==='weights') {
       const prev=await policy();

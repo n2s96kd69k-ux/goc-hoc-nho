@@ -9,7 +9,7 @@ import { toast } from '../components/toast.js';
 import { listUsers, resolveUser, changeUser, listActivity, adminError } from '../admin/service.js';
 import { canChangeAccess, validateReason, coinChange } from '../admin/policy.js';
 
-const adminTabs = { users: 'Người dùng', coins: 'Phát xu', announcements: 'Thông báo', vact: 'Nội dung V-ACT', research: 'Huấn luyện AI', activity: 'Nhật ký', connection: 'Kết nối ví' };
+const adminTabs = { users: 'Người dùng', coins: 'Phát xu', announcements: 'Thông báo', vact: 'Nội dung V-ACT', research: 'Huấn luyện AI', tutor: 'AI Tutor', activity: 'Nhật ký', connection: 'Kết nối ví' };
 const typeNames = { 'coins-add': 'Cộng xu', 'coins-set': 'Sửa số dư', role: 'Đổi quyền', status: 'Khóa / mở khóa' };
 let generation = 0;
 let activeModal = null;
@@ -41,7 +41,7 @@ export async function renderAdmin(root, params = {}) {
         <div class="admin-nav-foot"><span class="admin-status-dot"></span> Quản trị viên<a href="#/">Trở về góc học ↗</a></div>
       </aside>
       <div class="admin-content">
-        <header class="admin-page-head"><div><p class="admin-eyebrow">QUẢN LÝ / ${tabs[tab].toUpperCase()}</p><h1>${tabs[tab]}</h1><p>${tab === 'users' ? 'Tra cứu tài khoản, phân quyền và quản lý trạng thái truy cập.' : tab === 'coins' ? 'Phát xu sự kiện cho từng tài khoản, có xác nhận và lịch sử.' : tab === 'announcements' ? 'Soạn và phát thông báo chung cho Góc Học Nhỏ.' : tab === 'vact' ? 'Thêm mẹo và phương pháp vào ngân hàng Luyện thi.' : tab === 'vact-ai' ? 'Cấu hình AI chuyển nét bút trên bảng nháp V-ACT thành chữ.' : tab === 'research' ? 'Quản lý kho đề thi và dữ liệu nghiên cứu.' : tab === 'connection' ? 'Kiểm tra kết nối Firebase và API ví máy chủ.' : 'Lịch sử các thay đổi quản trị đã được lưu trên máy chủ.'}</p></div><span class="admin-badge">${getAccountAccess().owner ? 'Chủ hệ thống' : 'Quản trị viên'}</span></header>
+        <header class="admin-page-head"><div><p class="admin-eyebrow">QUẢN LÝ / ${tabs[tab].toUpperCase()}</p><h1>${tabs[tab]}</h1><p>${tab === 'users' ? 'Tra cứu tài khoản, phân quyền và quản lý trạng thái truy cập.' : tab === 'coins' ? 'Phát xu sự kiện cho từng tài khoản, có xác nhận và lịch sử.' : tab === 'announcements' ? 'Soạn và phát thông báo chung cho Góc Học Nhỏ.' : tab === 'vact' ? 'Thêm mẹo và phương pháp vào ngân hàng Luyện thi.' : tab === 'vact-ai' ? 'Cấu hình AI chuyển nét bút trên bảng nháp V-ACT thành chữ.' : tab === 'research' ? 'Quản lý kho đề thi và dữ liệu nghiên cứu.' : tab === 'tutor' ? 'Kiểm tra lời giải, nguồn tri thức, phản hồi và ngân sách.' : tab === 'connection' ? 'Kiểm tra kết nối Firebase và API ví máy chủ.' : 'Lịch sử các thay đổi quản trị đã được lưu trên máy chủ.'}</p></div><span class="admin-badge">${getAccountAccess().owner ? 'Chủ hệ thống' : 'Quản trị viên'}</span></header>
         <div class="admin-view" id="admin-view"></div>
       </div>
     </section>`;
@@ -52,9 +52,17 @@ export async function renderAdmin(root, params = {}) {
   else if (tab === 'announcements') announcementsView(view, alive);
   else if (tab === 'vact') renderVactAdmin(view, alive);
   else if (tab === 'vact-ai') renderVactAiAdmin(view, alive);
+  else if (tab === 'tutor') {
+    try {
+      const {renderTutorAdmin}=await import('../admin/tutor.js?v=vact-tutor-5');
+      if(alive())renderTutorAdmin(view,alive,user.uid===OWNER_UID);
+    } catch {
+      if(alive())view.textContent='Chưa tải được quản trị AI Tutor.';
+    }
+  }
   else if (tab === 'research') {
     try {
-      const {mountResearch} = await import('../research/page.js?v=research-phase4');
+      const {mountResearch} = await import('../research/page.js?v=vact-tutor-5');
       if (alive()) mountResearch(view, alive);
     } catch {
       if (alive()) view.textContent = 'Chưa tải được kho Nghiên Cứu. Hãy tải lại trang.';

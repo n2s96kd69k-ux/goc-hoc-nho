@@ -1,5 +1,6 @@
-import { boardSurface, boardToolbar, documentToolbar } from './board-ui.js?v=exercise-tags';
-import { bindWhiteboard } from './whiteboard.js?v=exercise-tags';
+import { boardSurface, boardToolbar, documentToolbar } from './board-ui.js?v=vact-tutor-5';
+import { bindWhiteboard } from './whiteboard.js?v=vact-tutor-5';
+import { bindTutor } from './tutor.js?v=vact-tutor-5';
 
 const noteKey = 'goc-hoc-nho.vact-note.v1';
 
@@ -10,6 +11,8 @@ export function bindWorkbench(root, signal) {
   const notePanel = root.querySelector('[data-panel=note]');
   const calculator = root.querySelector('[data-panel=calculator]');
   const buttons = [...root.querySelectorAll('button[data-tool]')];
+  const tutor = bindTutor(root.querySelector('[data-tutor-host]'), signal);
+  const tutorButton = root.querySelector('[data-tool=tutor]');
   let loading;
   try { note.value = localStorage.getItem(noteKey) ?? ''; }
   catch { status.textContent = 'Trình duyệt chưa cho đọc bản ghi đã lưu.'; }
@@ -50,20 +53,26 @@ export function bindWorkbench(root, signal) {
     });
   }
 
-  root.addEventListener('vact:open-panel', event => {
-    if (event.detail === 'note' || event.detail === 'calculator') return;
-    notePanel.hidden = calculator.hidden = true;
-    for (const tab of buttons) tab.setAttribute('aria-expanded','false');
-  });
+  function selectPanel(name) {
+    notePanel.hidden = name !== 'note';
+    calculator.hidden = name !== 'calculator';
+    if (tutor.element.hidden === (name === 'tutor')) tutor.setOpen(name === 'tutor', () => {
+      selectPanel();
+      tutorButton.focus({preventScroll:true});
+    });
+    for (const tab of buttons) tab.setAttribute('aria-expanded', String(tab.dataset.tool === name));
+    if (!calculator.hidden) loadCalculator();
+  }
 
+  root.addEventListener('vact:open-panel', event => selectPanel(event.detail), {signal});
+  root.addEventListener('vact:tutor-crop', event => {
+    tutor.addCrop(event.detail);
+    root.dispatchEvent(new CustomEvent('vact:open-panel', {detail:'tutor'}));
+  }, {signal});
   for (const button of buttons) button.onclick = () => {
     const open = button.getAttribute('aria-expanded') === 'false';
-    const showNotes = button.dataset.tool === 'note';
     if (open) root.dispatchEvent(new CustomEvent('vact:open-panel', {detail:button.dataset.tool}));
-    notePanel.hidden = !open || !showNotes;
-    calculator.hidden = !open || showNotes;
-    for (const tab of buttons) tab.setAttribute('aria-expanded',String(open && tab === button));
-    if (!calculator.hidden) loadCalculator();
+    else selectPanel();
   };
 }
 
@@ -79,6 +88,7 @@ const panels = `
       <p class="small muted vact-note-status" role="status"></p>
     </div>
     <div id="vact-calculator" class="vact-board-pane vact-workbench-pane" data-panel="calculator" hidden></div>
+    <div data-tutor-host></div>
 `;
 
 export const workbench = catalog => `
@@ -88,6 +98,7 @@ export const workbench = catalog => `
       <div class="vact-board-group vact-tools" role="group" aria-label="Công cụ bàn nháp">
         <button type="button" class="vact-shortcut" data-tool="note" aria-controls="vact-note" aria-expanded="false">Ghi chú</button>
         <button type="button" class="vact-shortcut" data-tool="calculator" aria-controls="vact-calculator" aria-expanded="false">Máy tính</button>
+        <button type="button" class="vact-shortcut" data-tool="tutor" aria-controls="vact-tutor" aria-expanded="false">AI Tutor</button>
         ${catalog}
       </div>
       ${documentToolbar}

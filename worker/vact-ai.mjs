@@ -38,7 +38,7 @@ function aiUnbase64(value) {
   return Uint8Array.from(atob(value), char => char.charCodeAt(0));
 }
 
-async function aiMasterKey(env) {
+export async function aiMasterKey(env) {
   let configured;
   try {
     const bytes = aiUnbase64(env.VACT_AI_CONFIG_KEY || '');
@@ -71,7 +71,7 @@ async function aiSeal(master, provider, secret) {
   return {source: master.configured ? 'secret' : 'service-account', iv: aiBase64(iv), ciphertext: aiBase64(new Uint8Array(ciphertext))};
 }
 
-async function aiOpen(master, provider, sealed) {
+export async function aiOpen(master, provider, sealed) {
   try {
     const key = sealed.source === 'service-account' ? master.fallback : master.configured;
     const decrypted = await crypto.subtle.decrypt(aiCipher(provider, aiUnbase64(sealed.iv)), key, aiUnbase64(sealed.ciphertext));

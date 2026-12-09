@@ -2,7 +2,7 @@ import { escapeHtml } from '../utils.js';
 import { methods } from '../vact/methods.js';
 import { sections, kinds } from '../vact/catalog.js';
 import { itemDetail } from '../vact/detail.js?v=vact-workbench';
-import { bindWorkbench, workbench } from '../vact/workbench.js?v=exercise-tags';
+import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-tutor-5';
 import { plainContent } from '../vact/format.js?v=vact-format-2';
 import { listPublishedContent } from '../vact/firestore.js';
 
