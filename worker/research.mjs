@@ -1,0 +1,177 @@
+import {verifiedUid,firestore,readDocument} from './transport.mjs';
+import {OWNER_UID} from './economy.mjs';
+import {roles,stageNext,eligible,questionSnapshot,promptFor,promptVersion,estimate,validateResult,requestKey,maxProviderCalls} from '../js/research/phase2/model.mjs';
+
+const researchPath='research/phase2/';
+const bankPath='research/phase1/';
+const researchError=code=>Object.assign(new Error(code),{code});
+const nativeEndpoint='https://api.anthropic.com/v1/messages';
+export function researchConfig(env) {
+  const config={
+    provider:'claude',model:env.RESEARCH_CLAUDE_MODEL||'',baseURL:env.RESEARCH_CLAUDE_BASE_URL||nativeEndpoint,
+    inputRate:Number(env.RESEARCH_INPUT_USD_PER_MTOK),outputRate:Number(env.RESEARCH_OUTPUT_USD_PER_MTOK),
+    maxTokens:Math.min(4000,Math.max(256,Number(env.RESEARCH_MAX_TOKENS)||1800)),
+    timeout:Math.min(25000,Math.max(2000,Number(env.RESEARCH_TIMEOUT_MS)||18000)),
+    maxConcurrent:1,retry:0,
+  };
+  if(!env.RESEARCH_CLAUDE_KEY || config.baseURL!==nativeEndpoint ||
+    !/^[A-Za-z0-9._-]{1,100}$/.test(config.model) || !Number.isFinite(config.inputRate) || config.inputRate<=0 ||
+    !Number.isFinite(config.outputRate) || config.outputRate<=0) return {configured:false,provider:'claude'};
+  return {configured:true,...config};
+}
+export const mockResearchProvider=outputs=>async role=>{
+  const result=outputs[role];
+  if(result instanceof Error)throw result;
+  return {value:validateResult(role,result),input:100,output:80};
+};
+export function claudeResearchProvider(config,key,fetcher=fetch) {
+  if(config.baseURL!==nativeEndpoint) throw researchError('provider-configuration');
+  return async (role,prompt,maxTokens)=>{
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),config.timeout);
+    try {
+      const response=await fetcher(nativeEndpoint,{
+        method:'POST',redirect:'error',signal:controller.signal,
+        headers:{'x-api-key':key,'anthropic-version':'2023-06-01','Content-Type':'application/json'},
+        body:JSON.stringify({model:config.model,max_tokens:maxTokens,system:prompt.system,messages:[{role:'user',content:prompt.text}]}),
+      });
+      if(!response.ok)throw researchError('provider-error');
+      const body=await researchBody(response,120000);
+      if(!Array.isArray(body.content))throw researchError('invalid-provider-result');
+      const completion=body.content.filter(part=>part.type==='text').map(part=>part.text).join('');
+      const input=body.usage?.input_tokens,output=body.usage?.output_tokens;
+      if(!Number.isSafeInteger(input)||input<0||!Number.isSafeInteger(output)||output<0)throw researchError('missing-provider-usage');
+      try {return {value:validateResult(role,JSON.parse(completion)),input,output};}
+      catch {throw Object.assign(researchError('invalid-provider-result'),{input,output});}
+    } catch(error) {
+      if(controller.signal.aborted)throw researchError('provider-timeout');
+      if(error.code)throw error;
+      throw researchError('provider-error');
+    } finally {clearTimeout(timer);}
+  };
+}
+async function researchBody(message,max) {
+  const stream=message.body?.getReader();
+  if(!stream)throw researchError('invalid-request');
+  const decoder=new TextDecoder();
+  let size=0, text='';
+  try {
+    while(true) {
+      const {done,value}=await stream.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>max)throw researchError('request-too-large');
+      text+=decoder.decode(value,{stream:true});
+    }
+    return JSON.parse(text+decoder.decode());
+  } catch(error) {
+    await stream.cancel().catch(()=>{});
+    throw error.code?error:researchError('invalid-request');
+  } finally {stream.releaseLock();}
+}
+
+export async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Date.now) {
+  const taskRef=db.doc(researchPath+'tasks/'+id), gate=db.doc(researchPath+'service/claude');
+  const lease=crypto.randomUUID();
+  const getTask=async(tx,ref)=>{
+    const snapshot=await tx.get(ref);
+    return snapshot.exists?snapshot.data():null;
+  };
+  const log=(tx,operation,details)=>tx.create(db.doc(researchPath+'logs/'+crypto.randomUUID()),{
+    operation,details,target:id,actor:uid,updatedAt:new Date(now()).toISOString(),
+  });
+  function save(tx,before,patch) {
+    const task={...before,...patch,version:before.version+1,actor:uid,updatedAt:new Date(now()).toISOString()};
+    tx.create(db.doc(researchPath+'tasks/'+id+'/versions/'+before.version),before);
+    tx.set(taskRef,task);
+    return task;
+  }
+  function complete(tx,task,role,value,usage,spent,cacheHit) {
+    const next=stageNext[role] || (value.decision==='experiment'?'READY_FOR_EXPERIMENT':'NEEDS_REVISION');
+    return save(tx,task,{result:{...task.result,[role]:value},usage:{...(task.usage||{}),[role]:{...usage,cacheHit}},
+      status:next,spent,reservation:null,lastError:''});
+  }
+  const held=await db.runTransaction(async tx=>{
+    const task=await getTask(tx,taskRef), state=await getTask(tx,gate);
+    const role=roles[task?.status];
+    if(!task||task.version!==expectedVersion||!role||task.mode!=='claude'||task.paused||task.model!==config.model||
+      task.promptVersion!==promptVersion)throw researchError('invalid-stage');
+    if(state?.until>now())throw researchError('provider-busy');
+    if(!Array.isArray(task.sources)||task.sources.length===0||task.sources.length>4)throw researchError('invalid-sources');
+    const originals=await Promise.all(task.sources.map(async version=>{
+      const row=await getTask(tx,db.doc(bankPath+'questions/'+version.id));
+      if(!eligible(row)||row.version!==version.version)throw researchError('invalid-sources');
+      const exam=await getTask(tx,db.doc(bankPath+'exam_sets/'+row.exam_id));
+      if(!exam||exam.deleted_at)throw researchError('invalid-sources');
+      const group=row.question_group_id&&await getTask(tx,db.doc(bankPath+'question_groups/'+row.question_group_id));
+      if((row.question_group_id||'')!==version.groupId||(group?.version||0)!==version.groupVersion)throw researchError('invalid-sources');
+      return questionSnapshot({...row,id:version.id},group?{...group,id:row.question_group_id}:null);
+    }));
+    const prompt=promptFor(role,originals,task.result,task.objective);
+    const key=await requestKey({promptVersion,model:config.model,role,prompt});
+    const cacheRef=db.doc(researchPath+'provider_cache/'+key);
+    const existing=await getTask(tx,cacheRef);
+    if(existing) {
+      const taskResult=complete(tx,task,role,existing.value,{input:0,output:0,cost:0},task.spent||0,true);
+      log(tx,'Dùng bộ nhớ đệm',role);
+      return {done:true,status:taskResult.status};
+    }
+    const maxTokens=Math.min(task.maxTokens,config.maxTokens);
+    const projected=estimate(prompt,maxTokens,config);
+    if((task.spent||0)+projected.cost>task.budget||(task.calls||0)>=maxProviderCalls)throw researchError('budget-exceeded');
+    const until=now()+config.timeout+10000;
+    const reserved=save(tx,task,{reservation:{lease,until,cost:projected.cost},calls:(task.calls||0)+1,
+      spent:(task.spent||0)+projected.cost,estimate:projected});
+    tx.set(gate,{lease,until});
+    log(tx,'Giữ ngân sách',role+' '+projected.cost.toFixed(6)+' USD');
+    return {role,prompt,maxTokens,cacheRef,task:reserved};
+  });
+  if(held.done)return held;
+  let answer, failure;
+  try {answer=await provider(held.role,held.prompt,held.maxTokens);}
+  catch(error){failure=error;}
+  return db.runTransaction(async tx=>{
+    const task=await getTask(tx,taskRef), state=await getTask(tx,gate);
+    const cached=await getTask(tx,held.cacheRef);
+    if(state?.lease===lease)tx.set(gate,{lease:'',until:0});
+    if(task?.reservation?.lease!==lease)return {status:task?.status||'FAILED'};
+    const input=answer?.input??failure?.input,output=answer?.output??failure?.output;
+    const actual=Number.isSafeInteger(input)&&Number.isSafeInteger(output)
+      ? (input*config.inputRate+output*config.outputRate)/1e6:null;
+    const spent=actual===null?task.spent:Math.max(0,task.spent-task.reservation.cost+actual);
+    const usage={input:input??null,output:output??null,cost:actual,reserved:task.reservation.cost};
+    if(task.status!==held.task.status || task.paused) {
+      save(tx,task,{reservation:null,spent,lastUsage:usage});
+      log(tx,'Dừng nhận kết quả',task.status);
+      return {status:task.status};
+    }
+    if(failure) {
+      save(tx,task,{reservation:null,spent,status:'FAILED',lastUsage:usage,lastError:failure.code||'provider-error'});
+      log(tx,'Lỗi nhà cung cấp',failure.code||'provider-error');
+      return {status:'FAILED',error:failure.code||'provider-error'};
+    }
+    if(!cached)tx.create(held.cacheRef,{value:answer.value,model:config.model,role:held.role});
+    const next=complete(tx,task,held.role,answer.value,usage,spent,false);
+    log(tx,'Lưu kết quả',held.role);
+    return {status:next.status};
+  });
+}
+export async function handleResearch(request,env,path,reply) {
+  try {
+    const uid=await verifiedUid(request,env);
+    const account=await readDocument(env,'users/'+uid);
+    if(uid!==OWNER_UID && (!account||account.role!=='admin'||account.status==='banned'))throw researchError('admin-required');
+    const config=researchConfig(env);
+    if(path==='/api/research/config'&&request.method==='GET')return reply({ok:true,result:config});
+    if(path!=='/api/research/run'||request.method!=='POST')return reply({error:'not-found'},404);
+    if(!config.configured)throw researchError('provider-configuration');
+    const body=await researchBody(request,4096);
+    if(!body?.allowPaid||!(/^[a-f0-9]{64}$/).test(body.id)||!Number.isSafeInteger(body.version))throw researchError('invalid-request');
+    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,env.RESEARCH_CLAUDE_KEY));
+    return reply({ok:true,result});
+  } catch(error) {
+    const code=error.code||(['unauthenticated','configuration-error','database-error'].includes(error.message)?error.message:'research-error');
+    return reply({ok:false,error:code},code==='unauthenticated'?401:code==='admin-required'?403:
+      ['provider-configuration','configuration-error','database-error'].includes(code)?503:400);
+  }
+}

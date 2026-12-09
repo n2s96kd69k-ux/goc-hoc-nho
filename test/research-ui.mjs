@@ -177,6 +177,46 @@ try {
   await notice('Chưa triển khai.');
 
   await page.goto(address+'/#/research');
+  await notice('Đề nghiên cứu giao diện');
+  await click('Mở bộ đề',page.locator('[data-exams] li').filter({hasText:'Đề nghiên cứu giao diện'}));
+  const source=page.locator('[data-questions] li').filter({hasText:'Tính tổng hai số 2 và 3'});
+  await click('Sửa',source);
+  await activeDialogs().last().getByLabel('Tập dữ liệu').selectOption('research');
+  await click('Lưu câu hỏi',activeDialogs().last());
+  await notice('Đã lưu câu hỏi.');
+  await source.getByRole('checkbox').check();
+  await click('Nghiên cứu các câu đã chọn');
+  await click('Tạo nhiệm vụ');
+  const create=activeDialogs().last();
+  await create.getByLabel('Tên nhiệm vụ').fill('Nghiên cứu tổng hai số');
+  await create.getByLabel('Mục tiêu').fill('So sánh hai cách giải');
+  await click('Xem trước dữ liệu',create);
+  await create.locator('[data-preview]').getByText(/Tính tổng hai số 2 và 3/).waitFor();
+  await click('Tạo nhiệm vụ',create);
+  await notice('Nghiên cứu tổng hai số');
+  await click('Mở',page.locator('[data-phase2-rows] li').filter({hasText:'Nghiên cứu tổng hai số'}));
+  const mission=page.getByRole('dialog',{name:'Nghiên cứu tổng hai số'});
+  await click('Đưa vào hàng đợi',mission);
+  await click('Bắt đầu nghiên cứu',mission);
+  for (const answer of [
+    {analysis:'Cộng theo thứ tự',knowledge:[],methods:[]},
+    {solution:'Cộng từ trái sang phải'},
+    {assessment:'Đủ điều kiện đưa vào hàng đợi',decision:'experiment'},
+  ]) {
+    await click('Nhập kết quả JSON',mission);
+    const stage=page.getByRole('dialog',{name:/^Nhập kết quả /});
+    await stage.getByLabel('Kết quả JSON',{exact:true}).fill(JSON.stringify(answer));
+    await click('Kiểm tra và lưu',stage);
+    await stage.waitFor({state:'hidden'});
+  }
+  await mission.getByText('Sẵn sàng thực nghiệm',{exact:true}).waitFor();
+  await click('Đóng',mission);
+  await page.reload();
+  await click('Nhiệm vụ nghiên cứu');
+  await notice('Nghiên cứu tổng hai số');
+  await notice('Sẵn sàng thực nghiệm');
+  console.log('PASS: phase 2 browser selects real phase 1 source, previews, imports 3 stages and reloads');
+  await click('Kho đề thi');
   await page.setViewportSize({width:320,height:740});
   await notice('Đề nghiên cứu giao diện');
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));

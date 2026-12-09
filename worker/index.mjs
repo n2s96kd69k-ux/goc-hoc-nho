@@ -3,6 +3,7 @@ import {transactFocus} from './focus.mjs';
 import {verifiedUid,firestore,readDocument} from './transport.mjs';
 import {transactEconomy, OWNER_UID} from './economy.mjs';
 import {handleVactAi} from './vact-ai.mjs';
+import {handleResearch} from './research.mjs';
 export default {async fetch(request,env){
   const origin=request.headers.get('Origin');
   const allowed=['https://gochocnho.id.vn','https://www.gochocnho.id.vn'];
@@ -14,6 +15,7 @@ export default {async fetch(request,env){
   const path=new URL(request.url).pathname;
   if(path==='/health'&&request.method==='GET')return reply({ok:true,service:'goc-hoc-nho-api',configured:!!(env.FIREBASE_PROJECT_ID&&env.FIREBASE_SERVICE_ACCOUNT&&env.FIREBASE_WEB_API_KEY),walletMigrationEnabled:false});
   if(path==='/api/vact/ai-settings'||path==='/api/vact/team-check'||path==='/api/vact/recognize')return handleVactAi(request,env,path,reply);
+  if(path.startsWith('/api/research/'))return handleResearch(request,env,path,reply);
   const diagnostic=path==='/api/status'&&request.method==='GET';
   if(!diagnostic&&(path!=='/api/economy'||request.method!=='POST'))return reply({error:'not-found'},404);
   try{

@@ -460,6 +460,124 @@ service cloud.firestore {
         && request.resource.data.base64 is string && request.resource.data.base64.size() <= 350000;
     }
 
+    // Bước 2: dữ liệu nghiên cứu riêng tư. Worker dùng tài khoản dịch vụ.
+    function phase2Source(source) {
+      let path = /databases/$(database)/documents/research/phase1/questions/$(source.id);
+      let q = get(path);
+      return source.id is string && q.data.version == source.version
+        && q.data.research_status == 'research' && q.data.deleted_at == null;
+    }
+
+    function phase2Sources(list) {
+      return list is list && list.size() > 0 && list.size() <= 4 && phase2Source(list[0])
+        && (list.size() < 2 || phase2Source(list[1]))
+        && (list.size() < 3 || phase2Source(list[2]))
+        && (list.size() < 4 || phase2Source(list[3]));
+    }
+
+    function phase2Version(bucket, id, before, after) {
+      let version = string(before.version);
+      let old = /databases/$(database)/documents/research/phase2/$(bucket)/$(id)/versions/$(version);
+      return after.version == before.version + 1 && after.actor == request.auth.uid
+        && after.createdAt == before.createdAt && existsAfter(old)
+        && getAfter(old).data.diff(before).affectedKeys().hasOnly(['id']);
+    }
+
+    function phase2Researcher(value) {
+      return value.keys().hasOnly(['analysis', 'classifications', 'knowledge', 'methods'])
+        && value.analysis is string && value.analysis.size() > 0 && value.analysis.size() <= 5000
+        && value.classifications is string && value.classifications.size() <= 5000
+        && value.knowledge is list && value.knowledge.size() <= 10
+        && value.methods is list && value.methods.size() <= 10;
+    }
+    function phase2Independent(value) {
+      return value.keys().hasOnly(['solution', 'knowledge', 'alternatives', 'assumptions'])
+        && value.solution is string && value.solution.size() > 0 && value.solution.size() <= 5000
+        && value.knowledge is string && value.knowledge.size() <= 5000
+        && value.alternatives is string && value.alternatives.size() <= 5000
+        && value.assumptions is string && value.assumptions.size() <= 5000;
+    }
+    function phase2Critic(value) {
+      return value.keys().hasOnly(['assessment', 'issues', 'counterexamples', 'experimentPlan', 'decision'])
+        && value.assessment is string && value.assessment.size() > 0 && value.assessment.size() <= 5000
+        && value.issues is string && value.issues.size() <= 5000
+        && value.counterexamples is string && value.counterexamples.size() <= 5000
+        && value.experimentPlan is string && value.experimentPlan.size() <= 5000
+        && value.decision in ['revise', 'experiment'];
+    }
+    function phase2Experiment(value) {
+      let path = /databases/$(database)/documents/research/phase2/methods/$(value.methodId);
+      let method = get(path).data;
+      let runId = method.researchRunIds[0];
+      let run = get(/databases/$(database)/documents/research/phase2/tasks/$(runId)).data;
+      return value.methodVersion == method.version && run.status == 'READY_FOR_EXPERIMENT'
+        && value.formula is string && value.formula.size() > 0 && value.formula.size() <= 5000
+        && value.criteria is string && value.criteria.size() > 0 && value.criteria.size() <= 5000
+        && value.samples is string && value.samples.matches('^[1-9][0-9]{0,6}$');
+    }
+    function phase2Advance(before, after) {
+      let same = after.result == before.result && after.attempt == before.attempt;
+      let next = after.status;
+      let prev = before.status;
+      return (same && prev == next && next in ['QUEUED', 'RESEARCHING', 'INDEPENDENT_SOLVING', 'REVIEWING'])
+        || (after.paused == false && (
+          (same && ((prev == 'DRAFT' && next == 'QUEUED')
+              || (prev == 'QUEUED' && next == 'RESEARCHING')
+              || (prev in ['DRAFT', 'QUEUED', 'RESEARCHING', 'INDEPENDENT_SOLVING', 'REVIEWING', 'NEEDS_REVISION', 'FAILED'] && next == 'CANCELLED')
+              || (prev in ['NEEDS_REVISION', 'READY_FOR_EXPERIMENT', 'FAILED', 'CANCELLED'] && next == 'ARCHIVED')
+              || (prev == 'READY_FOR_EXPERIMENT' && next == 'NEEDS_REVISION')))
+          || (prev in ['NEEDS_REVISION', 'FAILED'] && next == 'QUEUED' && after.attempt == before.attempt + 1
+              && after.attempt <= 3 && after.result.size() == 0)
+          || (before.mode == 'manual' && before.paused == false && after.attempt == before.attempt
+              && phase2Sources(before.sources)
+              && ((prev == 'RESEARCHING' && next == 'INDEPENDENT_SOLVING'
+                    && after.result.diff(before.result).affectedKeys().hasOnly(['researcher'])
+                    && phase2Researcher(after.result.researcher))
+                || (prev == 'INDEPENDENT_SOLVING' && next == 'REVIEWING'
+                    && after.result.diff(before.result).affectedKeys().hasOnly(['independent'])
+                    && phase2Independent(after.result.independent))
+                || (prev == 'REVIEWING' && after.result.diff(before.result).affectedKeys().hasOnly(['critic'])
+                    && phase2Critic(after.result.critic)
+                    && ((after.result.critic.decision == 'experiment' && next == 'READY_FOR_EXPERIMENT')
+                      || (after.result.critic.decision == 'revise' && next == 'NEEDS_REVISION'))))))
+        );
+    }
+
+    match /research/phase2/tasks/{id} {
+      allow read: if admin();
+      allow create: if admin() && id.matches('^[a-f0-9]{64}$')
+        && request.resource.data.keys().hasOnly(['title', 'objective', 'groupId', 'mode', 'model', 'budget', 'maxTokens',
+          'sources', 'batch', 'batches', 'promptVersion', 'status', 'paused', 'attempt', 'result',
+          'createdAt', 'updatedAt', 'version', 'actor'])
+        && request.resource.data.mode in ['manual', 'claude']
+        && request.resource.data.budget is number && request.resource.data.budget >= 0 && request.resource.data.budget <= 100
+        && request.resource.data.maxTokens is int && request.resource.data.maxTokens >= 256 && request.resource.data.maxTokens <= 4000
+        && request.resource.data.status == 'DRAFT' && request.resource.data.paused == false
+        && request.resource.data.attempt == 1 && request.resource.data.version == 1
+        && request.resource.data.result.size() == 0 && request.resource.data.actor == request.auth.uid
+        && phase2Sources(request.resource.data.sources);
+      allow update: if admin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paused', 'attempt', 'result', 'version', 'updatedAt', 'actor'])
+        && request.resource.data.paused is bool
+        && phase2Version('tasks', id, resource.data, request.resource.data)
+        && phase2Advance(resource.data, request.resource.data);
+    }
+    match /research/phase2/{kind}/{id} {
+      allow read: if admin() && kind in ['groups', 'knowledge', 'methods', 'experiments', 'logs'];
+      allow create: if admin() && request.resource.data.actor == request.auth.uid && (
+        (kind in ['groups', 'knowledge', 'methods'] && request.resource.data.verificationStatus == 'PROPOSED'
+          && request.resource.data.version == 1)
+        || (kind == 'experiments' && request.resource.data.status == 'WAITING' && request.resource.data.version == 1
+            && phase2Experiment(request.resource.data))
+        || kind == 'logs');
+      allow update: if admin() && kind in ['groups', 'knowledge', 'methods']
+        && request.resource.data.verificationStatus == 'PROPOSED'
+        && phase2Version(kind, id, resource.data, request.resource.data);
+    }
+    match /research/phase2/{kind}/{id}/versions/{version} {
+      allow read, create: if admin() && kind in ['tasks', 'groups', 'knowledge', 'methods', 'experiments'];
+    }
+
     // ============================================================
     // 14. MẶC ĐỊNH CHẶN CÁC ĐƯỜNG DẪN CHƯA CẤP QUYỀN
     //

@@ -19,5 +19,7 @@ const server = modules.map(([name, exports]) => {
 const transport = fs.readFileSync(path.join(root, 'transport.mjs'), 'utf8').replace(/export /g, '');
 const vactAi = fs.readFileSync(path.join(root, 'vact-ai.mjs'), 'utf8')
  .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const researchModel = fs.readFileSync(path.join(root, '../js/research/phase2/model.mjs'), 'utf8').replace(/^export /gm, '');
+const research = fs.readFileSync(path.join(root, 'research.mjs'), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const main = fs.readFileSync(path.join(root, 'index.mjs'), 'utf8').replace(/^import .*;\n/gm, '');
-fs.writeFileSync(path.join(root, 'worker.js'), [...server, transport, vactAi, main].join('\n'));
+fs.writeFileSync(path.join(root, 'worker.js'), [...server, transport, vactAi, researchModel, research, main].join('\n'));

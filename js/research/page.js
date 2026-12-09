@@ -7,7 +7,8 @@ import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHi
 import {jsonImport, pdfImport} from './import-ui.js';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 
-const sections = ['Kho đề thi','Nghiên cứu AI','Phòng thực nghiệm','Kiểm định phương pháp','Kho tri thức','Nhật ký hoạt động','Cài đặt'];
+const sections = ['Kho đề thi','Nghiên cứu AI','Nhóm dạng bài','Nhiệm vụ nghiên cứu','Kho tri thức','Kho phương pháp',
+  'Kiểm định phương pháp','Phòng thực nghiệm','Cài đặt','Nhật ký hoạt động'];
 const statsLabels = {
   exams:'Bộ đề', questions:'Câu hỏi', withAnswer:'Có đáp án', verified:'Đã xác minh',
   unverified:'Chưa xác minh', duplicates:'Trùng lặp', unclassified:'Chưa phân loại', withMedia:'Có ảnh hoặc bảng',
@@ -73,7 +74,7 @@ export function mountResearch(root, alive, standalone = false) {
       actions(button('Tạo bộ đề','new-exam'),button('Nhập JSON','json'),button('Chuyên đề','categories'),button('Thùng rác bộ đề','exam-trash','aria-pressed="false"')) +
       '</div><div data-exams aria-live="polite"></div></section>' +
       '<section class="research-panel"><div data-exam-details></div><div class="research-bar"><h2>Câu hỏi</h2>' +
-      actions(button('Xuất câu đã chọn','export'),button('Phân loại câu đã chọn','bulk'),button('Thùng rác câu hỏi','question-trash','aria-pressed="false"')) +
+      actions(button('Xuất câu đã chọn','export'),button('Nghiên cứu các câu đã chọn','research-selected'),button('Phân loại câu đã chọn','bulk'),button('Thùng rác câu hỏi','question-trash','aria-pressed="false"')) +
       '</div><form class="research-filters"><details><summary>Bộ lọc</summary><div class="research-form">' +
       Object.entries(filters).map(([key,label]) => field(key,label,filter[key],{options:filterOptions[key]})).join('') +
       '</div></details><div class="research-actions">' + field('search','Tìm theo từ khóa',filter.search,{type:'search',max:160}) +
@@ -361,6 +362,7 @@ export function mountResearch(root, alive, standalone = false) {
       if (valid()) saveJson(payload,'cau-hoi-nghien-cuu');
     },
     'bulk':bulk,
+    'research-selected':()=>{if(!selected.size)throw Error('Chọn ít nhất một câu trong tập Research.'); switchSection(3);},
   };
   content.onchange = event => {
     if (!event.target.dataset.pick) return;
@@ -379,17 +381,25 @@ export function mountResearch(root, alive, standalone = false) {
     finally { control.disabled = false; }
   };
 
-  root.querySelector('.research-nav').onclick = event => {
-    const control = event.target.closest('[data-section]');
-    if (!control) return;
-    const next = Number(control.dataset.section);
+  async function switchSection(next) {
     if (section === next) return;
     section = next;
-    root.querySelectorAll('[data-section]').forEach(button => button.setAttribute('aria-current',button === control?'page':'false'));
+    root.querySelectorAll('[data-section]').forEach(control => control.setAttribute('aria-current',Number(control.dataset.section) === next?'page':'false'));
     dialogs.querySelectorAll('dialog[open]').forEach(node => node.close());
     show('');
-    if (section === 0) workspace();
-    else content.innerHTML = '<section class="research-panel"><h2>' + esc(sections[section]) + '</h2><p>Chưa triển khai.</p></section>';
+    if (section === 0) {workspace();return;}
+    content.innerHTML='<p role="status">Đang tải phần nghiên cứu…</p>';
+    try {
+      const {mountPhase2}=await import('./phase2/page.js');
+      if(valid()&&section===next) mountPhase2(content,dialogs,next-1,{alive:()=>valid()&&section===next,
+        preselected:[...selected.values()],go:switchSection});
+    } catch(error) {
+      if(valid()&&section===next)show(error.message,true);
+    }
+  }
+  root.querySelector('.research-nav').onclick = event => {
+    const control = event.target.closest('[data-section]');
+    if(control)void switchSection(Number(control.dataset.section));
   };
   workspace();
 }

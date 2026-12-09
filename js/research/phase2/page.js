@@ -1,0 +1,294 @@
+import {getCurrentUser} from '../../cloud.js';
+import {escapeHtml as esc} from '../../utils.js';
+import {block,button,dialog,download,field,renderMath,saveButton,saveJson,status,submit} from '../ui.js';
+import {phase2Store} from './store.js';
+import {researchStore} from '../store.js';
+import {showAssets} from '../editors.js';
+import {states,roles,roleLabels,knowledgeFields,methodFields,experimentFields,promptFor,estimate,eligible,maxResultBytes,splitBatches} from './model.mjs';
+
+export const phase2Sections=['Nghiên cứu AI','Nhóm dạng bài','Nhiệm vụ nghiên cứu','Kho tri thức','Kho phương pháp',
+  'Kiểm định phương pháp','Phòng thực nghiệm','Cài đặt','Nhật ký hoạt động'];
+const labels={groups:'Nhóm dạng bài',knowledge:'Kho kiến thức nền tảng',methods:'Kho phương pháp giải',
+  experiments:'Hàng đợi thực nghiệm',logs:'Nhật ký nghiên cứu',tasks:'Nhiệm vụ nghiên cứu',review:'Trung tâm phản biện'};
+const fields={groups:{subject:'Môn thi',topic:'Chủ đề',foundation:'Kiến thức nền tảng',title:'Dạng bài',variant:'Biến thể',notes:'Ghi chú'},
+  knowledge:knowledgeFields,methods:methodFields,experiments:experimentFields};
+const views=[null,'groups','tasks','knowledge','methods','review','experiments','settings','logs'];
+const actions=(...children)=>'<div class="research-actions">'+children.join('')+'</div>';
+const form=html=>'<form class="research-form">'+html+'</form>';
+const full=html=>'<div class="research-wide">'+html+'</div>';
+const ids=text=>String(text||'').split(/[\s,]+/).filter(Boolean);
+const $=(root,action)=>root.querySelector('[data-action="'+action+'"]');
+const dollar=value=>value==null?'Chưa có số liệu':Number(value).toFixed(6)+' USD';
+const apiRoot='https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/';
+const errors={'provider-busy':'Nhà cung cấp đang xử lý một phiên.','budget-exceeded':'Đã đạt giới hạn ngân sách hoặc số phiên.',
+  'invalid-stage':'Nhiệm vụ đã đổi trạng thái hoặc mô hình.','invalid-sources':'Câu nguồn đã đổi phiên bản hoặc rời tập Research.',
+  'provider-configuration':'Máy chủ Claude chưa được cấu hình.'};
+async function api(action,body) {
+  const user=getCurrentUser();
+  if(!user)throw Error('Phiên đăng nhập đã hết hạn.');
+  const token=await user.getIdToken();
+  if(getCurrentUser()!==user)throw Error('Tài khoản đã thay đổi.');
+  const response=await fetch(apiRoot+action,{method:body?'POST':'GET',
+    headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},
+    body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(42000),cache:'no-store'});
+  const data=await response.json().catch(()=>null);
+  if(!response.ok||!data?.ok)throw Error(errors[data?.error]||'API nghiên cứu chưa khả dụng.');
+  return data.result;
+}
+
+export function mountPhase2(container,dialogs,section,{alive,preselected=[],go}) {
+  const store=phase2Store();
+  let token=0;
+  const view=views[section];
+  const heading=view?labels[view]||'Nhà cung cấp AI':'Tổng quan nghiên cứu V-ACT';
+  container.innerHTML='<section class="research-panel"><h2>'+esc(heading)+'</h2><div data-phase2-body></div><p data-phase2-status role="status"></p></section>';
+  const body=container.querySelector('[data-phase2-body]'), notice=container.querySelector('[data-phase2-status]');
+  const show=(message,error=false)=>status(notice,message,error);
+  const report=error=>show(error.message||'Không tải được dữ liệu.',true);
+  function bind(root,handlers,target=notice) {
+    root.addEventListener('click',async event=>{
+      const el=event.target.closest('[data-action]');
+      const action=el&&handlers[el.dataset.action];
+      if(!action||el.disabled)return;
+      el.disabled=true;
+      try {await action(el);}
+      catch(error){status(target,error.message,true);}
+      finally{el.disabled=false;}
+    });
+  }
+  function openRecord(kind,old=null,seed={},links={}) {
+    const linkFields=kind==='experiments'?'':full(field('relatedQuestionIds','Mã câu hỏi liên quan',(links.relatedQuestionIds||old?.relatedQuestionIds||[]).join(', '),{max:6000})+
+      field('requiredKnowledgeIds','Mã kiến thức tiên quyết',(old?.requiredKnowledgeIds||[]).join(', '),{max:6000})+
+      (kind==='methods'?field('problemTypeIds','Mã các dạng bài bổ sung',(old?.problemTypeIds||[]).join(', '),{max:6000}):''));
+    const node=dialog(dialogs,old?'Sửa bản ghi':labels[kind],form(
+      Object.entries(fields[kind]).map(([key,label])=>field(key,label,old?.[key]||seed[key]||'',
+        {type:'textarea',wide:true,max:5000,required:key==='title'})).join('')+linkFields+
+      (kind==='knowledge'?full('<div data-formula class="research-math"></div>'):'')+full(saveButton('Lưu bản ghi'))));
+    if(kind==='knowledge') {
+      const input=node.querySelector('[name="formula"]'),target=node.querySelector('[data-formula]');
+      const paint=()=>{target.replaceChildren();void renderMath(target,input.value.trim());};
+      input.oninput=paint; paint();
+    }
+    submit(node,async data=>{
+      const values=Object.fromEntries(Object.keys(fields[kind]).map(key=>[key,data[key]]));
+      const relation=kind==='experiments'?links:{...old,...links,relatedQuestionIds:ids(data.relatedQuestionIds),
+        requiredKnowledgeIds:ids(data.requiredKnowledgeIds),problemTypeIds:ids(data.problemTypeIds)};
+      await store.saveRecord(kind,values,old,relation);
+      node.close(); if(alive()) {show('Đã lưu phiên bản.');await renderList();}
+    });
+  }
+  async function history(kind,row) {
+    const items=await store.history(kind,row.id);
+    if(!alive())return;
+    const node=dialog(dialogs,'Lịch sử phiên bản',items.length?
+      '<ul class="research-list">'+items.map((item,index)=>'<li>'+esc('Phiên bản '+item.version+' · '+item.updatedAt)+
+        button('Tải JSON','revision','data-index="'+index+'"')+'</li>').join('')+'</ul>':'<p>Chưa có phiên bản cũ.</p>');
+    bind(node,{revision:el=>saveJson(items[Number(el.dataset.index)],'phien-ban')},node.querySelector('.research-status'));
+  }
+  function regroup(row,split) {
+    const node=dialog(dialogs,split?'Tách nhóm':'Hợp nhất nhóm',form(
+      full(field('target','Mã nhóm đích','',{required:true}))+
+      (split?full(field('moving','Mã câu cần chuyển','',{type:'textarea',max:6000,required:true})):full('<p>Toàn bộ câu chuyển sang nhóm đích. Nhóm nguồn được lưu trữ.</p>'))+
+      full(saveButton('Xác nhận'))));
+    submit(node,async d=>{
+      const target=await store.get('groups',d.target.trim());
+      if(!target)throw Error('Không tìm thấy nhóm đích.');
+      await store.regroup(target,row,ids(d.moving),split);
+      node.close(); if(alive()) await renderList();
+    });
+  }
+  function recordDetails(kind,row) {
+    const node=dialog(dialogs,row.title||labels[kind],block('Mã',row.id)+
+      Object.entries(fields[kind]).map(([key,label])=>block(label,row[key])).join('')+
+      block('Câu hỏi liên quan',row.relatedQuestionIds?.join(', '))+block('Kiến thức tiên quyết',row.requiredKnowledgeIds?.join(', '))+
+      block('Phiên bản phương pháp',row.methodVersion)+block('Xác minh',row.verificationStatus?'Đề xuất, chờ kiểm chứng':'')+
+      (kind==='knowledge'?'<div data-math class="research-math"></div>':''));
+    if(kind==='knowledge')void renderMath(node.querySelector('[data-math]'),row.formula);
+  }
+  async function makeTask() {
+    const groups=await store.page('groups');
+    if(!alive())return;
+    const valid=preselected.filter(eligible);
+    const node=dialog(dialogs,'Tạo nhiệm vụ nghiên cứu',form(
+      field('title','Tên nhiệm vụ','',{required:true,max:240})+field('groupId','Nhóm dạng bài','',{options:Object.fromEntries(groups.rows.filter(r=>!r.archived).map(r=>[r.id,r.title]))})+
+      field('objective','Mục tiêu','',{type:'textarea',wide:true,max:1000})+
+      field('questions','Mã câu từ một hoặc nhiều bộ đề',valid.map(row=>row.id).join(', '),{type:'textarea',wide:true,max:6000,required:true})+
+      field('mode','Cách chạy','manual',{options:{manual:'Thủ công',claude:'Claude API'}})+
+      field('model','Mã mô hình','',{max:100})+field('budget','Tổng ngân sách USD','0',{type:'number'})+
+      field('maxTokens','Token đầu ra mỗi vai trò','1800',{type:'number'})+field('batch','Số câu tối đa mỗi lô','4',{type:'number'})+
+      full('<p>Chọn câu thuộc tập Research trong Kho đề thi. Có thể chọn từ nhiều bộ đề rồi bấm “Nghiên cứu các câu đã chọn”.</p>')+
+      full(actions(button('Xem trước dữ liệu','preview'),saveButton('Tạo nhiệm vụ')))+full('<pre class="research-text" data-preview></pre>')));
+    node.querySelector('[name="budget"]').step='0.000001';
+    node.querySelector('[name="groupId"]').onchange=event=>{
+      const group=groups.rows.find(row=>row.id===event.target.value);
+      if(group?.relatedQuestionIds?.length)node.querySelector('[name="questions"]').value=group.relatedQuestionIds.join(', ');
+    };
+    const message=node.querySelector('.research-status');
+    let previewId='';
+    const signature=()=>JSON.stringify([...new FormData(node.querySelector('form'))]);
+    bind(node,{preview:async()=>{
+      const data=Object.fromEntries(new FormData(node.querySelector('form')));
+      const snapshot=signature();
+      const questions=await store.questions([...new Set(ids(data.questions))].slice(0,61));
+      const size=Number(data.batch);
+      if(!Number.isInteger(size)||size<1||size>4||!questions.length||questions.length>60)throw Error('Chọn 1–60 câu, mỗi lô từ 1 đến 4 câu.');
+      const prompts=splitBatches(questions,size).map(batch=>promptFor('researcher',batch,{},data.objective));
+      let footer=prompts.length+' lô. Mỗi vai trò có gói riêng.';
+      if(data.mode==='claude') {
+        const config=await api('config');
+        if(!config.configured||config.model!==data.model)throw Error('Hãy dùng mã mô hình đúng trong Cài đặt.');
+        const projected=prompts.reduce((sum,prompt)=>sum+estimate(prompt,Math.min(config.maxTokens,Number(data.maxTokens)),config).cost,0);
+        footer+=' Ước tính riêng vai trò đầu: '+dollar(projected)+'.';
+      }
+      node.querySelector('[data-preview]').textContent=footer+'\n'+prompts.map(p=>p.text).join('\n');
+      previewId=snapshot;
+    }},message);
+    submit(node,async d=>{
+      if(signature()!==previewId)throw Error('Hãy xem trước dữ liệu của cấu hình hiện tại.');
+      const results=await store.createTasks({ids:ids(d.questions),title:d.title,objective:d.objective,groupId:d.groupId,
+        mode:d.mode,model:d.model,budget:Number(d.budget),maxTokens:Number(d.maxTokens),batchSize:Number(d.batch)});
+      node.close();
+      if(alive()) {show('Đã lưu '+results.length+' lô, '+results.filter(r=>r.existing).length+' lô đã có.');await renderList();}
+    });
+  }
+  function openTask(initial) {
+    let task=initial;
+    const node=dialog(dialogs,task.title,'<div data-task></div>');
+    const target=node.querySelector('[data-task]'), message=node.querySelector('.research-status');
+    const transitions={DRAFT:['QUEUED','CANCELLED'],QUEUED:['RESEARCHING','CANCELLED'],RESEARCHING:['CANCELLED'],
+      INDEPENDENT_SOLVING:['CANCELLED'],REVIEWING:['CANCELLED'],NEEDS_REVISION:['QUEUED','ARCHIVED','CANCELLED'],
+      FAILED:['QUEUED','ARCHIVED','CANCELLED'],READY_FOR_EXPERIMENT:['NEEDS_REVISION','ARCHIVED'],CANCELLED:['ARCHIVED']};
+    const labels={QUEUED:'Đưa vào hàng đợi',RESEARCHING:'Bắt đầu nghiên cứu',NEEDS_REVISION:'Yêu cầu nghiên cứu lại',
+      CANCELLED:'Hủy nhiệm vụ',ARCHIVED:'Lưu trữ'};
+    const refresh=async()=>{task=await store.get('tasks',task.id);paint();await renderList();};
+    async function packet() {
+      const current=await store.get('tasks',task.id);
+      if(!current||current.version!==task.version||current.paused||!roles[current.status])throw Error('Nhiệm vụ đã thay đổi. Hãy tải lại.');
+      const source=await store.originals(current);
+      return {...promptFor(roles[current.status],source,current.result,current.objective),attachmentIds:[...new Set(source.flatMap(q=>q.attachmentIds))]};
+    }
+    function paint() {
+      const role=roles[task.status], canRun=role&&!task.paused, result=task.result||{};
+      target.innerHTML=block('Trạng thái',states[task.status]+(task.paused?' · Tạm dừng':''))+
+        block('Lô và phiên bản','Lô '+task.batch+'/'+task.batches+' · Lượt '+task.attempt+' · Bản '+task.version)+
+        block('Mục tiêu',task.objective)+block('Ngân sách lô / đã giữ hoặc ghi nhận',dollar(task.budget)+' / '+dollar(task.spent||0))+
+        block('Nguồn',task.sources.map(q=>q.id+' v'+q.version).join(', '))+
+        block('Lỗi phiên gần nhất',task.lastError)+block('Token và chi phí do nhà cung cấp trả về',task.usage?JSON.stringify(task.usage,null,2):'')+
+        actions(...(transitions[task.status]||[]).map(to=>button(labels[to],'state','data-state="'+to+'"')),
+          ...((role||task.status==='QUEUED')?[button(task.paused?'Tiếp tục':'Tạm dừng',task.paused?'resume':'pause')]:[]),
+          button('Tải lại','reload'),button('Phiên bản','history'))+
+        (canRun?block('Phiên đang chờ',roleLabels[role])+actions(button('Xem gói','preview'),
+          ...(task.mode==='manual'?[button('Xuất gói JSON','json'),button('Xuất prompt','text'),button('Nhập kết quả JSON','import')]:
+            [button('Chạy Claude','paid')]))+'<pre class="research-text" data-packet></pre><div data-original-assets class="research-attachments"></div>':'')+
+        Object.entries(result).map(([key,val])=>'<details><summary>'+esc(roleLabels[key])+'</summary>'+
+          '<pre class="research-text">'+esc(JSON.stringify(val,null,2))+'</pre></details>').join('')+
+        (result.researcher?actions(button('Lưu kiến thức đề xuất','save-knowledge'),button('Lưu phương pháp đề xuất','save-methods')):'');
+    }
+    function suggested(kind) {
+      const rows=task.result?.researcher?.[kind]||[];
+      const picker=dialog(dialogs,labelsFor(kind),rows.length?rows.map((row,i)=>
+        '<p>'+esc(row.title)+' '+button('Mở bản đề xuất','pick','data-index="'+i+'"')+'</p>').join(''):'<p>Phiên này chưa đề xuất bản ghi.</p>');
+      bind(picker,{pick:el=>{
+        const seed=rows[Number(el.dataset.index)];
+        picker.close();
+        openRecord(kind,null,kind==='methods'?{...seed,reviewResults:task.result?.critic?.assessment||''}:seed,
+          {researchRunIds:[task.id],relatedQuestionIds:task.sources.map(row=>row.id)});
+      }},picker.querySelector('.research-status'));
+    }
+    bind(node,{
+      state:async el=>{
+        if(el.dataset.state==='CANCELLED'&&!window.confirm('Hủy nhiệm vụ này?'))return;
+        task=await store.mutate(task,'transition',el.dataset.state);paint();await renderList();
+      },
+      pause:async()=>{task=await store.mutate(task,'pause');paint();await renderList();},
+      resume:async()=>{task=await store.mutate(task,'resume');paint();await renderList();},
+      reload:refresh,history:()=>history('tasks',task),
+      preview:async()=>{const data=await packet();target.querySelector('[data-packet]').textContent=data.system+'\n\n'+data.text;await showAssets(researchStore(),target.querySelector('[data-original-assets]'),data.attachmentIds);},
+      json:async()=>saveJson({taskId:task.id,role:roles[task.status],...await packet()},'goi-nghien-cuu'),
+      text:async()=>{const p=await packet();download(new Blob([p.system+'\n\n'+p.text],{type:'text/plain'}),'prompt-nghien-cuu.txt');},
+      import:()=>{
+        const editor=dialog(dialogs,'Nhập kết quả '+roleLabels[roles[task.status]],
+          '<p>Dán kết quả JSON hoặc chọn tệp. Kết quả được lưu ở trạng thái đề xuất.</p>'+
+          form(full('<label><span>Tệp JSON</span><input name="file" type="file" accept=".json,application/json"></label>')+
+            field('result','Kết quả JSON','',{type:'textarea',wide:true,max:maxResultBytes})+full(saveButton('Kiểm tra và lưu'))));
+        submit(editor,async(data,f)=>{
+          const file=f.elements.file.files[0];
+          if(file?.size>maxResultBytes)throw Error('Tệp kết quả quá lớn.');
+          const parsed=JSON.parse(file?await file.text():data.result);
+          task=await store.mutate(task,'import',parsed);
+          editor.close();paint();await renderList();
+        });
+      },
+      paid:async()=>{
+        const config=await api('config');
+        if(!config.configured||config.model!==task.model)throw Error('Claude chưa sẵn sàng cho mô hình này.');
+        const guess=estimate(await packet(),Math.min(config.maxTokens,task.maxTokens),config);
+        if(!window.confirm('Cho phép gọi Claude? Ước tính '+dollar(guess.cost)+', ngân sách lô '+dollar(task.budget)+'.'))return;
+        await api('run',{id:task.id,version:task.version,allowPaid:true});await refresh();
+      },
+      'save-knowledge':()=>suggested('knowledge'),'save-methods':()=>suggested('methods'),
+    },message);
+    paint();
+  }
+  const labelsFor=kind=>labels[kind];
+  async function renderList() {
+    if(!alive()||!view||view==='settings')return;
+    const run=++token, kind=view==='review'?'tasks':view;
+    body.innerHTML='<p role="status">Đang tải…</p>';
+    const rows=await store.page(kind);
+    if(run!==token||!alive())return;
+    body.innerHTML=(kind==='tasks'&&view!=='review'?actions(button('Tạo nhiệm vụ','create')):
+      ['groups','knowledge','methods'].includes(kind)?actions(button('Tạo bản ghi','new')):'')+
+      (kind==='experiments'?'<p>Chỉ chuẩn bị dữ liệu. Bộ chạy thực nghiệm</p><p>Chưa triển khai.</p>':'')+
+      '<ul class="research-list" data-phase2-rows></ul>'+button('Trang sau','more',rows.cursor?'':'hidden');
+    const lookup=new Map(), list=body.querySelector('[data-phase2-rows]');
+    function append(items) {
+      for(const row of items) {
+        if(view==='review'&&!row.result?.critic&&row.status!=='REVIEWING')continue;
+        lookup.set(row.id,row);
+        const element=document.createElement('li');
+        const title=row.title||row.operation||row.methodId||row.id;
+        const key='data-id="'+esc(row.id)+'"';
+        element.innerHTML='<div><strong>'+esc(title)+'</strong><small>'+
+          esc(row.status?states[row.status]||row.status:row.archived?'Đã lưu trữ':row.details||row.id)+'</small></div>'+
+          (kind==='logs'?'<small>'+esc(row.updatedAt)+'</small>':actions(button('Mở','open',key),button('Phiên bản','version',key),
+            ...(['groups','knowledge','methods'].includes(kind)?[button('Sửa','edit',key)]:[]),
+            ...(kind==='groups'&&!row.archived?[button('Tách','split',key),button('Hợp nhất','merge',key)]:[]),
+            ...(kind==='methods'?[button('Đưa vào hàng đợi','queue',key)]:[])));
+        list.append(element);
+      }
+    }
+    append(rows.rows);
+    const empty=document.createElement('p'); empty.textContent='Chưa có bản ghi trên trang này.';
+    if(!lookup.size)list.after(empty);
+    let cursor=rows.cursor;
+    const handle=el=>lookup.get(el.dataset.id);
+    bind(body.querySelector('ul'),{
+      open:el=>kind==='tasks'?openTask(handle(el)):recordDetails(kind,handle(el)),
+      version:el=>history(kind,handle(el)),edit:el=>openRecord(kind,handle(el)),
+      split:el=>regroup(handle(el),true),merge:el=>regroup(handle(el),false),
+      queue:el=>{const row=handle(el);openRecord('experiments',null,{formula:'',criteria:''},{methodId:row.id,methodVersion:row.version});},
+    });
+    if($(body,'create'))$(body,'create').onclick=()=>void makeTask().catch(report);
+    if($(body,'new'))$(body,'new').onclick=()=>openRecord(kind);
+    $(body,'more').onclick=async event=>{
+      const button=event.currentTarget;button.disabled=true;
+      try {const next=await store.page(kind,cursor);cursor=next.cursor;append(next.rows);if(lookup.size)empty.remove();button.hidden=!cursor;}
+      catch(error){report(error);}finally{button.disabled=false;}
+    };
+  }
+  if(!view) {
+    body.innerHTML='<p>Phân tích câu trong tập Research, phản biện qua ba phiên và chuẩn bị dữ liệu thực nghiệm.</p>'+
+      actions(button('Mở nhiệm vụ','tasks'),button('Mở nhóm dạng bài','groups'),button('Mở trung tâm phản biện','review'))+
+      '<div class="research-cards" data-summary role="status">Đang tải thống kê…</div>';
+    void store.counts().then(counts=>{if(alive())body.querySelector('[data-summary]').innerHTML=Object.entries(counts)
+      .map(([key,value])=>'<div><strong>'+value+'</strong><span>'+esc(labels[key])+'</span></div>').join('');}).catch(error=>{
+      if(alive())status(body.querySelector('[data-summary]'),error.message,true);
+    });
+    bind(body,{tasks:()=>go(3),groups:()=>go(2),review:()=>go(6)});
+  } else if(view==='settings') {
+    body.innerHTML='<p>Chế độ thủ công dùng gói JSON hoặc prompt. Khóa Claude và giới hạn nhà cung cấp được cấu hình trên Worker.</p>'+
+      button('Kiểm tra máy chủ','config')+'<pre class="research-text" data-config></pre>';
+    bind(body,{config:async()=>{body.querySelector('[data-config]').textContent=JSON.stringify(await api('config'),null,2);}});
+  } else void renderList().catch(report);
+}

@@ -1,6 +1,6 @@
 # Kho đề Nghiên Cứu
 
-Giai đoạn 01 cung cấp dữ liệu đầu vào cho nghiên cứu. Quản trị viên mở **Nghiên Cứu** ở thanh bên hoặc **Quản lý → Huấn luyện AI**. Hai đường vào dùng chung dữ liệu. Sáu khu vực sau **Kho đề thi** hiển thị “Chưa triển khai”.
+Giai đoạn 01 cung cấp dữ liệu đầu vào cho nghiên cứu. Quản trị viên mở **Nghiên Cứu** ở thanh bên hoặc **Quản lý → Huấn luyện AI**. Hai đường vào dùng chung dữ liệu. Các khu vực nghiên cứu phương pháp và hàng đợi được mô tả trong [hướng dẫn Bước 2](research-phase2.md).
 
 ## Quy trình sử dụng
 
