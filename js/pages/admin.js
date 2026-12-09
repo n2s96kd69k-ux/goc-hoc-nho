@@ -62,7 +62,7 @@ export async function renderAdmin(root, params = {}) {
   }
   else if (tab === 'research') {
     try {
-      const {mountResearch} = await import('../research/page.js?v=central-ai');
+      const {mountResearch} = await import('../research/page.js?v=search-recovery');
       if (alive()) mountResearch(view, alive);
     } catch {
       if (alive()) view.textContent = 'Chưa tải được kho Nghiên Cứu. Hãy tải lại trang.';

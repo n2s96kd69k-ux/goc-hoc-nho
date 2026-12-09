@@ -50,6 +50,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
  let teamStatus = 200;
  let teamText = '{"readable":true,"text":"Tiếng Việt"}';
  let calls = 0, readable = true, providerFailure = false;
+ const searchModels = [];
  const original = global.fetch;
  global.fetch = async (url, options = {}) => {
   const {hostname,pathname} = new URL(url);
@@ -67,6 +68,21 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    if (pathname.endsWith(':rollback')) return Response.json({});
    const stored = docs.get(decodeURIComponent(pathname.slice('/v1/'.length)));
    return stored ? Response.json({fields:encode(stored).mapValue.fields}) : new Response(null,{status:404});
+  }
+  if (hostname === 'api.openai.com' && pathname === '/v1/responses') {
+   assert.equal(options.headers.Authorization,'Bearer '+keys.openai);
+   assert.equal(body.tools[0].type,'web_search');
+   assert.equal(body.tool_choice,'required');
+   searchModels.push(body.model);
+   const headers={'x-request-id':'req_abc123'};
+   if (body.input === 'đề thi thử 2027' && body.model === 'gpt-4.1-mini') {
+    return Response.json({error:{code:'model_not_found',param:'model',message:keys.openai}},{status:404,headers});
+   }
+   if (body.input === 'kiểm tra số dư') return Response.json({error:{code:'credit_balance_exhausted',message:keys.openai}},{status:429,headers});
+   if (body.input === 'kiểm tra cấu hình') return Response.json({error:{code:'invalid_value',param:'input',message:keys.openai}},{status:400,headers});
+   return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[
+    {type:'output_text',annotations:[{type:'url_citation',url:'https://exam.example/exam.pdf',title:'Đề thi thử'}]},
+   ]}]});
   }
   if (hostname === 'gpt.teamsoclo.site') {
    assert.equal(options.redirect,'manual');
@@ -155,6 +171,23 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(JSON.parse(researchBody).result.configured,true,'Bước 2 uses Claude saved in API AI');
   assert.equal(JSON.parse(researchBody).result.model,'claude-sonnet-4-6');
   assert.ok(!researchBody.includes(keys.claude));
+  const bankSearch = query => worker.fetch(new Request('https://worker/api/research/bank-ai/search',{
+   method:'POST',headers:{Authorization:'Bearer '+OWNER_UID,'Content-Type':'application/json'},body:JSON.stringify({query}),
+  }),env);
+  const compatibleSearch = await bankSearch('đề thi thử 2027');
+  assert.equal(compatibleSearch.status,200,'Search retries a known model incompatibility');
+  assert.equal((await compatibleSearch.json()).result.sources[0].url,'https://exam.example/exam.pdf');
+  assert.deepEqual(searchModels,['gpt-4.1-mini','gpt-5.4-mini']);
+  const bill = await bankSearch('kiểm tra số dư');
+  assert.equal(bill.status,429);
+  const billText = await bill.text();
+  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',upstreamStatus:429,requestId:'req_abc123'});
+  assert.ok(!billText.includes(keys.openai));
+  const badParams = await bankSearch('kiểm tra cấu hình');
+  assert.equal(badParams.status,502);
+  assert.equal((await badParams.json()).error,'bank-ai-upstream-request');
+  assert.equal(searchModels.length,4,'Do not retry billing errors or arbitrary request rejections');
+
   readable = false;
   assert.equal((await (await recognize()).json()).result.text,'');
   providerFailure = true;

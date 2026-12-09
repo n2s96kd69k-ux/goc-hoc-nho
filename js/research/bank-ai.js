@@ -11,7 +11,16 @@ const errors = {
   'bank-ai-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp quét PDF để kiểm tra và xác nhận nơi nhận ảnh.',
   'ai-config-key':'Worker chưa mở được khóa API đã lưu.',
   'bank-ai-key':'Nhà cung cấp từ chối khóa hoặc quyền dùng mô hình.',
-  'bank-ai-quota':'Nhà cung cấp đang giới hạn lượt gọi hoặc khóa đã hết số dư.',
+  'bank-ai-quota':'Nhà cung cấp đang giới hạn lượt gọi. Thử lại sau.',
+  'bank-ai-credits':'Tài khoản API đã hết số dư hoặc chạm hạn mức chi tiêu. Kiểm tra Billing của nhà cung cấp.',
+  'bank-ai-model':'Nhà cung cấp từ chối mô hình hoặc công cụ tìm kiếm web. Kiểm tra quyền truy cập của dự án API.',
+  'bank-ai-region':'Nhà cung cấp không phục vụ khu vực mà Worker gửi yêu cầu.',
+  'bank-ai-upstream-request':'Nhà cung cấp từ chối cấu hình yêu cầu. Mã bên dưới giúp đối chiếu trong nhật ký.',
+  'bank-ai-provider':'Máy chủ GPT chưa trả được kết quả. Hãy thử lại sau.',
+  'database-error':'Worker gặp lỗi khi đọc hoặc cập nhật dữ liệu của tác vụ.',
+  'service-auth-failed':'Worker chưa kết nối được với Firebase.',
+  'configuration-error':'Worker thiếu cấu hình máy chủ.',
+  'unauthenticated':'Phiên đăng nhập đã hết hạn.',
   'bank-ai-limit':'Đã dùng hết lượt GPT hôm nay. Hạn mức làm mới lúc 0 giờ Việt Nam.',
   'bank-ai-incomplete':'GPT chưa trả đủ nội dung. Hãy thử lại với ít trang hoặc từ khóa cụ thể hơn.',
   'bank-ai-timeout':'GPT phản hồi quá lâu. Hãy thử lại với ít trang hơn.',
@@ -35,7 +44,13 @@ async function bankRequest(action='', payload, signal) {
   const data = await response.json().catch(()=>null);
   if (getCurrentUser() !== user) throw Error('Tài khoản đã thay đổi.');
   if (!response.ok || !data?.ok) {
-    throw Error(errors[data?.error] || errors[response.status === 404 ? 'not-found' : ''] || 'GPT chưa xử lý được yêu cầu.');
+    const message = errors[data?.error] || errors[response.status === 404 ? 'not-found' : ''] || errors['bank-ai-provider'];
+    const details = [];
+    if (Number.isSafeInteger(data?.upstreamStatus) && data.upstreamStatus >= 100 && data.upstreamStatus <= 599) {
+      details.push('HTTP ' + data.upstreamStatus);
+    }
+    if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
+    throw Error(message + (details.length ? ' (' + details.join(' · ') + ')' : ''));
   }
   return data.result;
 }
@@ -46,13 +61,33 @@ export function bankAiSearch(root, openExam) {
     field('query','Kỳ thi, năm hoặc chủ đề','',{type:'search',required:true,max:300}) +
     '<div>' + saveButton('Tìm nguồn đề') + '</div></form>' +
     '<p>Tìm nguồn công khai bằng OpenAI. Mở nguồn để kiểm tra hoặc lưu link vào một bộ đề mới.</p>' +
+    '<div class="research-actions" data-web-fallback hidden>' +
+      '<a class="btn btn-soft btn-sm" target="_blank" rel="noopener noreferrer">Tìm bằng Google</a></div>' +
     '<ul class="research-list" data-sources></ul>',()=>request.abort());
   const list = node.querySelector('[data-sources]'), notice = node.querySelector('.research-status');
+  const fallback = node.querySelector('[data-web-fallback]');
+  const queryField = node.querySelector('[name="query"]');
+  queryField.addEventListener('input',()=>{fallback.hidden = true; status(notice,'');});
+  const sameQuery = query => node.open && queryField.value === query;
+  function showFallback(query) {
+    const url = new URL('https://www.google.com/search');
+    url.searchParams.set('q',query.trim());
+    fallback.querySelector('a').href = url.href;
+    fallback.hidden = false;
+  }
   submit(node,async ({query})=>{
     list.replaceChildren();
+    fallback.hidden = true;
     status(notice,'GPT đang tìm nguồn đề…');
-    const {sources} = await bankRequest('search',{query},request.signal);
-    if (!node.open) return;
+    let sources;
+    try {
+      ({sources} = await bankRequest('search',{query},request.signal));
+    } catch (error) {
+      if (!sameQuery(query)) return;
+      showFallback(query);
+      throw error;
+    }
+    if (!sameQuery(query)) return;
     sources.forEach((source,index)=>{
       const row = document.createElement('li');
       row.innerHTML = '<div><strong>' + esc(source.title) + '</strong><small>' + esc(source.host) +
@@ -61,6 +96,7 @@ export function bankAiSearch(root, openExam) {
         button('Tạo bộ đề từ nguồn này','use-source','data-source="' + index + '"') + '</div>';
       list.append(row);
     });
+    if (!sources.length) showFallback(query);
     status(notice,sources.length ? 'Tìm thấy ' + sources.length + ' nguồn có trích dẫn.' : 'Chưa tìm thấy nguồn đề phù hợp.');
     list.onclick = ({target})=>{
       const control = target.closest('[data-source]');

@@ -47,6 +47,10 @@ globalThis.fetch=async (url,options={})=>{
     assert.equal(input.store,false);
     assert.equal(input.model,team?'gpt-5.6-luna':'gpt-4.1-mini');
     if (team) assert.equal(input.tools,undefined);
+    if (input.input==='đề thi thử 2027') {
+      return Response.json({error:{code:'invalid_value',param:'input',message:'Private provider diagnostic'}},
+        {status:400,headers:{'x-request-id':'req_research_2027'}});
+    }
     bankCalls.push({...input,team});
     const firstPage=Number(input.input?.[0]?.content?.[1]?.text?.split(' ').at(-1));
     const payload=input.tools ? {
@@ -491,6 +495,13 @@ try {
 
   await click('Tìm đề bằng GPT');
   const search=page.getByRole('dialog',{name:'Tìm đề bằng GPT'});
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử 2027');
+  await click('Tìm nguồn đề',search);
+  const google=search.getByRole('link',{name:'Tìm bằng Google',exact:true});
+  await google.waitFor();
+  assert.equal(new URL(await google.getAttribute('href')).searchParams.get('q'),'đề thi thử 2027');
+  await search.getByText(/HTTP 400 · Mã req_research_2027/).waitFor();
+  assert.equal(await search.getByText(/Private provider diagnostic/).count(),0);
   await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('Đề thi thử V-ACT có đáp án');
   await click('Tìm nguồn đề',search);
   const foundLink=search.getByRole('link',{name:'Mở nguồn'});
