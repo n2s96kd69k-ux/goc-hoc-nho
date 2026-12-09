@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {resolve, extname} from 'node:path';
+import {chromium} from 'playwright';
+import {initializeTestEnvironment} from '@firebase/rules-unit-testing';
+import {setDoc, doc} from 'firebase/firestore';
+
+const root = resolve(fileURLToPath(new URL('..',import.meta.url)));
+const projectId = 'demo-goc-hoc-nho';
+const [host,port] = (process.env.FIRESTORE_EMULATOR_HOST || '').split(':');
+if (!host || !port) throw Error('Run with the Firestore emulator.');
+const env = await initializeTestEnvironment({projectId,firestore:{rules:await readFile(resolve(root,'firestore.rules'),'utf8')}});
+await env.withSecurityRulesDisabled(async ctx => {
+  await setDoc(doc(ctx.firestore(),'users','research-ui-admin'),{role:'admin'});
+  await setDoc(doc(ctx.firestore(),'users','research-ui-member'),{role:'member'});
+});
+const mime = {'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html','.wasm':'application/wasm','.svg':'image/svg+xml'};
+const server = createServer(async (request,response) => {
+  const pathname = new URL(request.url,'http://localhost').pathname;
+  const file = resolve(root,'.'+(pathname==='/'?'/index.html':decodeURIComponent(pathname)));
+  if (!file.startsWith(root+'/')) return response.writeHead(403).end();
+  try {
+    const data = await readFile(file);
+    response.writeHead(200,{'content-type':mime[extname(file)] || 'application/octet-stream'}).end(data);
+  } catch { response.writeHead(404).end(); }
+});
+const quote = JSON.stringify;
+function fixture(role) {
+  const uid = 'research-ui-'+role;
+  return [
+    "import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';",
+    "import {getFirestore,connectFirestoreEmulator,getDocFromServer,doc} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';",
+    'const uid='+quote(uid)+';',
+    'const app=initializeApp({projectId:'+quote(projectId)+',apiKey:"test-key",appId:"test-app"});',
+    'const db=getFirestore(app);',
+    'connectFirestoreEmulator(db,'+quote(host)+','+Number(port)+',{mockUserToken:{sub:uid,user_id:uid}});',
+    'export const OWNER_UID="test-owner", OWNER_ID="GHN-776J9W";',
+    'const user={uid,email:uid+"@example.test",getIdToken:async()=> "test-id-token"};',
+    'const access={uid,role:'+quote(role)+',status:"active",ready:true,owner:false,adminCredits:0};',
+    'export const firebaseDb=()=>db, firebaseApp=()=>app, getCurrentUser=()=>user, accountId=()=> "GHN-RESEARCH";',
+    'export const isCurrentAdmin=()=>access.role==="admin", getAccountAccess=()=>access;',
+    'export const requireAdmin=async()=> (await getDocFromServer(doc(db,"users",uid))).data()?.role==="admin" ? user : null;',
+    'export function onAccountAccessChange(){return ()=>{};} export function onCloudAuthChange(){return ()=>{};}',
+    'export const loadCloudState=async()=>null,saveCloudState=async()=>true;',
+    'export const loginWithGoogle=async()=>user,loginWithEmail=async()=>user,registerWithEmail=async()=>user,logoutCloud=async()=>{};',
+    'export const friendlyAuthError=error=>error.message;',
+  ].join('\n');
+}
+function pdfFixture() {
+  const stream='BT /F1 18 Tf 40 270 Td (Tinh 2 + 3) Tj ET';
+  const objects=[
+    '<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 320] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream',
+  ];
+  let source='%PDF-1.4\n';
+  const offsets=objects.map((body,index)=>{
+    const offset=source.length;
+    source+=(index+1)+' 0 obj\n'+body+'\nendobj\n';
+    return offset;
+  });
+  return Buffer.from(source+'xref\n0 6\n0000000000 65535 f \n'+offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')+
+    'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+source.length+'\n%%EOF\n');
+}
+await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+const address = 'http://127.0.0.1:'+server.address().port;
+const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH,headless:true,args:['--no-sandbox']});
+async function open(role) {
+  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1280,height:900}});
+  const page=await context.newPage();
+  page.setDefaultTimeout(15000);
+  await page.route('**/js/cloud.js',route=>route.fulfill({contentType:'text/javascript',body:fixture(role)}));
+  await page.route('**/js/studyPresence.js',route=>route.fulfill({contentType:'text/javascript',body:'export const startStudyPresence=()=>()=>{};'}));
+  page.on('pageerror',error=>console.error('Browser:',error.message));
+  page.on('requestfailed',request=>{
+    if (!request.url().includes('channel') && request.failure()?.errorText !== 'net::ERR_ABORTED') console.error('Request failed:',request.url(),request.failure()?.errorText);
+  });
+  await page.goto(address+'/#/research');
+  return page;
+}
+
+let page;
+try {
+  page=await open('admin');
+  const click = (name, scope=page) => scope.getByRole('button',{name,exact:true}).click();
+  const notice = text => page.getByText(text,{exact:true}).last().waitFor();
+  const activeDialogs = () => page.locator('dialog[open]');
+  await page.getByRole('heading',{name:'Nghiên Cứu',exact:true}).waitFor();
+  await click('Tạo bộ đề');
+  await activeDialogs().last().getByLabel('Tên bộ đề').fill('Đề nghiên cứu giao diện');
+  await click('Lưu bộ đề',activeDialogs().last());
+  await notice('Đã lưu bộ đề.');
+  await click('Nhóm dữ kiện');
+  await click('Tạo nhóm',activeDialogs().last());
+  await activeDialogs().last().getByLabel('Tên nhóm').fill('Dữ kiện khảo sát');
+  await activeDialogs().last().getByLabel('Dữ kiện chung').fill('Dãy số gồm 2 và 3.');
+  await click('Lưu nhóm',activeDialogs().last());
+  await notice('Đã lưu dữ kiện chung.');
+  await click('Đóng',activeDialogs().last());
+
+  await click('Nhập PDF');
+  const pdf = page.getByRole('dialog',{name:'Nhập PDF'});
+  await pdf.locator('input[type=file]').setInputFiles({name:'de-giao-dien.pdf',mimeType:'application/pdf',buffer:pdfFixture()});
+  await pdf.getByRole('checkbox').check();
+  await click('Mở PDF',pdf);
+  await pdf.getByText('Kéo để chọn nội dung trên trang.').waitFor();
+  await click('Lưu PDF gốc',pdf);
+  await pdf.getByText('Đã lưu PDF gốc.',{exact:true}).waitFor();
+  const canvas=pdf.locator('canvas');
+  await canvas.scrollIntoViewIfNeeded();
+  const box=await canvas.boundingBox();
+  await page.mouse.move(box.x+box.width*.06,box.y+box.height*.05);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width*.5,box.y+box.height*.22,{steps:8});
+  await page.mouse.up();
+  assert.match(await pdf.getByLabel('Văn bản vùng chọn').inputValue(),/Tinh 2 \+ 3/);
+  await click('Tách thành câu hỏi',pdf);
+  const editor=activeDialogs().last();
+  await editor.getByLabel('Số thứ tự').fill('1');
+  await editor.getByLabel('Nhóm dữ kiện chung').selectOption({label:'Dữ kiện khảo sát'});
+  await editor.getByLabel('Nội dung câu hỏi').fill('Tính tổng 2 và 3');
+  await editor.getByLabel('Công thức LaTeX').fill('2+3=5');
+  await editor.locator('.katex').waitFor({timeout:20000});
+  await editor.getByLabel('Đáp án',{exact:true}).fill('5');
+  await click('Lưu câu hỏi',editor);
+  await notice('Câu 1 · Tính tổng 2 và 3');
+  await click('Đóng',pdf);
+  await click('Xem câu');
+  await activeDialogs().last().getByText('Dãy số gồm 2 và 3.',{exact:true}).waitFor();
+  await activeDialogs().last().locator('img').waitFor();
+  await click('Đóng',activeDialogs().last());
+  await click('Sửa');
+  await activeDialogs().last().getByLabel('Nội dung câu hỏi').fill('Tính tổng hai số 2 và 3');
+  await click('Lưu câu hỏi',activeDialogs().last());
+  await notice('Câu 1 · Tính tổng hai số 2 và 3');
+  await click('Lịch sử');
+  await activeDialogs().last().getByText(/Phiên bản 1/).waitFor();
+  await click('Đóng',activeDialogs().last());
+
+  await click('Nhập JSON');
+  const json=activeDialogs().last();
+  const payload={questions:[
+    {question_text:'Tính tổng từ JSON',question_number:2},
+    {question_text:'Tính tổng từ JSON',question_number:3},
+    {question_text:5},
+  ]};
+  await json.locator('input[type=file]').setInputFiles({name:'de.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(payload))});
+  await click('Xem trước',json);
+  await json.getByText('Không hợp lệ (1)',{exact:true}).waitFor();
+  await json.getByText('Trùng nội dung',{exact:true}).waitFor();
+  await click('Nhập các câu đã chọn',json);
+  await notice('Đã nhập 1 câu hỏi.');
+  await page.getByLabel('Tìm theo từ khóa').fill('JSON');
+  await click('Tìm và lọc');
+  await notice('Câu 2 · Tính tổng từ JSON');
+  assert.equal(await page.getByText('Câu 1 · Tính tổng hai số 2 và 3',{exact:true}).count(),0);
+  await click('Xóa bộ lọc');
+  await page.locator('[data-pick]').first().check();
+  const received=page.waitForEvent('download');
+  await click('Xuất câu đã chọn');
+  const download=await received;
+  const exported=JSON.parse(await readFile(await download.path(),'utf8'));
+  assert.equal(exported.format,'gochocnho-research-v1');
+  assert.equal(exported.questions.length,1);
+
+  await page.reload();
+  await notice('Đề nghiên cứu giao diện');
+  await click('Mở bộ đề',page.locator('[data-exams] li').filter({hasText:'Đề nghiên cứu giao diện'}));
+  await notice('Câu 1 · Tính tổng hai số 2 và 3');
+  await page.goto(address+'/#/admin?tab=research');
+  await page.getByRole('heading',{name:'Huấn luyện AI',exact:true}).waitFor();
+  await notice('Đề nghiên cứu giao diện');
+  await click('Phòng thực nghiệm');
+  await notice('Chưa triển khai.');
+
+  await page.goto(address+'/#/research');
+  await page.setViewportSize({width:320,height:740});
+  await notice('Đề nghiên cứu giao diện');
+  assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
+  const member=await open('member');
+  await member.waitForURL(address+'/#/');
+  assert.equal(await member.locator('.research-shell').count(),0);
+  await member.goto(address+'/#/admin?tab=research');
+  await member.waitForURL(address+'/#/');
+  console.log('PASS: PDF crop, original file, LaTeX, shared assets, edit history, JSON validation and duplicates, search, export, reload, mobile and both routes');
+} catch (error) {
+  if (page) console.error(await page.locator('main').innerText({timeout:5000}).catch(()=>''));
+  throw error;
+} finally { await browser.close(); await new Promise(resolve=>server.close(resolve)); await env.cleanup(); }

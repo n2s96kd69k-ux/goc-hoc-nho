@@ -430,6 +430,36 @@ service cloud.firestore {
     }
 
 
+    // Kho Nghiên Cứu: chỉ quản trị viên truy cập dữ liệu, lịch sử và tệp gốc.
+    match /research/phase1/{bucket}/{id} {
+      allow read: if admin();
+      allow create: if admin() && bucket in [
+        'exam_sets', 'questions', 'question_groups', 'categories',
+        'families', 'hashes', 'statistics', 'breakdowns', 'operations'
+      ];
+      allow update: if admin() && bucket in [
+        'exam_sets', 'questions', 'question_groups', 'categories',
+        'families', 'hashes', 'statistics', 'breakdowns'
+      ];
+    }
+    match /research/phase1/{bucket}/{id}/versions/{version} {
+      allow read, create: if admin() && bucket in ['exam_sets', 'questions', 'question_groups', 'categories'];
+    }
+    match /research/phase1/attachments/{id} {
+      allow create: if admin() && id.matches('^[a-f0-9]{64}$')
+        && request.resource.data.keys().hasOnly(['name', 'mime', 'size', 'chunks', 'created_at'])
+        && request.resource.data.name is string && request.resource.data.name.size() <= 240
+        && request.resource.data.chunks is int && request.resource.data.chunks > 0 && request.resource.data.chunks <= 20
+        && request.resource.data.size is int && request.resource.data.size > 0
+        && ((request.resource.data.mime == 'application/pdf' && request.resource.data.size <= 5242880)
+          || (request.resource.data.mime in ['image/png', 'image/jpeg', 'image/webp'] && request.resource.data.size <= 1048576));
+    }
+    match /research/phase1/attachments/{id}/parts/{part} {
+      allow read: if admin();
+      allow create: if admin() && request.resource.data.keys().hasOnly(['base64'])
+        && request.resource.data.base64 is string && request.resource.data.base64.size() <= 350000;
+    }
+
     // ============================================================
     // 14. MẶC ĐỊNH CHẶN CÁC ĐƯỜNG DẪN CHƯA CẤP QUYỀN
     //

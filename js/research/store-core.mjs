@@ -1,0 +1,502 @@
+import {
+  exam, group, category, question, id, hash, digest, fingerprints, facets, queryFacets,
+  adjustFamilies, limits, validateImport, text, sourceFingerprint,
+} from './model.mjs';
+
+const ROOT = ['research', 'phase1'];
+const pageSize = 25;
+const chunkSize = 350000;
+const writeBytes = 7*1024*1024;
+const stamp = () => new Date().toISOString();
+const uuid = () => crypto.randomUUID();
+const unique = items => [...new Set(items.filter(Boolean))];
+const data = snap => snap.exists() ? snap.data() : null;
+const row = snap => ({...snap.data(), id:snap.id});
+const sizes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+export async function makeAsset(name, mime, bytes) {
+  const pdf = mime === 'application/pdf';
+  if ((!pdf && !imageTypes.has(mime)) || !bytes.length || bytes.length > (pdf ? limits.pdf : limits.image)) {
+    throw Error('Chỉ nhận PDF tối đa 5 MB hoặc ảnh PNG, JPEG, WebP tối đa 1 MB.');
+  }
+  const starts = (prefix, offset = 0) => prefix.every((byte, i) => bytes[i+offset] === byte);
+  const ascii = value => [...value].map(char => char.charCodeAt(0));
+  const valid = mime === 'application/pdf' ? starts(ascii('%PDF-'))
+    : mime === 'image/png' ? starts([137,80,78,71,13,10,26,10])
+    : mime === 'image/jpeg' ? starts([255,216,255])
+    : starts(ascii('RIFF')) && starts(ascii('WEBP'), 8);
+  if (!valid) throw Error('Nội dung tệp không khớp với định dạng.');
+  let base64 = '';
+  if (typeof bytes.toBase64 === 'function') base64 = bytes.toBase64();
+  else {
+    // Encode in blocks divisible by three so the padding occurs only at the end.
+    for (let i=0; i<bytes.length; i+=24000) base64 += btoa(String.fromCharCode(...bytes.subarray(i, i+24000)));
+  }
+  return {id:await digest(bytes), name:text(name, 240), mime, size:bytes.length, base64};
+}
+export async function fileAsset(file, allowed) {
+  const mime = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : '');
+  if ((allowed === 'pdf' && mime !== 'application/pdf') || (allowed === 'image' && !imageTypes.has(mime))) {
+    throw Error('Loại tệp không phù hợp.');
+  }
+  if (file.size > (mime === 'application/pdf' ? limits.pdf : limits.image)) throw Error('Tệp vượt quá giới hạn.');
+  return makeAsset(file.name, mime, new Uint8Array(await file.arrayBuffer()));
+}
+export function assetBlob(asset) {
+  const bytes = Uint8Array.from(atob(asset.base64), char => char.charCodeAt(0));
+  return new Blob([bytes], {type:asset.mime});
+}
+
+const groupHasMedia = group => Boolean(group?.attachments.length || group?.table_text);
+const metrics = (doc, direction) => {
+  const out = {};
+  if (doc && !doc.deleted_at) {
+    if (doc.question_id) {
+      out.questions = direction;
+      if (doc.correct_answer) out.withAnswer = direction;
+      out[doc.verification_status === 'verified' ? 'verified' : 'unverified'] = direction;
+      if (['exact','similar'].includes(doc.duplicate_status)) out.duplicates = direction;
+      if (doc.classification_status === 'unclassified') out.unclassified = direction;
+      if (doc.group_media || doc.attachments.length || doc.table_text) out.withMedia = direction;
+    } else out.exams = direction;
+  }
+  return out;
+};
+
+export function createStore(sdk, db, actor) {
+  const {collection, doc, getDocFromServer, getDocsFromServer, query, where, limit, startAfter, orderBy,
+    runTransaction, increment} = sdk;
+  const ref = (...segments) => doc(db, ...ROOT, ...segments);
+  const col = (...segments) => collection(db, ...ROOT, ...segments);
+  const get = async (kind, key) => {
+    if (!key) return null;
+    const snap = await getDocFromServer(ref(kind, id(key)));
+    return snap.exists() ? row(snap) : null;
+  };
+  async function page(kind, constraints = [], cursor = null, size = pageSize) {
+    const specs = [...constraints, ...(cursor ? [startAfter(cursor)] : []), limit(size+1)];
+    const result = await getDocsFromServer(query(col(kind), ...specs));
+    const rows = result.docs.slice(0, size);
+    return {rows:rows.map(row), cursor:result.docs.length > size ? rows.at(-1) : null};
+  }
+  async function all(kind, constraints = []) {
+    const result = [];
+    let cursor;
+    do {
+      const part = await page(kind, constraints, cursor, 100);
+      result.push(...part.rows);
+      cursor = part.cursor;
+    } while (cursor);
+    return result;
+  }
+  const read = async (tx, kind, key) => data(await tx.get(ref(kind, key)));
+  function putAsset(tx, asset) {
+    const {id:key, base64, ...metadata} = asset;
+    const chunks = Math.ceil(base64.length/chunkSize);
+    tx.set(ref('attachments', key), {...metadata, chunks, created_at:stamp()});
+    for (let i=0; i<chunks; i++) tx.set(ref('attachments', key, 'parts', String(i)), {
+      base64:base64.slice(i*chunkSize, (i+1)*chunkSize),
+    });
+  }
+  async function loadAsset(key) {
+    const value = await get('attachments', key);
+    if (!value || !Number.isInteger(value.chunks) || value.chunks < 1 || value.chunks > 24) {
+      throw Error('Không tìm thấy tệp đính kèm.');
+    }
+    const chunks = await Promise.all(Array.from({length:value.chunks}, (_, i) =>
+      getDocFromServer(ref('attachments', key, 'parts', String(i)))));
+    if (chunks.some(snapshot => !snapshot.exists())) throw Error('Tệp đính kèm bị thiếu dữ liệu.');
+    return {id:key, name:value.name, mime:value.mime, size:value.size, base64:chunks.map(s => s.data().base64).join('')};
+  }
+  function writeRecord(tx, kind, key, previous, value) {
+    if (previous) tx.set(ref(kind, key, 'versions', String(previous.version)), {
+      ...previous, saved_at:stamp(), replaced_by:actor(),
+    });
+    tx.set(ref(kind, key), value);
+  }
+  function versioned(previous, fields) {
+    const now = stamp();
+    return {...fields, created_at:previous?.created_at || now, updated_at:now,
+      updated_by:actor(), version:(previous?.version || 0)+1};
+  }
+  function checkVersion(previous, version) {
+    if ((previous?.version || 0) !== (version || 0)) throw Error('Dữ liệu đã thay đổi ở nơi khác. Hãy mở lại trước khi lưu.');
+  }
+
+  function updateMetrics(tx, before, after) {
+    const deltas = {};
+    for (const m of [...before.map(value => metrics(value, -1)), ...after.map(value => metrics(value, 1))]) {
+      for (const [key, delta] of Object.entries(m)) deltas[key] = (deltas[key] || 0) + delta;
+    }
+    const fields = Object.entries(deltas).filter(([, delta]) => delta).map(([key, delta]) => [key, increment(delta)]);
+    if (fields.length) tx.set(ref('statistics','totals'), Object.fromEntries(fields), {merge:true});
+  }
+  async function breakdown(before, after) {
+    const changes = new Map();
+    for (const [rows, direction] of [[before,-1],[after,1]]) {
+      for (const value of rows) {
+        if (!value?.exam_id || value.deleted_at) continue;
+        for (const kind of ['subject','subtopic','source_name']) {
+          const label = value[kind];
+          if (!label) continue;
+          const key = kind + ':' + label;
+          const item = changes.get(key) || {kind, label, count:0};
+          item.count += direction;
+          changes.set(key, item);
+        }
+      }
+    }
+    return Promise.all([...changes.entries()].filter(([, value]) => value.count).map(async ([key, value]) =>
+      [await hash(key), {...value, count:increment(value.count)}]));
+  }
+
+  // Read every dependency before the first write. Retries recheck edit versions and split membership.
+  async function saveQuestions(entries, {exams:newExams = [], groups:newGroups = [], assets = [], standaloneAssets = [], operationId = '', updatedGroup = null} = {}) {
+    if (entries.length > limits.transactionQuestions || newExams.length > limits.transactionQuestions || newGroups.length > limits.transactionQuestions) {
+      throw Error('Chia thành các lượt tối đa ' + limits.transactionQuestions + ' câu, bộ đề và nhóm dữ kiện.');
+    }
+    if (sizes({entries, newExams, newGroups, assets, standaloneAssets, updatedGroup}) > writeBytes) throw Error('Lượt lưu quá lớn. Hãy chia tệp hoặc số câu thành nhiều lượt.');
+    const items = entries.map(entry => ({...entry, key:entry.id ? id(entry.id) : uuid(), value:question(entry.value)}));
+    if (unique(items.map(item => item.key)).length !== items.length) throw Error('Lượt lưu chứa mã câu bị lặp.');
+    const examData = new Map(newExams.map(item => [id(item.id), exam(item)]));
+    const groupData = new Map(newGroups.map(item => [id(item.id), {...group(item), exam_id:id(item.exam_id)}]));
+    const assetsById = new Map([...assets, ...standaloneAssets].map(asset => [asset.id, asset]));
+    return runTransaction(db, async tx => {
+      const receipt = operationId ? await read(tx,'operations',id(operationId)) : null;
+      if (receipt) return receipt.questions;
+      const previous = await Promise.all(items.map(item => read(tx, 'questions', item.key)));
+      items.forEach((item, i) => checkVersion(previous[i], item.version));
+      const exams = new Map(examData);
+      const groups = new Map(groupData);
+      const updateGroupKey = updatedGroup?.id;
+      await Promise.all([
+        ...unique(items.map(item => item.value.exam_id).concat([...groupData.values()].map(value => value.exam_id),updatedGroup?.exam_id))
+          .filter(key => !exams.has(key)).map(async key => exams.set(key, await read(tx,'exam_sets',key))),
+        ...unique(items.map(item => item.value.question_group_id).concat(previous.map(value => value?.question_group_id),updateGroupKey)).filter(key => !groups.has(key))
+          .map(async key => groups.set(key, await read(tx,'question_groups',key))),
+      ]);
+      const oldGroup = groups.get(updateGroupKey);
+      const previousGroups = new Map(groups);
+      if (updatedGroup) {
+        checkVersion(oldGroup,updatedGroup.version);
+        if ((oldGroup.membership_version || 0) !== updatedGroup.membership_version) {
+          throw Error('Danh sách câu trong nhóm vừa thay đổi. Hãy mở lại nhóm trước khi lưu.');
+        }
+        if (!exams.get(oldGroup.exam_id) || exams.get(oldGroup.exam_id).deleted_at) throw Error('Bộ đề đã bị xóa.');
+        groups.set(updateGroupKey,versioned(oldGroup,{...group(updatedGroup),exam_id:oldGroup.exam_id,
+          group_id:updateGroupKey, membership_version:oldGroup.membership_version || 0}));
+      }
+      const referenced = unique([
+        ...standaloneAssets.map(asset => asset.id),
+        ...(updatedGroup?.attachments || []),
+        ...items.flatMap(item => item.value.attachments),
+        ...[...examData.values(), ...groupData.values()].flatMap(value => value.attachments),
+      ]);
+      const savedAssets = new Map(await Promise.all(referenced.map(async key => [key, await read(tx,'attachments',key)])));
+      if (referenced.some(key => !(savedAssets.get(key) || assetsById.has(key)))) throw Error('Một tệp tham chiếu chưa có trong kho hoặc trong JSON.');
+      for (const value of groupData.values()) {
+        if (!exams.get(value.exam_id) || exams.get(value.exam_id).deleted_at) throw Error('Nhóm dữ kiện thiếu bộ đề hợp lệ.');
+      }
+      const next = await Promise.all(items.map(async (item, i) => {
+        const value = item.value;
+        const parent = exams.get(value.exam_id);
+        const shared = groups.get(value.question_group_id);
+        if (!parent || parent.deleted_at) throw Error('Bộ đề đã bị xóa hoặc chưa được lưu.');
+        if (value.question_group_id && (!shared || shared.exam_id !== value.exam_id)) {
+          throw Error('Nhóm dữ kiện phải thuộc cùng bộ đề.');
+        }
+        const old = previous[i];
+        const merged = {...value};
+        for (const field of ['source_name','source_url','source_type','exam_year']) {
+          merged[field] ||= parent[field];
+        }
+        const {exact, family} = await fingerprints(merged,shared || {});
+        const sourceHash = await sourceFingerprint(merged);
+        const keepVerifier = old?.verification_status === 'verified' && old.content_hash === exact
+          && old.correct_answer === merged.correct_answer && old.answer_source === merged.answer_source
+          && old.question_group_id === merged.question_group_id;
+        return versioned(old, {...merged, question_id:item.key, content_hash:exact, family_hash:family, source_hash:sourceHash,
+          group_media:groupHasMedia(shared), deleted_at:item.deleted ? stamp() : null,
+          verified_by:merged.verification_status === 'verified' ? (keepVerifier && old.verified_by || actor()) : '',
+          verified_at:merged.verification_status === 'verified' ? (keepVerifier && old.verified_at || stamp()) : null,
+        });
+      }));
+      const families = new Map();
+      const hashes = new Map();
+      await Promise.all([
+        ...unique([...previous, ...next].map(value => value?.family_hash)).map(async key =>
+          families.set(key, await read(tx,'families',key) || {})),
+        ...unique([...previous, ...next].flatMap(value => [value?.content_hash,value?.source_hash])).map(async key =>
+          hashes.set(key, {...await read(tx,'hashes',key)})),
+      ]);
+      const activeBefore = previous.filter(value => value && !value.deleted_at);
+      function changeOrigin(value, delta) {
+        const origin = hashes.get(value.source_hash);
+        if (origin) origin.count = (origin.count || 0) + delta;
+      }
+      activeBefore.forEach(value => {
+        changeOrigin(value,-1);
+        const counts = hashes.get(value.content_hash);
+        counts.count = (counts.count || 0) - 1;
+        const family = families.get(value.family_hash);
+        family.count = (family.count || 0) - 1;
+      });
+      for (const [index, value] of next.entries()) {
+        if (value.deleted_at) continue;
+        const counts = hashes.get(value.content_hash), family = families.get(value.family_hash);
+        if (value.duplicate_status !== 'dismissed' || (previous[index]?.content_hash !== value.content_hash)) {
+          value.duplicate_status = counts.count > 0 ? 'exact' : family.count > 0 || hashes.get(value.source_hash)?.count > 0 ? 'similar' : '';
+        }
+        counts.count = (counts.count || 0) + 1;
+        family.count = (family.count || 0) + 1;
+        changeOrigin(value,1);
+      }
+      const familySplits = new Map([...families].map(([key,value]) => [key, {
+        research:value.research || 0, validation:value.validation || 0, holdout:value.holdout || 0,
+      }]));
+      adjustFamilies(familySplits, previous, next);
+      const membershipChanges = new Set();
+      for (let i=0; i<next.length; i++) {
+        const before = previous[i] && !previous[i].deleted_at ? previous[i].question_group_id : '';
+        const after = !next[i].deleted_at ? next[i].question_group_id : '';
+        if (before === after) continue;
+        if (before) membershipChanges.add(before);
+        if (after) membershipChanges.add(after);
+      }
+      const stats = await breakdown(previous, next);
+      // Re-evaluate previous question media from the live group, even after a group edit.
+      const metricsBefore = previous.map(value => value ? {...value,group_media:groupHasMedia(previousGroups.get(value.question_group_id))} : value);
+      const newAssets = referenced.filter(key => !savedAssets.get(key)).map(key => assetsById.get(key));
+      const writes = items.length + previous.filter(Boolean).length + examData.size + groupData.size + stats.length
+        + families.size + hashes.size + membershipChanges.size + (updatedGroup ? 2 : 0) + 2 + newAssets.reduce((sum, asset) => sum+1+Math.ceil(asset.base64.length/chunkSize), 0);
+      if (writes > 450 || sizes({previous, next, assets:newAssets}) > writeBytes) {
+        throw Error('Lượt lưu vượt giới hạn giao dịch. Hãy chia thành nhiều lượt nhỏ hơn.');
+      }
+      newAssets.forEach(asset => putAsset(tx, asset));
+      examData.forEach((value,key) => tx.set(ref('exam_sets', key), versioned(null, {...value, exam_id:key, deleted_at:null, deleted:false})));
+      groupData.forEach((value,key) => tx.set(ref('question_groups', key), versioned(null, value)));
+      if (updatedGroup) writeRecord(tx,'question_groups',updateGroupKey,oldGroup,groups.get(updateGroupKey));
+      membershipChanges.forEach(key => tx.set(ref('question_groups',key),{membership_version:increment(1)},{merge:true}));
+      families.forEach((value,key) => tx.set(ref('families',key), {...value, ...familySplits.get(key)}));
+      hashes.forEach((value,key) => tx.set(ref('hashes',key), value));
+      stats.forEach(([key,value]) => tx.set(ref('breakdowns',key), value, {merge:true}));
+      next.forEach((value,i) => writeRecord(tx, 'questions', value.question_id, previous[i], {...value, facets:['*', 'family:'+value.family_hash, value.source_hash, ...facets(value)].filter(Boolean).map(key => (value.deleted_at ? 'deleted:' : 'active:') + key)}));
+      updateMetrics(tx, metricsBefore, [...next, ...examData.values()]);
+      const keys = next.map(value => value.question_id);
+      if (operationId) tx.set(ref('operations',id(operationId)),{questions:keys,created_at:stamp(),actor:actor()});
+      return keys;
+    });
+  }
+
+  async function saveRecord(kind, value, original, assets = [], deleted = false) {
+    const normalize = {exam_sets:exam, question_groups:group, categories:category}[kind];
+    const fields = normalize(value);
+    const key = original ? id(original.id) : uuid();
+    const examId = kind === 'question_groups' ? id(value.exam_id) : null;
+    if (kind === 'question_groups' && original) {
+      const current = await get(kind,key);
+      checkVersion(current,original.version);
+      const linked = await all('questions',[where('question_group_id','==',key)]);
+      const entries = linked.filter(row => !row.deleted_at).map(row => ({id:row.id,version:row.version,value:row}));
+      await saveQuestions(entries,{assets,updatedGroup:{...fields,id:key,exam_id:examId,
+        version:current.version,membership_version:current.membership_version || 0}});
+      return key;
+    }
+    if (sizes({fields, assets}) > writeBytes) throw Error('Lượt lưu tệp quá lớn.');
+    return runTransaction(db, async tx => {
+      const previous = await read(tx, kind, key);
+      checkVersion(previous, original?.version);
+      if (examId) {
+        const parent = await read(tx, 'exam_sets', examId);
+        if (!parent || parent.deleted_at || (previous && previous.exam_id !== examId)) throw Error('Bộ đề không hợp lệ.');
+      }
+      const assetRows = new Map(await Promise.all((fields.attachments || []).map(async key => [key, await read(tx,'attachments',key)])));
+      const sources = new Map(assets.map(asset => [asset.id, asset]));
+      for (const [assetKey, stored] of assetRows) {
+        if (stored) continue;
+        const asset = sources.get(assetKey);
+        if (!asset) throw Error('Tệp chưa được lưu.');
+        putAsset(tx, asset);
+      }
+      const record = versioned(previous, {...fields, deleted_at:deleted ? stamp() : null, deleted,
+        ...(examId ? {exam_id:examId, group_id:key, membership_version:0} : {}),
+        ...(kind === 'exam_sets' ? {exam_id:key} : {}),
+      });
+      writeRecord(tx, kind, key, previous, record);
+      if (kind === 'exam_sets') updateMetrics(tx, [previous], [record]);
+      return key;
+    });
+  }
+  async function duplicateMatches(value, context) {
+    const shared = context ?? await get('question_groups',value.question_group_id);
+    const {exact, family} = await fingerprints(value,shared || {});
+    const origin = await sourceFingerprint(value);
+    const related = ['active:family:' + family, ...(origin ? ['active:' + origin] : [])];
+    const matches = await page('questions',[where('facets','array-contains-any',related)],null,20);
+    return matches.rows.map(other => ({
+      ...other, match:other.content_hash === exact ? 'exact' : 'similar',
+      same_source:Boolean(origin && other.source_hash === origin),
+    }));
+  }
+
+  async function exportRows(questionRows, explicitExams = [], explicitGroups = [], includeFiles = true) {
+    const exams = new Map(explicitExams.map(value => [value.id,value]));
+    const groups = new Map(explicitGroups.map(value => [value.id,value]));
+    const questions = questionRows.map(({facets:ignored, ...value}) => value);
+    await Promise.all([
+      ...unique(questions.map(value => value.exam_id)).filter(key => !exams.has(key)).map(async key => exams.set(key, await get('exam_sets',key))),
+      ...unique(questions.map(value => value.question_group_id)).filter(key => !groups.has(key)).map(async key => groups.set(key, await get('question_groups',key))),
+    ]);
+    const exam_sets = [...exams.values()].filter(Boolean);
+    const question_groups = [...groups.values()].filter(Boolean);
+    const keys = unique([...questions, ...exam_sets, ...question_groups].flatMap(value => value.attachments || []));
+    const attachments = [];
+    if (includeFiles) for (const key of keys) attachments.push(await loadAsset(key));
+    return {format:'gochocnho-research-v1', exported_at:stamp(), exam_sets, question_groups, questions, attachments};
+  }
+  async function prepareImport(payload, selectedExam, detectDuplicates = true) {
+    const checked = validateImport(payload);
+    const input = Array.isArray(payload) ? {} : payload;
+    const parseRecords = (records, parse) => {
+      if (records == null) return new Map();
+      if (!Array.isArray(records) || records.length > limits.questions) throw Error('Số bộ đề hoặc nhóm dữ kiện vượt giới hạn.');
+      const entries = new Map();
+      for (const value of records) {
+        const old = id(value.id || value.exam_id);
+        if (!old || entries.has(old)) throw Error('Bản nhập chứa mã bộ đề hoặc nhóm rỗng hoặc bị lặp.');
+        entries.set(old, {old, id:uuid(), ...parse(value)});
+      }
+      return entries;
+    };
+    const exams = parseRecords(input.exam_sets, exam);
+    const groups = parseRecords(input.question_groups, value => ({...group(value), exam_id:id(value.exam_id)}));
+    for (const value of groups.values()) {
+      value.exam_id = (exams.get(value.exam_id)?.id || selectedExam);
+      if (!value.exam_id) throw Error('Thiếu bộ đề của nhóm dữ kiện.');
+    }
+    if (!Array.isArray(input.attachments ?? []) || (input.attachments?.length || 0) > 240) throw Error('Danh sách tệp không hợp lệ.');
+    const assets = [];
+    for (const entry of input.attachments || []) {
+      if (typeof entry.base64 !== 'string' || entry.base64.length > 7*1024*1024) throw Error('Tệp trong JSON không hợp lệ.');
+      const value = await makeAsset(entry.name, entry.mime, Uint8Array.from(atob(entry.base64), char => char.charCodeAt(0)));
+      if (value.id !== entry.id) throw Error('Mã kiểm tra tệp không khớp.');
+      assets.push(value);
+    }
+    const rows = [];
+    const knownAssets = new Map(assets.map(asset => [asset.id, true]));
+    async function missingFiles(attachments) {
+      for (const key of attachments) {
+        if (!knownAssets.has(key)) knownAssets.set(key,Boolean(await get('attachments',key)));
+        if (!knownAssets.get(key)) return true;
+      }
+      return false;
+    }
+    for (const record of [...exams.values(), ...groups.values()]) {
+      if (await missingFiles(record.attachments)) throw Error('Bộ đề hoặc nhóm tham chiếu tệp chưa có.');
+    }
+    const seen = new Set(), seenFamilies = new Set(), seenOrigins = new Set();
+    for (const {line,data:value} of checked.valid) {
+      try {
+        value.exam_id = exams.get(value.exam_id)?.id || selectedExam;
+        if (!value.exam_id) throw Error('Chọn một bộ đề hoặc cung cấp bộ đề trong bản JSON.');
+        let shared = null;
+        if (value.question_group_id) {
+          shared = groups.get(value.question_group_id) || await get('question_groups',value.question_group_id);
+          if (!shared || shared.exam_id !== value.exam_id) throw Error('Nhóm dữ kiện không thuộc bộ đề.');
+          value.question_group_id = shared.id;
+        }
+        if (await missingFiles(value.attachments)) throw Error('Câu tham chiếu tệp chưa có.');
+        const {exact,family} = await fingerprints(value,shared || {});
+        const [sample,origin] = await Promise.all([detectDuplicates ? duplicateMatches(value,shared || {}) : [],sourceFingerprint(value)]);
+        const match = seen.has(exact) || sample.some(item => item.match === 'exact') ? 'exact'
+          : seenFamilies.has(family) || seenOrigins.has(origin) || sample.length ? 'similar' : '';
+        rows.push({line, value, match});
+        seen.add(exact);
+        seenFamilies.add(family);
+        if (origin) seenOrigins.add(origin);
+      } catch (error) { checked.invalid.push({line, message:error.message}); }
+    }
+    return {rows, invalid:checked.invalid, exams:[...exams.values()], groups:[...groups.values()], assets};
+  }
+  async function commitImport(prepared, onProgress = () => {}) {
+    const {rows, exams = [], groups = [], assets = [], operationId = uuid()} = prepared;
+    const entries = rows.map(entry => ({value:entry.value}));
+    const files = new Map(assets.map(asset => [asset.id,asset]));
+    const included = unique([...entries.map(entry => entry.value), ...exams, ...groups]
+      .flatMap(value => value.attachments)).map(key => files.get(key)).filter(Boolean);
+    const count = entries.length + exams.length + groups.length;
+    if (count <= 55 && sizes({entries,exams,groups,assets:included}) <= 5*1024*1024) {
+      return saveQuestions(entries,{exams,groups,assets:included,operationId});
+    }
+    // A Firestore transaction is atomic per chunk. Stable receipts make resubmission safe.
+    const keys = [];
+    let batch = 0;
+    const run = async (rows, docs = {}) => {
+      const operation = operationId + '-' + batch++;
+      keys.push(...await saveQuestions(rows,{...docs,operationId:operation}));
+      onProgress(keys.length,entries.length);
+    };
+    try {
+      for (const asset of included) {
+        await run([], {standaloneAssets:[asset]});
+      }
+      for (const value of exams) await run([],{exams:[value]});
+      for (const value of groups) await run([],{groups:[value]});
+      let chunk = [], bytes = 0;
+      for (const entry of entries) {
+        const cost = sizes(entry);
+        if (chunk.length === 35 || bytes+cost > 3*1024*1024 && chunk.length) {
+          await run(chunk);
+          chunk = [];
+          bytes = 0;
+        }
+        chunk.push(entry);
+        bytes += cost;
+      }
+      if (chunk.length) await run(chunk);
+      return keys;
+    } catch (error) {
+      throw Error('Đã xác nhận lưu '+keys.length+'/'+entries.length+' câu. Giữ bản xem trước để thử lại các lượt còn lại. '+error.message);
+    }
+  }
+
+  return {
+    get, loadAsset, saveRecord, saveQuestions, duplicateMatches, exportRows, prepareImport, commitImport,
+    listExams:(cursor, deleted = false) => page('exam_sets', [where('deleted','==',deleted)], cursor),
+    listGroups:examId => all('question_groups', [where('exam_id','==',examId)]),
+    listCategories:cursor => page('categories',[],cursor),
+    listQuestions:async (values, cursor, deleted) => {
+      const {media, ...queryValues} = values;
+      const keys = queryFacets(queryValues);
+      const [primary, ...remaining] = keys;
+      const state = deleted ? 'deleted' : 'active';
+      const constraints = [where('facets','array-contains',state + ':' + (primary || '*'))];
+      const result = await page('questions', constraints, cursor);
+      result.rows = result.rows.filter(value => Boolean(value.deleted_at) === deleted &&
+        remaining.every(key => value.facets.includes(state + ':' + key)));
+      if (media) {
+        const groups = new Map(await Promise.all(unique(result.rows.map(value => value.question_group_id))
+          .map(async key => [key, await get('question_groups',key)])));
+        result.rows = result.rows.filter(value => {
+          const hasImage = Boolean(value.attachments.length || groups.get(value.question_group_id)?.attachments.length);
+          return hasImage === (media === 'yes');
+        });
+      }
+      return result;
+    },
+    history:(kind,key,cursor) => getDocsFromServer(query(col(kind,key,'versions'),orderBy('version','desc'),
+      ...(cursor ? [startAfter(cursor)] : []),limit(26))).then(result => ({
+      rows:result.docs.slice(0,25).map(row), cursor:result.docs.length>25 ? result.docs[24] : null,
+    })),
+    stats:() => get('statistics','totals'),
+    statsBreakdown:(kind,cursor) => page('breakdowns',[where('kind','==',kind)],cursor),
+    async exportExam(value, includeFiles = true) {
+      const [questions, groups] = await Promise.all([
+        all('questions',[where('exam_id','==',value.id)]),
+        all('question_groups',[where('exam_id','==',value.id)]),
+      ]);
+      return exportRows(questions.filter(row => !row.deleted_at),[value],groups,includeFiles);
+    },
+  };
+}
