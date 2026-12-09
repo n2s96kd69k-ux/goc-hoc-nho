@@ -211,6 +211,12 @@ function v4HasEvidence(assessment,types) {
   return assessment.evidence.some(item=>types.includes(item.type)&&item.title&&item.scope&&item.reference);
 }
 
+/** @typedef {{passed: boolean, issues: string[]}} GateResult */
+
+/**
+ * @param {{assessment?: ReturnType<typeof cleanAssessment>, problemTypeId?: string}} record
+ * @param {{integrity?: boolean, experiment?: GateResult, holdout?: GateResult, calculatorRequired?: boolean}} [context]
+ */
 export function evaluationGates(record,{integrity=false,experiment,holdout,calculatorRequired=false}={}) {
   const assessment=cleanAssessment(record?.assessment);
   const dataIssues=integrity===true?[]:['Chưa đối chiếu được phương pháp, phân loại, phiên bản và hồ sơ nguồn.'];

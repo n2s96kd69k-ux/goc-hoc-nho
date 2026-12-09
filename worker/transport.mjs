@@ -66,6 +66,10 @@ export function firestore(env) {
             return {exists: !!document, data: () => document ? decode({mapValue: {fields: document.fields}}) : undefined};
           });
         };
+        /**
+         * @param {string} collection
+         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string}} [options]
+         */
         const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after} = {}) => {
           const segments = collection.slice(prefix.length).split('/');
           const collectionId = segments.pop();

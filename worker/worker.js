@@ -520,6 +520,10 @@ function firestore(env) {
             return {exists: !!document, data: () => document ? decode({mapValue: {fields: document.fields}}) : undefined};
           });
         };
+        /**
+         * @param {string} collection
+         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string}} [options]
+         */
         const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after} = {}) => {
           const segments = collection.slice(prefix.length).split('/');
           const collectionId = segments.pop();
@@ -1613,6 +1617,12 @@ function v4HasEvidence(assessment,types) {
   return assessment.evidence.some(item=>types.includes(item.type)&&item.title&&item.scope&&item.reference);
 }
 
+/** @typedef {{passed: boolean, issues: string[]}} GateResult */
+
+/**
+ * @param {{assessment?: ReturnType<typeof cleanAssessment>, problemTypeId?: string}} record
+ * @param {{integrity?: boolean, experiment?: GateResult, holdout?: GateResult, calculatorRequired?: boolean}} [context]
+ */
 function evaluationGates(record,{integrity=false,experiment,holdout,calculatorRequired=false}={}) {
   const assessment=cleanAssessment(record?.assessment);
   const dataIssues=integrity===true?[]:['Chưa đối chiếu được phương pháp, phân loại, phiên bản và hồ sơ nguồn.'];
@@ -1937,9 +1947,16 @@ const v4DownloadFields=['applicabilityConditions','excludedConditions','prerequi
 const v4Pick=(row,fields)=>Object.fromEntries(fields.filter(key=>row[key]!==undefined).map(key=>[key,row[key]]));
 const v4Last=(a,b)=>String(b.updatedAt||b.createdAt||b.at||'').localeCompare(String(a.updatedAt||a.createdAt||a.at||''));
 
+/** @param {Record<string, {min: string, max: string, step: string}>} domains */
 function v4DomainSize(domains) {
+  /** @param {string} value
+   * @returns {[bigint, bigint]}
+   */
   function fraction(value) {
-    if(value.includes('/'))return value.split('/').map(BigInt);
+    if(value.includes('/')) {
+      const [numerator,denominator]=value.split('/');
+      return [BigInt(numerator),BigInt(denominator)];
+    }
     const [whole,decimal='']=value.split('.');
     return [BigInt(whole+decimal),10n**BigInt(decimal.length)];
   }
@@ -2020,8 +2037,10 @@ async function transactValidation(db,uid,command,clock=()=>new Date()) {
       } catch {
         v4Error(400,'Gói Python, báo cáo hoặc nội dung phương pháp không khớp bản đã lưu.');
       }
-      const summary={...v4Pick(report,['counts','coverage','outcome','source','assurance','symbolic','passRate','engineVersion',
-        'referenceSolverVersion','referenceErrors','limitations','benchmark','elapsedSeconds','randomSeed']),
+      const {counts,coverage,outcome,symbolic}=report;
+      const summary={counts,coverage,outcome,symbolic,
+        ...v4Pick(report,['source','assurance','passRate','engineVersion','referenceSolverVersion',
+          'referenceErrors','limitations','benchmark','elapsedSeconds','randomSeed']),
         jobId,checksum:receipt.checksum,referenceSolverId:pack.settings.referenceSolverId,criteria:pack.settings.acceptanceCriteria,
         counterexamples:report.counterexamples.filter(item=>item.strategy!=='holdout')};
       return {summary,settings:pack.settings};
@@ -2348,14 +2367,16 @@ async function transactValidation(db,uid,command,clock=()=>new Date()) {
     if(action==='sample') {
       const questions=await list('research/phase1/questions',{field:'research_status',value:'holdout'});
       const eligible=[];
+      const families=new Set();
       for(const row of questions) {
-        if(!await validHoldout(row,record)||eligible.some(item=>item.family_hash===row.family_hash))continue;
+        if(families.has(row.family_hash)||!await validHoldout(row,record))continue;
         const group=row.question_group_id?await v4Read('research/phase1/question_groups/'+row.question_group_id):null;
-        eligible.push({...v4Pick(row,['id','version','question_text','question_latex','options','shared_context','table_text','attachments','family_hash']),
+        eligible.push({...v4Pick(row,['id','version','question_text','question_latex','options','shared_context','table_text','attachments']),
           group:group?v4Pick(group,['shared_context','question_latex','table_text','attachments']):null});
+        families.add(row.family_hash);
         if(eligible.length===25)break;
       }
-      return eligible.map(({family_hash,...row})=>row);
+      return eligible;
     }
     expected(record);
     if(action==='save') {
