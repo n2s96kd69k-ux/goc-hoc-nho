@@ -31,41 +31,6 @@ export const researchRoles={
   critic:'Claude phản biện nghiên cứu',
 };
 
-export function researchWorkflow() {
-  return workflow('Quy trình nghiên cứu',[
-    [{title:'Kho dữ liệu đề thi — Bước 1',target:'bank'}],
-    [{title:'Phân tích và phân loại dạng bài',detail:'Nhận diện kiến thức cần thiết',target:'groups',tone:'muted'}],
-    [{title:researchRoles.researcher,detail:'Kiến thức, công thức, phương pháp nhanh'},
-     {title:researchRoles.independent,detail:'Đối chiếu lời giải, tìm phương pháp khác'}],
-    [{title:researchRoles.critic,detail:'Tìm sai sót, điều kiện và phản ví dụ',target:'review'}],
-    [{title:'Kho phương pháp chờ thực nghiệm',detail:'Chưa được phép đưa vào AI giải bài',target:'pending'}],
-    [{title:'Bước 3 — Thực nghiệm bằng Python/SymPy',target:'lab',tone:'muted'}],
-  ]);
-}
-
-export function experimentWorkflow() {
-  return workflow('Quy trình thực nghiệm',[
-    [{title:'Bước 2 — Kho phương pháp nghiên cứu',detail:'Nhập thủ công từ Claude hoặc tự xây dựng',target:'methods'}],
-    [{title:'Python tạo dữ liệu thực nghiệm',detail:'100 – 1.000 – 10.000 trường hợp',target:'create',tone:'muted'}],
-    [{title:'Bộ giải đối chứng',detail:'Phương pháp chuẩn, tính toán chính xác'},
-     {title:'Phương pháp nghiên cứu',detail:'Công thức nhanh cần kiểm tra'}],
-    [{title:'So sánh kết quả và tìm phản ví dụ',detail:'Kiểm tra điều kiện, sai số, trường hợp biên'}],
-    [{title:'Vượt thực nghiệm',detail:'Chờ kiểm định Bước 4',target:'reviews',tone:'good',marker:'✓'},
-     {title:'Phát hiện sai sót',detail:'Trả về Bước 2 nghiên cứu lại',target:'feedback',tone:'bad',marker:'×'}],
-  ]);
-}
-
-function workflow(title,rows) {
-  return '<section class="research-flow" aria-label="'+esc(title)+'"><h3>'+esc(title)+'</h3><ol>'+
-    rows.map(row=>'<li class="research-flow-row'+(row.length>1?' is-split':'')+'">'+row.map(node=>{
-      const body='<strong>'+(node.marker?'<span aria-hidden="true">'+node.marker+' </span>':'')+esc(node.title)+'</strong>'+
-        (node.detail?'<small>'+esc(node.detail)+'</small>':'');
-      const css='research-flow-node'+(node.tone?' is-'+node.tone:'');
-      return node.target?'<button type="button" class="'+css+'" data-flow="'+esc(node.target)+'">'+body+'</button>':
-        '<div class="'+css+'">'+body+'</div>';
-    }).join('')+'</li>').join('')+'</ol></section>';
-}
-
 export function researchProgress(processed,maximum) {
   return '<div class="research-progress"><div><strong>Tiến độ thực nghiệm</strong><span>'+
     formatPercent(maximum ? processed/maximum : null)+'</span></div>'+
@@ -110,7 +75,7 @@ function sampleRows(info) {
 
 function labOutcome(info) {
   const variants={
-    PASSED:['good','Vượt tiêu chuẩn thực nghiệm','Có thể chuyển sang hàng đợi kiểm định Bước 4.'],
+    PASSED:['good','Vượt tiêu chuẩn thực nghiệm','Kết quả đủ điều kiện chờ kiểm định Bước 4.'],
     FAILED:['bad','Chưa đạt tiêu chuẩn kiểm chứng','Chuyển về Bước 2 để xem lại công thức hoặc điều kiện áp dụng.'],
     INCONCLUSIVE:['neutral','Chưa thể kết luận','Xem độ bao phủ mẫu và kết quả đối chứng.'],
     UNSUPPORTED:['neutral','Bộ giải chưa hỗ trợ','Cần chọn bộ giải phù hợp hoặc kiểm định thủ công.'],

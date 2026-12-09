@@ -9,14 +9,34 @@ export const roles = {RESEARCHING:'researcher',INDEPENDENT_SOLVING:'independent'
 export const roleLabels = {researcher:'Nhà nghiên cứu',independent:'Người giải độc lập',critic:'Nhà phản biện'};
 const transitions = {
   DRAFT:['QUEUED','CANCELLED'], QUEUED:['RESEARCHING','CANCELLED'],
-  RESEARCHING:['INDEPENDENT_SOLVING','FAILED','CANCELLED'],
+  RESEARCHING:['INDEPENDENT_SOLVING','REVIEWING','FAILED','CANCELLED'],
   INDEPENDENT_SOLVING:['REVIEWING','FAILED','CANCELLED'],
   REVIEWING:['NEEDS_REVISION','READY_FOR_EXPERIMENT','FAILED','CANCELLED'],
   NEEDS_REVISION:['QUEUED','ARCHIVED','CANCELLED'],
   READY_FOR_EXPERIMENT:['NEEDS_REVISION','ARCHIVED'],
   FAILED:['QUEUED','ARCHIVED','CANCELLED'], CANCELLED:['ARCHIVED'], ARCHIVED:[],
 };
-export const stageNext = {researcher:'INDEPENDENT_SOLVING',independent:'REVIEWING'};
+export function pendingResearchRoles(task) {
+  if(task.paused)return [];
+  const candidates={
+    RESEARCHING:['researcher','independent'],
+    INDEPENDENT_SOLVING:['independent'],
+    REVIEWING:['critic'],
+  }[task.status]||[];
+  return candidates.filter(role=>!task.result?.[role] &&
+    (role!=='critic'||task.result?.researcher&&task.result?.independent));
+}
+
+export function completeResearchRole(task,role,value) {
+  if(!pendingResearchRoles(task).includes(role))throw Error('Phiên nghiên cứu chưa mở hoặc đã có kết quả.');
+  const result={...task.result,[role]:validateResult(role,value)};
+  let status='RESEARCHING';
+  if(role==='critic')status=result.critic.decision==='experiment'?'READY_FOR_EXPERIMENT':'NEEDS_REVISION';
+  else if(result.researcher&&result.independent)status='REVIEWING';
+  else if(result.researcher)status='INDEPENDENT_SOLVING';
+  if(status!==task.status)transition(task.status,status);
+  return {status,result};
+}
 export const eligible = row => row?.research_status === 'research' && !row.deleted_at;
 export const bytes = value => new TextEncoder().encode(value).length;
 export const maxPromptBytes = 42000;
@@ -94,7 +114,30 @@ export function questionSnapshot(row,group) {
     group:group ? {id:group.id,version:group.version,shared_context:group.shared_context||'',
       question_latex:group.question_latex||'',table_text:group.table_text||''} : null,
     attachmentIds:[...(row.attachments||[]),...(group?.attachments||[])],
+    classification:{subject:row.subject||'',topic:row.topic||'',subtopic:row.subtopic||'',
+      pattern:row.question_pattern||'',knowledge:row.required_knowledge||''},
   };
+}
+export function classifyResearch(rows,group) {
+  return rows.map(({id,classification})=>({id,
+    subject:classification.subject||group?.subject||'',topic:classification.topic||group?.topic||'',
+    subtopic:classification.subtopic||'',pattern:classification.pattern||group?.title||'',
+    knowledge:classification.knowledge||group?.foundation||''}));
+}
+
+export function reviewedExperimentRecords(task,actor,stamp) {
+  if(task.status!=='READY_FOR_EXPERIMENT'||task.result.critic?.decision!=='experiment'||!task.result.independent)return [];
+  return task.result.researcher.methods.map((proposal,index)=>{
+    const id=task.id+'-'+task.attempt+'-'+(index+1);
+    const metadata={id,actor,version:1,createdAt:stamp,updatedAt:stamp};
+    const method={...proposal,reviewResults:task.result.critic.assessment,...metadata,
+      relatedQuestionIds:task.sources.map(q=>q.id),requiredKnowledgeIds:[],researchRunIds:[task.id],
+      problemTypeIds:task.groupId?[task.groupId]:[],verificationStatus:'PROPOSED',archived:false};
+    const experiment={...metadata,title:proposal.title,methodId:id,methodVersion:1,status:'WAITING',configurationRequired:true,
+      reviewPlan:task.result.critic.experimentPlan||'',constraints:proposal.applicabilityConditions,
+      counterexamples:task.result.critic.counterexamples||proposal.counterexampleCandidates};
+    return {method,experiment};
+  });
 }
 const roleInstructions = {
   researcher:'Phân tích yêu cầu, dữ kiện và cấu trúc từng câu. Phân loại rõ các câu khác bản chất. Giải thích định nghĩa, nguồn gốc công thức và thứ tự học. Trình bày đầy đủ cách chính thống, sau đó tối ưu thao tác, phép tính và loại trừ. Chỉ đề xuất máy tính phù hợp quy chế đã biết. Nêu điều kiện cần, đủ nếu có, ngoại lệ, giới hạn, ví dụ, phản ví dụ dự kiến và lỗi thường gặp. Không khái quát từ vài câu.',

@@ -1,11 +1,10 @@
 import {eligible, questionSnapshot, splitBatches, requestKey, promptVersion, cleanRecord, roles,
-  transition, validateResult, maxAttempts, stageNext, bytes} from './model.mjs';
+  transition, completeResearchRole, classifyResearch, reviewedExperimentRecords, maxAttempts, bytes} from './model.mjs?v=runtime';
 
 const root=['research','phase2'];
 const source=['research','phase1'];
 const date=()=>new Date().toISOString();
 const kinds=['groups','knowledge','methods','experiments'];
-export const nextAfterResult=(role,result)=>stageNext[role] || (result.decision==='experiment'?'READY_FOR_EXPERIMENT':'NEEDS_REVISION');
 
 export function createPhase2Store(sdk,db,uid) {
   const {doc,collection,query,where,orderBy,limit,startAfter,getDocFromServer,getDocsFromServer,getCountFromServer,runTransaction}=sdk;
@@ -40,7 +39,8 @@ export function createPhase2Store(sdk,db,uid) {
     if(JSON.stringify(versions(rows))!==JSON.stringify(task.sources.map(({id,version,groupId,groupVersion})=>({id,version,groupId,groupVersion})))) {
       throw Error('Câu nguồn đã thay đổi. Tạo nhiệm vụ mới từ phiên bản hiện tại.');
     }
-    return rows;
+    const classification=new Map((task.classification||[]).map(item=>[item.id,item]));
+    return rows.map(row=>({...row,classification:classification.get(row.id)||row.classification}));
   }
   function writeAudit(tx,operation,target,details='') {
     tx.set(ref('logs',crypto.randomUUID()),{operation,target,details,actor:uid,updatedAt:date()});
@@ -60,11 +60,15 @@ export function createPhase2Store(sdk,db,uid) {
       const saved=await runTransaction(db,async tx=>{
         const task=await tx.get(ref('tasks',key));
         if(task.exists())return {id:key,existing:true};
-        await originals({sources},snap=>tx.get(snap));
-        if(groupId && !(await tx.get(ref('groups',groupId))).exists()) throw Error('Nhóm dạng bài không tồn tại.');
+        const rows=await originals({sources},snap=>tx.get(snap));
+        const group=groupId?await tx.get(ref('groups',groupId)):null;
+        if(group&&!group.exists())throw Error('Nhóm dạng bài không tồn tại.');
+        if(group?.data().archived)throw Error('Nhóm dạng bài đã được lưu trữ.');
+        const classification=classifyResearch(rows,group?.data());
+        if(classification.some(item=>!item.pattern))throw Error('Hãy gán dạng bài ở kho đề hoặc chọn nhóm dạng bài khi tạo nhiệm vụ.');
         const now=date();
         tx.set(ref('tasks',key),{title:title.trim(),objective:objective.trim(),groupId,mode,model,budget:budget/batches.length,maxTokens,
-          sources,batch:i+1,batches:batches.length,promptVersion,status:'DRAFT',paused:false,attempt:1,result:{},
+          sources,classification,batch:i+1,batches:batches.length,promptVersion,status:'DRAFT',paused:false,attempt:1,result:{},
           createdAt:now,updatedAt:now,version:1,actor:uid});
         writeAudit(tx,'Tạo nhiệm vụ',key);
         return {id:key,existing:false};
@@ -73,7 +77,7 @@ export function createPhase2Store(sdk,db,uid) {
     }
     return created;
   }
-  async function mutate(task,action,payload) {
+  async function mutate(task,action,payload,requestedRole) {
     return runTransaction(db,async tx=>{
       const snap=await tx.get(ref('tasks',task.id)), before=snap.exists()?map(snap):null;
       if(!before||before.version!==task.version)throw Error('Nhiệm vụ đã thay đổi. Hãy tải lại.');
@@ -94,9 +98,8 @@ export function createPhase2Store(sdk,db,uid) {
       } else if(action==='import') {
         if(before.mode!=='manual'||before.paused||!roles[before.status])throw Error('Nhiệm vụ không nhận kết quả thủ công lúc này.');
         await originals(before,snap=>tx.get(snap));
-        const role=roles[before.status], value=validateResult(role,payload);
-        next.status=transition(before.status,nextAfterResult(role,value));
-        next.result={...before.result,[role]:value};
+        const role=requestedRole||roles[before.status];
+        next={...next,...completeResearchRole(before,role,payload)};
       } else throw Error('Thao tác không hợp lệ.');
       delete next.id;
       next.version++;
@@ -104,6 +107,12 @@ export function createPhase2Store(sdk,db,uid) {
       next.actor=uid;
       tx.set(ref('tasks',task.id,'versions',String(before.version)),before);
       tx.set(ref('tasks',task.id),next);
+      if(action==='import'&&next.status==='READY_FOR_EXPERIMENT') {
+        for(const {method,experiment} of reviewedExperimentRecords({...next,id:task.id},uid,next.updatedAt)) {
+          tx.set(ref('methods',method.id),method);
+          tx.set(ref('experiments',experiment.id),experiment);
+        }
+      }
       writeAudit(tx,action,task.id,next.status);
       return {...next,id:task.id};
     });

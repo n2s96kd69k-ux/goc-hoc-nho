@@ -1,4 +1,4 @@
-import {PACKAGE, REPORT, createPackage, unwrap, verifyReport, outcomes} from './protocol.mjs?v=workflow';
+import {PACKAGE, REPORT, createPackage, unwrap, verifyReport, outcomes} from './protocol.mjs?v=runtime';
 
 const root=['research','phase3'];
 const phase2=['research','phase2'];
@@ -29,7 +29,7 @@ export function createExperimentStore(sdk,db,uid) {
     return [method,...result.docs.map(snap=>({...snap.data(),id:method.id}))];
   }
   async function pending(cursor=null) {
-    const result=await getDocsFromServer(query(collection(db,...phase2,'experiments'),...(cursor?[startAfter(cursor)]:[]),limit(26)));
+    const result=await getDocsFromServer(query(collection(db,...phase2,'experiments'),where('status','==','WAITING'),...(cursor?[startAfter(cursor)]:[]),limit(26)));
     return {rows:result.docs.slice(0,25).map(row),cursor:result.size>25?result.docs[24]:null};
   }
   async function method(id,version,reader=getDocFromServer) {
@@ -46,6 +46,10 @@ export function createExperimentStore(sdk,db,uid) {
     const id=crypto.randomUUID();
     return runTransaction(db,async tx=>{
       const original=await method(methodId,version,record=>tx.get(record));
+      const queueId=metadata.queueId||'';
+      const queue=queueId?await tx.get(source('experiments',queueId)):null;
+      if(queue&&(!queue.exists()||queue.data().status!=='WAITING'||queue.data().methodId!==methodId||
+        queue.data().methodVersion!==version))throw Error('Đề nghị đã được xử lý hoặc không khớp phiên bản phương pháp.');
       const stamp=now();
       const bundle=await createPackage(id,original,settings,{problemTypeId:original.problemTypeId||'',createdAt:stamp,createdBy:uid});
       const p=JSON.parse(bundle.payload);
@@ -54,19 +58,30 @@ export function createExperimentStore(sdk,db,uid) {
         title:original.title||methodId,variables:settings.variables,sampleCount:settings.sampleCount,randomSeed:settings.randomSeed,
         testStrategies:settings.testStrategies,minEvaluated:settings.acceptanceCriteria.minEvaluated,
         minPassRate:settings.acceptanceCriteria.minPassRate,schemaVersion:1,package:bundle,
-        queueId:metadata.queueId||'',status:'DRAFT',outcome:'',reportChecksum:'',createdAt:stamp,updatedAt:stamp,actor:uid};
+        queueId,status:'DRAFT',outcome:'',reportChecksum:'',createdAt:stamp,updatedAt:stamp,actor:uid};
       tx.set(ref('jobs',id),record);
+      if(queue)updateQueue(tx,queueId,'QUEUED',id,stamp);
       tx.set(ref('quotas',uid),{lastJob:id,at:serverTimestamp()});
       audit(tx,id,'Tạo thực nghiệm');
       return {...record,id};
     });
   }
+  function updateQueue(tx,queueId,status,jobId,stamp) {
+    tx.update(source('experiments',queueId),{status,jobId,updatedAt:stamp,actor:uid});
+  }
+  async function linkedQueue(tx,job) {
+    if(!job.queueId)return null;
+    const snap=await tx.get(source('experiments',job.queueId));
+    return snap.exists()&&snap.data().status==='QUEUED'&&snap.data().jobId===job.id?job.queueId:null;
+  }
   async function transition(current,status) {
     return runTransaction(db,async tx=>{
       const snap=await tx.get(ref('jobs',current.id));
       if(!snap.exists()||!transitions[snap.data().status]?.includes(status))throw Error('Chuyển trạng thái không hợp lệ.');
+      const queueId=status==='CANCELLED'?await linkedQueue(tx,row(snap)):null;
       const patch={status,updatedAt:now(),actor:uid};
       tx.update(ref('jobs',current.id),patch);
+      if(queueId)updateQueue(tx,queueId,'WAITING','',patch.updatedAt);
       audit(tx,current.id,'Cập nhật trạng thái',status);
       return {...row(snap),...patch};
     });
@@ -84,6 +99,7 @@ export function createExperimentStore(sdk,db,uid) {
       }
       if(!['QUEUED','RUNNING','PAUSED','CANCELLED'].includes(job.data().status)||
         (job.data().status==='CANCELLED'&&result.outcome!=='CANCELLED'))throw Error('Hãy xếp lịch hoặc bắt đầu nhiệm vụ trước khi nhập.');
+      const queueId=await linkedQueue(tx,row(job));
       const stamp=now();
       tx.set(ref('reports',current.id),{jobId:current.id,methodId:current.methodId,methodVersion:current.methodVersion,
         packageChecksum:current.packageChecksum,methodContentHash:current.methodContentHash,
@@ -91,6 +107,10 @@ export function createExperimentStore(sdk,db,uid) {
         outcome:result.outcome,createdAt:stamp,actor:uid});
       const patch={status:result.status,outcome:result.outcome,reportChecksum:bundle.sha256,updatedAt:stamp,actor:uid};
       tx.update(ref('jobs',current.id),patch);
+      if(queueId)updateQueue(tx,queueId,result.status==='CANCELLED'?'WAITING':'COMPLETED',
+        result.status==='CANCELLED'?'':current.id,stamp);
+      const kind=result.outcome==='FAILED'?'feedback':result.outcome==='PASSED'?'reviews':null;
+      if(kind)writeHandoff(tx,current,kind,result,bundle.sha256,'',stamp);
       if(result.status==='COMPLETED'&&(!summary.exists()||summary.data().methodVersion<=current.methodVersion)) {
         tx.set(ref('summaries',current.methodId),{methodVersion:current.methodVersion,jobId:current.id,outcome:result.outcome,
           hasCounterexamples:result.counts.mismatches>0,actor:uid,updatedAt:stamp});
@@ -113,6 +133,14 @@ export function createExperimentStore(sdk,db,uid) {
     if(!current)throw Error('Không còn tìm thấy thực nghiệm của báo cáo gần nhất.');
     return {job:current,...await report(current,row(saved))};
   }
+  function writeHandoff(tx,job,kind,result,checksum,notes,stamp) {
+    const examples=kind==='feedback'?result.counterexamples.filter(item=>item.strategy!=='holdout')
+      .map(({inputs,minimalInputs,reason,strategy})=>({inputs,minimalInputs:minimalInputs||inputs,reason,strategy})):[];
+    tx.set(ref(kind,job.id),{jobId:job.id,methodId:job.methodId,methodVersion:job.methodVersion,
+      reportChecksum:checksum,status:'WAITING',assurance:'UNVERIFIED',actor:uid,
+      createdAt:stamp,notes,examples});
+    audit(tx,job.id,kind==='feedback'?'Đề nghị nghiên cứu lại':'Chuyển sang hàng đợi Bước 4');
+  }
   async function transfer(current,kind,notes) {
     if(typeof notes!=='string'||notes.length>2000)throw Error('Ghi chú quá dài.');
     if(!['feedback','reviews'].includes(kind))throw Error('Hàng đợi không hợp lệ.');
@@ -125,12 +153,7 @@ export function createExperimentStore(sdk,db,uid) {
       if(saved.exists())return;
       const sourceJob=await tx.get(ref('jobs',current.id));
       if(!sourceJob.exists()||sourceJob.data().reportChecksum!==details.file.sha256)throw Error('Nguồn báo cáo đã thay đổi.');
-      const feedback=details.result.counterexamples.filter(item=>item.strategy!=='holdout').map(({inputs,minimalInputs,reason,strategy})=>
-        ({inputs,minimalInputs:minimalInputs||inputs,reason,strategy}));
-      tx.set(ref(kind,current.id),{jobId:current.id,methodId:current.methodId,methodVersion:current.methodVersion,
-        reportChecksum:details.file.sha256,status:'WAITING',assurance:'UNVERIFIED',actor:uid,
-        createdAt:now(),notes,examples:kind==='feedback'?feedback:[]});
-      audit(tx,current.id,kind==='feedback'?'Đề nghị nghiên cứu lại':'Chuyển sang hàng đợi Bước 4');
+      writeHandoff(tx,current,kind,details.result,details.file.sha256,notes,now());
     });
   }
   async function annotate(job,reportRow,index,cause,notes) {

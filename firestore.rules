@@ -505,16 +505,50 @@ service cloud.firestore {
         && value.experimentPlan is string && value.experimentPlan.size() <= 5000
         && value.decision in ['revise', 'experiment'];
     }
-    function phase2Experiment(value) {
+    function phase2Experiment(value, id) {
       let path = /databases/$(database)/documents/research/phase2/methods/$(value.methodId);
-      let method = get(path).data;
+      let method = getAfter(path).data;
       let runId = method.researchRunIds[0];
-      let run = get(/databases/$(database)/documents/research/phase2/tasks/$(runId)).data;
-      return value.methodVersion == method.version && run.status == 'READY_FOR_EXPERIMENT'
-        && value.formula is string && value.formula.size() > 0 && value.formula.size() <= 5000
-        && value.criteria is string && value.criteria.size() > 0 && value.criteria.size() <= 5000
-        && value.samples is string && value.samples.matches('^[1-9][0-9]{0,6}$');
+      let run = getAfter(/databases/$(database)/documents/research/phase2/tasks/$(runId)).data;
+      return value.methodVersion == method.version && run.status == 'READY_FOR_EXPERIMENT' && (
+        (value.get('configurationRequired', false) == true && value.methodId == id
+          && run.result.critic.decision == 'experiment')
+        || (value.formula is string && value.formula.size() > 0 && value.formula.size() <= 5000
+          && value.criteria is string && value.criteria.size() > 0 && value.criteria.size() <= 5000
+          && value.samples is string && value.samples.matches('^[1-9][0-9]{0,6}$')));
     }
+
+    function phase2ManualResult(before, after) {
+      let old = before.result;
+      let result = after.result;
+      let change = result.diff(old).affectedKeys();
+      return before.mode == 'manual' && !before.paused && after.attempt == before.attempt
+        && phase2Sources(before.sources) && (
+          (before.status == 'RESEARCHING' && !('researcher' in old)
+            && change.hasOnly(['researcher']) && phase2Researcher(result.researcher)
+            && after.status == ('independent' in old ? 'REVIEWING' : 'INDEPENDENT_SOLVING'))
+          || (before.status in ['RESEARCHING','INDEPENDENT_SOLVING'] && !('independent' in old)
+            && change.hasOnly(['independent']) && phase2Independent(result.independent)
+            && after.status == ('researcher' in old ? 'REVIEWING' : 'RESEARCHING'))
+          || (before.status == 'REVIEWING' && 'researcher' in old && 'independent' in old && !('critic' in old)
+            && change.hasOnly(['critic']) && phase2Critic(result.critic)
+            && after.status == (result.critic.decision == 'experiment' ? 'READY_FOR_EXPERIMENT' : 'NEEDS_REVISION')));
+    }
+
+    function phase2Classified(value, index) {
+      let item = value.classification[index];
+      return item.id == value.sources[index].id && item.pattern is string && item.pattern.size() > 0
+        && item.pattern.size() <= 5000;
+    }
+
+    function phase2Classification(value) {
+      return value.classification is list && value.classification.size() == value.sources.size()
+        && phase2Classified(value, 0)
+        && (value.sources.size() < 2 || phase2Classified(value, 1))
+        && (value.sources.size() < 3 || phase2Classified(value, 2))
+        && (value.sources.size() < 4 || phase2Classified(value, 3));
+    }
+
     function phase2Advance(before, after) {
       let same = after.result == before.result && after.attempt == before.attempt;
       let next = after.status;
@@ -528,26 +562,15 @@ service cloud.firestore {
               || (prev == 'READY_FOR_EXPERIMENT' && next == 'NEEDS_REVISION')))
           || (prev in ['NEEDS_REVISION', 'FAILED'] && next == 'QUEUED' && after.attempt == before.attempt + 1
               && after.attempt <= 3 && after.result.size() == 0)
-          || (before.mode == 'manual' && before.paused == false && after.attempt == before.attempt
-              && phase2Sources(before.sources)
-              && ((prev == 'RESEARCHING' && next == 'INDEPENDENT_SOLVING'
-                    && after.result.diff(before.result).affectedKeys().hasOnly(['researcher'])
-                    && phase2Researcher(after.result.researcher))
-                || (prev == 'INDEPENDENT_SOLVING' && next == 'REVIEWING'
-                    && after.result.diff(before.result).affectedKeys().hasOnly(['independent'])
-                    && phase2Independent(after.result.independent))
-                || (prev == 'REVIEWING' && after.result.diff(before.result).affectedKeys().hasOnly(['critic'])
-                    && phase2Critic(after.result.critic)
-                    && ((after.result.critic.decision == 'experiment' && next == 'READY_FOR_EXPERIMENT')
-                      || (after.result.critic.decision == 'revise' && next == 'NEEDS_REVISION'))))))
-        );
+          || phase2ManualResult(before, after)
+        ));
     }
 
     match /research/phase2/tasks/{id} {
       allow read: if admin();
       allow create: if admin() && id.matches('^[a-f0-9]{64}$')
         && request.resource.data.keys().hasOnly(['title', 'objective', 'groupId', 'mode', 'model', 'budget', 'maxTokens',
-          'sources', 'batch', 'batches', 'promptVersion', 'status', 'paused', 'attempt', 'result',
+          'sources', 'classification', 'batch', 'batches', 'promptVersion', 'status', 'paused', 'attempt', 'result',
           'createdAt', 'updatedAt', 'version', 'actor'])
         && request.resource.data.mode in ['manual', 'claude']
         && request.resource.data.budget is number && request.resource.data.budget >= 0 && request.resource.data.budget <= 100
@@ -555,7 +578,8 @@ service cloud.firestore {
         && request.resource.data.status == 'DRAFT' && request.resource.data.paused == false
         && request.resource.data.attempt == 1 && request.resource.data.version == 1
         && request.resource.data.result.size() == 0 && request.resource.data.actor == request.auth.uid
-        && phase2Sources(request.resource.data.sources);
+        && phase2Sources(request.resource.data.sources)
+        && phase2Classification(request.resource.data);
       allow update: if admin()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'paused', 'attempt', 'result', 'version', 'updatedAt', 'actor'])
         && request.resource.data.paused is bool
@@ -568,11 +592,24 @@ service cloud.firestore {
         (kind in ['groups', 'knowledge', 'methods'] && request.resource.data.verificationStatus == 'PROPOSED'
           && request.resource.data.version == 1)
         || (kind == 'experiments' && request.resource.data.status == 'WAITING' && request.resource.data.version == 1
-            && phase2Experiment(request.resource.data))
+            && phase2Experiment(request.resource.data, id))
         || kind == 'logs');
       allow update: if admin() && kind in ['groups', 'knowledge', 'methods']
         && request.resource.data.verificationStatus == 'PROPOSED'
         && phase2Version(kind, id, resource.data, request.resource.data);
+    }
+    match /research/phase2/experiments/{id} {
+      function queueState(before, after) {
+        let jobId = before.status == 'WAITING' ? after.jobId : before.jobId;
+        let job = getAfter(labJob(jobId)).data;
+        return job.queueId == id && job.methodId == before.methodId && job.methodVersion == before.methodVersion
+          && ((before.status == 'WAITING' && after.status == 'QUEUED' && job.status == 'DRAFT')
+            || (before.status == 'QUEUED' && after.status == 'WAITING' && after.jobId == '' && job.status == 'CANCELLED')
+            || (before.status == 'QUEUED' && after.status == 'COMPLETED' && after.jobId == before.jobId && job.status == 'COMPLETED'));
+      }
+      allow update: if admin() && request.resource.data.actor == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','jobId','updatedAt','actor'])
+        && queueState(resource.data, request.resource.data);
     }
     match /research/phase2/{kind}/{id}/versions/{version} {
       allow read, create: if admin() && kind in ['tasks', 'groups', 'knowledge', 'methods', 'experiments'];
@@ -593,6 +630,12 @@ service cloud.firestore {
         && ((exists(methodPath) && get(methodPath).data.version == value.methodVersion)
           || (exists(historyPath) && get(historyPath).data.version == value.methodVersion));
     }
+    function labHandoff(id, value) {
+      let kind = value.outcome == 'FAILED' ? 'feedback' : 'reviews';
+      let path = /databases/$(database)/documents/research/phase3/$(kind)/$(id);
+      return !(value.outcome in ['PASSED','FAILED'])
+        || (existsAfter(path) && getAfter(path).data.reportChecksum == value.reportChecksum);
+    }
     function labTransition(before, after, id) {
       let prev = before.status;
       let next = after.status;
@@ -603,7 +646,7 @@ service cloud.firestore {
           || (prev == 'RUNNING' && next in ['PAUSED','CANCELLED'])))
         || (prev in ['QUEUED','RUNNING','PAUSED','CANCELLED'] && before.reportChecksum == ''
           && existsAfter(labReport(id)) && receipt.data.checksum == after.reportChecksum
-          && receipt.data.outcome == after.outcome
+          && receipt.data.outcome == after.outcome && labHandoff(id, after)
           && ((next == 'COMPLETED' && prev != 'CANCELLED' && after.outcome != 'CANCELLED')
             || (next == 'CANCELLED' && after.outcome == 'CANCELLED')));
     }
@@ -616,6 +659,12 @@ service cloud.firestore {
         && (!exists(labQuota(uid)) || request.time >= resource.data.at + duration.value(2,'s'))
         && getAfter(labJob(request.resource.data.lastJob)).data.actor == uid
         && getAfter(labJob(request.resource.data.lastJob)).data.status == 'DRAFT';
+    }
+    function labQueue(value, id) {
+      let path = /databases/$(database)/documents/research/phase2/experiments/$(value.queueId);
+      return value.queueId == '' || (getAfter(path).data.status == 'QUEUED'
+        && getAfter(path).data.jobId == id && getAfter(path).data.methodId == value.methodId
+        && getAfter(path).data.methodVersion == value.methodVersion);
     }
     match /research/phase3/jobs/{id} {
       allow read: if admin();
@@ -635,6 +684,7 @@ service cloud.firestore {
         && request.resource.data.package.sha256 == request.resource.data.packageChecksum
         && request.resource.data.package.payload is string && request.resource.data.package.payload.size() <= 500000
         && labMethod(request.resource.data)
+        && labQueue(request.resource.data, id)
         && getAfter(labQuota(request.auth.uid)).data.lastJob == id
         && getAfter(labQuota(request.auth.uid)).data.at == request.time;
       allow update: if admin() && request.resource.data.actor == request.auth.uid
@@ -665,10 +715,10 @@ service cloud.firestore {
           && request.resource.data.notes is string && request.resource.data.notes.size() <= 2000
           && request.resource.data.examples is list && request.resource.data.examples.size() <= 20
           && (kind != 'reviews' || request.resource.data.examples.size() == 0)
-          && get(labReport(id)).data.checksum == request.resource.data.reportChecksum
-          && get(labReport(id)).data.methodId == request.resource.data.methodId
-          && get(labReport(id)).data.methodVersion == request.resource.data.methodVersion
-          && get(labReport(id)).data.outcome == (kind == 'feedback' ? 'FAILED' : 'PASSED'))
+          && getAfter(labReport(id)).data.checksum == request.resource.data.reportChecksum
+          && getAfter(labReport(id)).data.methodId == request.resource.data.methodId
+          && getAfter(labReport(id)).data.methodVersion == request.resource.data.methodVersion
+          && getAfter(labReport(id)).data.outcome == (kind == 'feedback' ? 'FAILED' : 'PASSED'))
         || kind == 'logs');
       allow create, update: if admin() && request.resource.data.actor == request.auth.uid && (
         (kind == 'summaries' && getAfter(labJob(request.resource.data.jobId)).data.methodId == id

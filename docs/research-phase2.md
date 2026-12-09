@@ -1,15 +1,15 @@
 # Nghiên Cứu V-ACT, Bước 2
 
-Quản trị viên có thể vào mục **Nghiên Cứu** hoặc **Quản lý → Huấn luyện AI**. Kho đề ở Bước 1 vẫn dùng cấu trúc cũ. Bước 2 lấy câu thuộc tập **Research** và ghi mã, phiên bản câu cùng phiên bản nhóm dữ kiện. Chưa xác minh trạng thái của Firestore Rules trên dự án thật trong phiên phát triển này.
+Quản trị viên có thể vào mục **Nghiên Cứu** hoặc **Quản lý → Huấn luyện AI**. Bước 2 lấy câu thuộc tập **Research** và ghi mã, phiên bản câu cùng phiên bản nhóm dữ kiện. Luồng bàn giao cần phiên bản [Firestore Rules](../firestore.rules) đi cùng mã nguồn.
 
 ## Cách dùng
 
 1. Trong **Kho đề thi**, gán câu được phép dùng vào tập **Research**. Chọn từng câu, có thể qua nhiều bộ đề, rồi bấm **Nghiên cứu các câu đã chọn**. Có thể dùng mã câu từ các bộ đề khi tạo nhiệm vụ.
 2. Trong **Bước 2 → Phân loại kiến thức**, tạo đường dẫn môn thi, chủ đề, kiến thức nền tảng, dạng bài và biến thể. Gắn mã câu hoặc mã kiến thức từ các kho. Để tách nhóm, tạo nhóm đích rồi chuyển các mã câu. Hợp nhất giữ lại nhóm nguồn dưới trạng thái lưu trữ. Các nhóm có thể cùng tham chiếu một câu.
-3. Tạo nhiệm vụ, xem trước dữ liệu rồi đưa vào hàng đợi và bấm **Bắt đầu nghiên cứu**. Mỗi lô có từ một đến bốn câu và một trạng thái riêng. Nhiệm vụ có tối đa 60 câu và ba lượt. Tập Holdout và Validation nằm ngoài quy trình này.
-4. Với chế độ thủ công, mở gói của vai trò hiện tại, dùng phiên Claude riêng và nhập kết quả JSON. Khi câu phụ thuộc ảnh, tải bản ảnh từ phần xem gói và đính kèm trong phiên phù hợp. Phiên giải độc lập dùng đề gốc. Phiên phản biện nhận hai kết quả trước và nguồn đáp án. Chỉ xuất gói khi có quyền sử dụng tài liệu với nhà cung cấp bên ngoài.
-5. Xem kết quả trong nhiệm vụ hoặc trung tâm phản biện. Lưu đề xuất vào **Kho kiến thức nền tảng** hoặc **Kho phương pháp giải**, rồi chỉnh sửa để tạo phiên bản. Mọi bản ghi ở trạng thái **Đề xuất**. AI Tutor không đọc kho này.
-6. Khi phản biện đề nghị thực nghiệm, mở phương pháp đã lưu và bấm **Đưa vào hàng đợi**. Điền công thức, biến, miền, điều kiện, trường hợp biên, phản ví dụ, đối chứng, số mẫu và tiêu chí. Hàng đợi lưu đầu vào theo phiên bản phương pháp để [Phòng thực nghiệm Bước 3](research-phase3.md) sử dụng.
+3. Tạo nhiệm vụ, xem trước dữ liệu rồi đưa vào hàng đợi và bấm **Bắt đầu nghiên cứu**. Hệ thống lưu dạng bài từ kho đề hoặc nhóm đã chọn. Mỗi lô có từ một đến bốn câu và một trạng thái riêng. Nhiệm vụ có tối đa 60 câu và ba lượt. Tập Holdout và Validation nằm ngoài quy trình này.
+4. Với chế độ thủ công, xuất gói nghiên cứu và gói giải độc lập cho hai phiên Claude riêng. Có thể nhập hai kết quả JSON theo bất kỳ thứ tự nào. Khi đủ cả hai, hệ thống mở gói phản biện chứa hai kết quả và nguồn đáp án. Với câu phụ thuộc ảnh, tải bản ảnh từ phần xem gói và đính kèm trong phiên phù hợp. Chỉ xuất gói khi có quyền sử dụng tài liệu với nhà cung cấp bên ngoài.
+5. Khi phản biện chọn thực nghiệm, hệ thống lưu mỗi phương pháp đề xuất kèm kết quả phản biện và đưa phiên bản đó vào hàng đợi Bước 3. Quản trị viên có thể lưu kiến thức vào **Kho kiến thức nền tảng**. Mọi bản ghi phương pháp mới ở trạng thái **Đề xuất**. AI Tutor không đọc kho này.
+6. Mở đề nghị trong [Phòng thực nghiệm Bước 3](research-phase3.md), cấu hình công thức, biến, miền, điều kiện, trường hợp biên, đối chứng, số mẫu và tiêu chí. Kế hoạch phản biện đi kèm đề nghị để đối chiếu khi cấu hình.
 
 ## Dữ liệu và chi phí
 

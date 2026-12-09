@@ -1032,14 +1032,34 @@ const roles = {RESEARCHING:'researcher',INDEPENDENT_SOLVING:'independent',REVIEW
 const roleLabels = {researcher:'Nhà nghiên cứu',independent:'Người giải độc lập',critic:'Nhà phản biện'};
 const transitions = {
   DRAFT:['QUEUED','CANCELLED'], QUEUED:['RESEARCHING','CANCELLED'],
-  RESEARCHING:['INDEPENDENT_SOLVING','FAILED','CANCELLED'],
+  RESEARCHING:['INDEPENDENT_SOLVING','REVIEWING','FAILED','CANCELLED'],
   INDEPENDENT_SOLVING:['REVIEWING','FAILED','CANCELLED'],
   REVIEWING:['NEEDS_REVISION','READY_FOR_EXPERIMENT','FAILED','CANCELLED'],
   NEEDS_REVISION:['QUEUED','ARCHIVED','CANCELLED'],
   READY_FOR_EXPERIMENT:['NEEDS_REVISION','ARCHIVED'],
   FAILED:['QUEUED','ARCHIVED','CANCELLED'], CANCELLED:['ARCHIVED'], ARCHIVED:[],
 };
-const stageNext = {researcher:'INDEPENDENT_SOLVING',independent:'REVIEWING'};
+function pendingResearchRoles(task) {
+  if(task.paused)return [];
+  const candidates={
+    RESEARCHING:['researcher','independent'],
+    INDEPENDENT_SOLVING:['independent'],
+    REVIEWING:['critic'],
+  }[task.status]||[];
+  return candidates.filter(role=>!task.result?.[role] &&
+    (role!=='critic'||task.result?.researcher&&task.result?.independent));
+}
+
+function completeResearchRole(task,role,value) {
+  if(!pendingResearchRoles(task).includes(role))throw Error('Phiên nghiên cứu chưa mở hoặc đã có kết quả.');
+  const result={...task.result,[role]:validateResult(role,value)};
+  let status='RESEARCHING';
+  if(role==='critic')status=result.critic.decision==='experiment'?'READY_FOR_EXPERIMENT':'NEEDS_REVISION';
+  else if(result.researcher&&result.independent)status='REVIEWING';
+  else if(result.researcher)status='INDEPENDENT_SOLVING';
+  if(status!==task.status)transition(task.status,status);
+  return {status,result};
+}
 const eligible = row => row?.research_status === 'research' && !row.deleted_at;
 const bytes = value => new TextEncoder().encode(value).length;
 const maxPromptBytes = 42000;
@@ -1117,7 +1137,30 @@ function questionSnapshot(row,group) {
     group:group ? {id:group.id,version:group.version,shared_context:group.shared_context||'',
       question_latex:group.question_latex||'',table_text:group.table_text||''} : null,
     attachmentIds:[...(row.attachments||[]),...(group?.attachments||[])],
+    classification:{subject:row.subject||'',topic:row.topic||'',subtopic:row.subtopic||'',
+      pattern:row.question_pattern||'',knowledge:row.required_knowledge||''},
   };
+}
+function classifyResearch(rows,group) {
+  return rows.map(({id,classification})=>({id,
+    subject:classification.subject||group?.subject||'',topic:classification.topic||group?.topic||'',
+    subtopic:classification.subtopic||'',pattern:classification.pattern||group?.title||'',
+    knowledge:classification.knowledge||group?.foundation||''}));
+}
+
+function reviewedExperimentRecords(task,actor,stamp) {
+  if(task.status!=='READY_FOR_EXPERIMENT'||task.result.critic?.decision!=='experiment'||!task.result.independent)return [];
+  return task.result.researcher.methods.map((proposal,index)=>{
+    const id=task.id+'-'+task.attempt+'-'+(index+1);
+    const metadata={id,actor,version:1,createdAt:stamp,updatedAt:stamp};
+    const method={...proposal,reviewResults:task.result.critic.assessment,...metadata,
+      relatedQuestionIds:task.sources.map(q=>q.id),requiredKnowledgeIds:[],researchRunIds:[task.id],
+      problemTypeIds:task.groupId?[task.groupId]:[],verificationStatus:'PROPOSED',archived:false};
+    const experiment={...metadata,title:proposal.title,methodId:id,methodVersion:1,status:'WAITING',configurationRequired:true,
+      reviewPlan:task.result.critic.experimentPlan||'',constraints:proposal.applicabilityConditions,
+      counterexamples:task.result.critic.counterexamples||proposal.counterexampleCandidates};
+    return {method,experiment};
+  });
 }
 const roleInstructions = {
   researcher:'Phân tích yêu cầu, dữ kiện và cấu trúc từng câu. Phân loại rõ các câu khác bản chất. Giải thích định nghĩa, nguồn gốc công thức và thứ tự học. Trình bày đầy đủ cách chính thống, sau đó tối ưu thao tác, phép tính và loại trừ. Chỉ đề xuất máy tính phù hợp quy chế đã biết. Nêu điều kiện cần, đủ nếu có, ngoại lệ, giới hạn, ví dụ, phản ví dụ dự kiến và lỗi thường gặp. Không khái quát từ vài câu.',
@@ -1241,7 +1284,7 @@ async function researchBody(message,max) {
   } finally {stream.releaseLock();}
 }
 
-async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Date.now) {
+async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Date.now,requestedRole) {
   const taskRef=db.doc(researchPath+'tasks/'+id), gate=db.doc(researchPath+'service/claude');
   const lease=crypto.randomUUID();
   const getTask=async(tx,ref)=>{
@@ -1258,14 +1301,21 @@ async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Dat
     return task;
   }
   function complete(tx,task,role,value,usage,spent,cacheHit) {
-    const next=stageNext[role] || (value.decision==='experiment'?'READY_FOR_EXPERIMENT':'NEEDS_REVISION');
-    return save(tx,task,{result:{...task.result,[role]:value},usage:{...(task.usage||{}),[role]:{...usage,cacheHit}},
-      status:next,spent,reservation:null,lastError:''});
+    const next=completeResearchRole(task,role,value);
+    const saved=save(tx,task,{...next,usage:{...(task.usage||{}),[role]:{...usage,cacheHit}},
+      spent,reservation:null,lastError:''});
+    if(next.status==='READY_FOR_EXPERIMENT') {
+      for(const {method,experiment} of reviewedExperimentRecords({...saved,id},uid,saved.updatedAt)) {
+        tx.create(db.doc(researchPath+'methods/'+method.id),method);
+        tx.create(db.doc(researchPath+'experiments/'+experiment.id),experiment);
+      }
+    }
+    return saved;
   }
   const held=await db.runTransaction(async tx=>{
     const task=await getTask(tx,taskRef), state=await getTask(tx,gate);
-    const role=roles[task?.status];
-    if(!task||task.version!==expectedVersion||!role||task.mode!=='claude'||task.paused||task.model!==config.model||
+    const role=requestedRole||roles[task?.status];
+    if(!task||task.version!==expectedVersion||!pendingResearchRoles(task).includes(role)||task.mode!=='claude'||task.model!==config.model||
       task.promptVersion!==promptVersion)throw researchError('invalid-stage');
     if(state?.until>now())throw researchError('provider-busy');
     if(!Array.isArray(task.sources)||task.sources.length===0||task.sources.length>4)throw researchError('invalid-sources');
@@ -1278,7 +1328,9 @@ async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Dat
       if((row.question_group_id||'')!==version.groupId||(group?.version||0)!==version.groupVersion)throw researchError('invalid-sources');
       return questionSnapshot({...row,id:version.id},group?{...group,id:row.question_group_id}:null);
     }));
-    const prompt=promptFor(role,originals,task.result,task.objective);
+    const classification=new Map((task.classification||[]).map(item=>[item.id,item]));
+    const sources=originals.map(row=>({...row,classification:classification.get(row.id)||row.classification}));
+    const prompt=promptFor(role,sources,task.result,task.objective);
     const key=await requestKey({promptVersion,model:config.model,role,prompt});
     const cacheRef=db.doc(researchPath+'provider_cache/'+key);
     const existing=await getTask(tx,cacheRef);
@@ -1338,7 +1390,7 @@ async function handleResearch(request,env,path,reply) {
     if(!config.configured)throw researchError('provider-configuration');
     const body=await researchBody(request,4096);
     if(!body?.allowPaid||!(/^[a-f0-9]{64}$/).test(body.id)||!Number.isSafeInteger(body.version))throw researchError('invalid-request');
-    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,env.RESEARCH_CLAUDE_KEY));
+    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,env.RESEARCH_CLAUDE_KEY),Date.now,body.role);
     return reply({ok:true,result});
   } catch(error) {
     const code=error.code||(['unauthenticated','configuration-error','database-error'].includes(error.message)?error.message:'research-error');

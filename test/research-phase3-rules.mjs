@@ -23,6 +23,7 @@ before(async()=>{
 });
 after(async()=>await env?.cleanup());
 test('backend protects immutable snapshots and report assurance; handoff is waiting',async()=>{
+  const passedBefore=(await lab.counts()).passed;
   let job=await lab.create('method-fixture',1,settings);
   assert.equal((await lab.packageData(job)).methodVersion,1);
   assert.equal((await lab.methodVersions(await lab.methodCurrent(job.methodId)))[1].version,1);
@@ -48,7 +49,6 @@ test('backend protects immutable snapshots and report assurance; handoff is wait
   await assertFails(sdk.updateDoc(p3(db,'reports',job.id),{payload:'replaced'}));
   await assertFails(sdk.getDocFromServer(p3(member,'reports',job.id)));
   assert.equal((await lab.report(finished)).result.assurance,'UNVERIFIED');
-  await lab.transfer(finished,'reviews','Chuyển để kiểm định độc lập');
   assert.equal((await lab.get('reviews',job.id)).status,'WAITING');
-  assert.equal((await lab.counts()).passed,1);
+  assert.equal((await lab.counts()).passed,passedBefore+1);
 });

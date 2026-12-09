@@ -1,11 +1,11 @@
 import {getCurrentUser} from '../../cloud.js';
 import {escapeHtml as esc} from '../../utils.js';
 import {block,button,dialog,download,field,renderMath,saveButton,saveJson,status,submit} from '../ui.js';
-import {phase2Store} from './store.js?v=workflow';
+import {phase2Store} from './store.js?v=runtime';
 import {researchStore} from '../store.js';
 import {showAssets} from '../editors.js';
-import {formatNumber,researchIcon,researchMetrics,researchRoles,researchWorkflow} from '../layouts.js?v=workflow';
-import {states,roles,knowledgeFields,methodFields,experimentFields,promptFor,estimate,eligible,maxResultBytes,splitBatches} from './model.mjs';
+import {formatNumber,researchIcon,researchMetrics,researchRoles} from '../layouts.js?v=runtime';
+import {states,roles,pendingResearchRoles,knowledgeFields,methodFields,experimentFields,promptFor,estimate,eligible,maxResultBytes,splitBatches} from './model.mjs';
 
 const labels={groups:'Phân loại kiến thức',knowledge:'Kho kiến thức nền tảng',methods:'Kho phương pháp giải',
   experiments:'Hàng đợi thực nghiệm',logs:'Lịch sử nghiên cứu',tasks:'Nhiệm vụ nghiên cứu',
@@ -199,33 +199,40 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
     async function packet(requestedRole) {
       const current=await store.get('tasks',task.id);
       if(!current||current.version!==task.version||current.paused||!roles[current.status])throw Error('Nhiệm vụ đã thay đổi. Hãy tải lại.');
-      const role=roles[current.status];
-      const requested=requestedRole||role;
-      const earlyIndependent=current.mode==='manual'&&role==='researcher'&&requested==='independent';
-      if(requested!==role&&!earlyIndependent)throw Error('Nhiệm vụ chưa đến phiên này.');
+      const requested=requestedRole||roles[current.status];
+      if(!pendingResearchRoles(current).includes(requested))throw Error('Phiên đã hoàn thành hoặc chưa được mở.');
       const source=await store.originals(current);
       return {...promptFor(requested,source,current.result,current.objective),attachmentIds:[...new Set(source.flatMap(q=>q.attachmentIds))]};
     }
     function paint() {
-      const role=roles[task.status], canRun=role&&!task.paused, result=task.result||{};
+      const role=roles[task.status], pending=pendingResearchRoles(task), result=task.result||{};
+      const roleAttr=key=>'data-role="'+key+'"';
       target.innerHTML='<ol class="research-task-roles" aria-label="Các phiên nghiên cứu">'+Object.entries(researchRoles).map(([key,label])=>
         '<li'+(key===role?' aria-current="step"':'')+'><strong>'+esc(label)+'</strong><small>'+
-        (result[key]?'Đã lưu':key===role?'Đang xử lý':'Chờ')+'</small></li>').join('')+'</ol>'+
+        (result[key]?'Đã lưu':pending.includes(key)?'Có thể thực hiện':'Chờ')+'</small></li>').join('')+'</ol>'+
         block('Trạng thái',states[task.status]+(task.paused?' · Tạm dừng':''))+
         block('Lô và phiên bản','Lô '+task.batch+'/'+task.batches+' · Lượt '+task.attempt+' · Bản '+task.version)+
         block('Mục tiêu',task.objective)+block('Ngân sách lô / đã giữ hoặc ghi nhận',dollar(task.budget)+' / '+dollar(task.spent||0))+
         block('Nguồn',task.sources.map(q=>q.id+' v'+q.version).join(', '))+
+        block('Phân loại',task.classification?.map(item=>[item.subject,item.topic,item.subtopic,item.pattern,item.knowledge].filter(Boolean).join(' · ')).join('\n'))+
         block('Lỗi phiên gần nhất',task.lastError)+block('Token và chi phí do nhà cung cấp trả về',task.usage?JSON.stringify(task.usage,null,2):'')+
         actions(...(transitions[task.status]||[]).map(to=>button(labels[to],'state','data-state="'+to+'"')),
           ...((role||task.status==='QUEUED')?[button(task.paused?'Tiếp tục':'Tạm dừng',task.paused?'resume':'pause')]:[]),
           button('Tải lại','reload'),button('Phiên bản','history'))+
-        (canRun?block('Phiên đang chờ',researchRoles[role])+actions(button('Xem gói','preview'),
-          ...(task.mode==='manual'?[button('Xuất gói JSON','json'),button('Xuất prompt','text'),
-            ...(role==='researcher'?[button('Xuất prompt giải độc lập','independent-text')]:[]),button('Nhập kết quả JSON','import')]:
-            [button('Chạy Claude','paid')]))+'<pre class="research-text" data-packet></pre><div data-original-assets class="research-attachments"></div>':'')+
+        (pending.length?actions(button('Xem gói','preview'))+
+          (task.mode==='manual'?pending.map(key=>'<section><h4>'+esc(researchRoles[key])+'</h4>'+actions(
+            button('Xuất gói JSON','json',roleAttr(key)),
+            button(key==='independent'?'Xuất prompt giải độc lập':'Xuất prompt','text',roleAttr(key)),
+            button('Nhập kết quả JSON','import',roleAttr(key)))+'</section>').join(''):
+            actions(...pending.map(key=>button('Chạy '+researchRoles[key],'paid',roleAttr(key)))))+
+          '<pre class="research-text" data-packet></pre><div data-original-assets class="research-attachments"></div>':'')+
         Object.entries(result).map(([key,val])=>'<details><summary>'+esc(researchRoles[key])+'</summary>'+
           '<pre class="research-text">'+esc(JSON.stringify(val,null,2))+'</pre></details>').join('')+
-        (result.researcher?actions(button('Lưu kiến thức đề xuất','save-knowledge'),button('Lưu phương pháp đề xuất','save-methods')):'');
+        (result.researcher?actions(button('Lưu kiến thức đề xuất','save-knowledge'),
+          ...(task.status==='READY_FOR_EXPERIMENT'
+            ?[button('Hàng đợi thực nghiệm','experiments'),
+              ...(!task.classification?[button('Lưu phương pháp đề xuất','save-methods')]:[])]
+            :[button('Lưu phương pháp đề xuất','save-methods')])):'');
     }
     function suggested(kind) {
       const rows=task.result?.researcher?.[kind]||[];
@@ -247,14 +254,15 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       resume:async()=>{task=await store.mutate(task,'resume');paint();await renderList();},
       reload:refresh,history:()=>history('tasks',task),
       preview:async()=>{const data=await packet();target.querySelector('[data-packet]').textContent=data.system+'\n\n'+data.text;await showAssets(researchStore(),target.querySelector('[data-original-assets]'),data.attachmentIds);},
-      json:async()=>saveJson({taskId:task.id,role:roles[task.status],...await packet()},'goi-nghien-cuu'),
-      text:async()=>{const p=await packet();download(new Blob([p.system+'\n\n'+p.text],{type:'text/plain'}),'prompt-nghien-cuu.txt');},
-      'independent-text':async()=>{
-        const p=await packet('independent');
-        download(new Blob([p.system+'\n\n'+p.text],{type:'text/plain'}),'prompt-giai-doc-lap.txt');
+      json:async el=>saveJson({taskId:task.id,role:el.dataset.role,...await packet(el.dataset.role)},'goi-nghien-cuu-'+el.dataset.role),
+      text:async el=>{
+        const p=await packet(el.dataset.role);
+        download(new Blob([p.system+'\n\n'+p.text],{type:'text/plain'}),'prompt-'+el.dataset.role+'.txt');
       },
-      import:()=>{
-        const editor=dialog(dialogs,'Nhập kết quả '+researchRoles[roles[task.status]],
+      experiments:()=>{node.close();return go('lab','pending');},
+      import:el=>{
+        const selectedRole=el.dataset.role;
+        const editor=dialog(dialogs,'Nhập kết quả '+researchRoles[selectedRole],
           '<p>Dán kết quả JSON hoặc chọn tệp. Kết quả được lưu ở trạng thái đề xuất.</p>'+
           form(full('<label><span>Tệp JSON</span><input name="file" type="file" accept=".json,application/json"></label>')+
             field('result','Kết quả JSON','',{type:'textarea',wide:true,max:maxResultBytes})+full(saveButton('Kiểm tra và lưu'))));
@@ -262,16 +270,16 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
           const file=f.elements.file.files[0];
           if(file?.size>maxResultBytes)throw Error('Tệp kết quả quá lớn.');
           const parsed=JSON.parse(file?await file.text():data.result);
-          task=await store.mutate(task,'import',parsed);
+          task=await store.mutate(task,'import',parsed,selectedRole);
           editor.close();paint();await renderList();
         });
       },
-      paid:async()=>{
+      paid:async el=>{
         const config=await api('config');
         if(!config.configured||config.model!==task.model)throw Error('Claude chưa sẵn sàng cho mô hình này.');
-        const guess=estimate(await packet(),Math.min(config.maxTokens,task.maxTokens),config);
+        const guess=estimate(await packet(el.dataset.role),Math.min(config.maxTokens,task.maxTokens),config);
         if(!window.confirm('Cho phép gọi Claude? Ước tính '+dollar(guess.cost)+', ngân sách lô '+dollar(task.budget)+'.'))return;
-        await api('run',{id:task.id,version:task.version,allowPaid:true});await refresh();
+        await api('run',{id:task.id,version:task.version,allowPaid:true,role:el.dataset.role});await refresh();
       },
       'save-knowledge':()=>suggested('knowledge'),'save-methods':()=>suggested('methods'),
     },message);
@@ -329,13 +337,10 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       menu.map(([key,icon,description])=>'<button type="button" data-view="'+key+'" aria-label="'+esc(labels[key])+'">'+
         '<span class="research-menu-icon">'+researchIcon(icon)+'</span><span><strong>'+esc(labels[key])+'</strong><small>'+
         esc(description)+'</small></span><span class="research-menu-chevron" aria-hidden="true">›</span></button>').join('')+
-      '</nav>'+researchWorkflow();
+      '</nav>';
     body.addEventListener('click',event=>{
-      const control=event.target.closest('[data-view],[data-flow]');
-      if(!control)return;
-      const destination=control.dataset.view||control.dataset.flow;
-      if(destination==='pending')void go('lab','pending');
-      else void go(destination);
+      const control=event.target.closest('[data-view]');
+      if(control)void go(control.dataset.view);
     });
     const overviewLabels={groups:'Dạng bài',methods:'Phương pháp',reviewing:'Đang phản biện',waiting:'Chờ thực nghiệm'};
     void store.counts().then(counts=>{

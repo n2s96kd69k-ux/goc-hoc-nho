@@ -398,10 +398,10 @@ export function mountResearch(root, alive, standalone = false) {
     content.innerHTML='<p role="status">Đang tải phần nghiên cứu…</p>';
     try {
       if(next==='lab') {
-        const {mountLab}=await import('./phase3/page.js?v=workflow');
+        const {mountLab}=await import('./phase3/page.js?v=runtime');
         if(isCurrent())mountLab(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else {
-        const {mountPhase2}=await import('./phase2/page.js?v=workflow');
+        const {mountPhase2}=await import('./phase2/page.js?v=runtime');
         if(isCurrent())mountPhase2(content,dialogs,next,{alive:isCurrent,preselected:[...selected.values()],go:switchSection});
       }
     } catch(error) {

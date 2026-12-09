@@ -185,6 +185,7 @@ try {
   const source=page.locator('[data-questions] li').filter({hasText:'Tính tổng hai số 2 và 3'});
   await click('Sửa',source);
   await activeDialogs().last().getByLabel('Tập dữ liệu').selectOption('research');
+  await activeDialogs().last().getByLabel('Dạng bài',{exact:true}).fill('Phép cộng và rút gọn');
   await click('Lưu câu hỏi',activeDialogs().last());
   await notice('Đã lưu câu hỏi.');
   await source.getByRole('checkbox').check();
@@ -204,12 +205,13 @@ try {
   const independentFile=page.waitForEvent('download');
   await click('Xuất prompt giải độc lập',mission);
   assert.match(await readFile(await (await independentFile).path(),'utf8'),/Giải từ đề gốc/);
-  for (const answer of [
-    {analysis:'Cộng theo thứ tự',knowledge:[],methods:[]},
-    {solution:'Cộng từ trái sang phải'},
-    {assessment:'Đủ điều kiện đưa vào hàng đợi',decision:'experiment'},
+  for (const [label,answer] of [
+    ['Claude giải độc lập',{solution:'Cộng từ trái sang phải'}],
+    ['Claude nghiên cứu',{analysis:'Cộng theo thứ tự',knowledge:[],methods:[{title:'Phương pháp rút gọn Q3'}]}],
+    ['Claude phản biện nghiên cứu',{assessment:'Đủ điều kiện đưa vào hàng đợi',decision:'experiment',experimentPlan:'Thử ca bằng 0'}],
   ]) {
-    await click('Nhập kết quả JSON',mission);
+    const role=mission.locator('section').filter({has:page.getByRole('heading',{name:label,exact:true})});
+    await click('Nhập kết quả JSON',role);
     const stage=page.getByRole('dialog',{name:/^Nhập kết quả /});
     await stage.getByLabel('Kết quả JSON',{exact:true}).fill(JSON.stringify(answer));
     await click('Kiểm tra và lưu',stage);
@@ -224,31 +226,23 @@ try {
   await center.locator('[data-summary] dt').filter({hasText:'Đang phản biện'}).waitFor();
   assert.deepEqual(await center.locator('[data-summary] dt').allTextContents(),
     ['Dạng bài','Phương pháp','Đang phản biện','Chờ thực nghiệm']);
-  const branches=center.locator('.research-flow-row.is-split');
-  assert.deepEqual(await branches.locator('strong').allTextContents(),['Claude nghiên cứu','Claude giải độc lập']);
-  const [a,b]=await Promise.all((await branches.locator('.research-flow-node').all()).map(item=>item.boundingBox()));
-  assert.ok(a.x<b.x&&a.y===b.y);
-  await center.locator('[data-flow="pending"]').click();
-  await page.locator('.research-lab [data-key="pending"][aria-current="page"]').waitFor();
-  await click('Bước 2 — Nghiên cứu AI');
+  assert.equal(await center.getByRole('heading',{name:'Quy trình nghiên cứu',exact:true}).count(),0);
   await click('Nhiệm vụ nghiên cứu');
   await notice('Nghiên cứu tổng hai số');
   await notice('Sẵn sàng thực nghiệm');
   console.log('PASS: phase 2 browser selects real phase 1 source, previews, imports 3 stages and reloads');
   await click('Bước 2 — Nghiên cứu AI');
   await click('Kho phương pháp giải');
-  await click('Tạo bản ghi');
-  const methodForm=activeDialogs().last();
-  await methodForm.getByLabel('Tên phương pháp').fill('Phương pháp rút gọn Q3');
-  await click('Lưu bản ghi',methodForm);
   await notice('Phương pháp rút gọn Q3');
   await click('Bước 3 — Phòng thực nghiệm');
   await page.getByRole('heading',{name:'Phòng thực nghiệm V-ACT',exact:true}).waitFor();
   await page.getByText('Chưa có báo cáo thực nghiệm.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Quy trình thực nghiệm',exact:true}).count(),0);
   assert.deepEqual(await page.locator('[data-lab-metrics] dd').allTextContents(),['—','—','—','—']);
-  await page.locator('[data-flow="create"]').click();
+  await click('Hàng đợi Bước 2');
+  await click('Tạo từ đề nghị');
   const experiment=page.getByRole('dialog',{name:'Tạo thực nghiệm',exact:true});
-  await experiment.getByLabel('Chọn phương pháp',{exact:true}).selectOption({label:'Phương pháp rút gọn Q3 · v1'});
+  await experiment.getByText('Thử ca bằng 0',{exact:true}).waitFor();
   await experiment.getByLabel('Công thức cần kiểm tra').fill('x*x/x');
   await experiment.getByLabel('Biểu thức gốc hoặc đối chứng độc lập').fill('x');
   await experiment.getByRole('checkbox',{name:'special',exact:true}).check();
@@ -273,11 +267,9 @@ try {
     await reportForm.getByLabel('Tệp báo cáo JSON').setInputFiles(report);
     await click('Kiểm tra và lưu',reportForm);
     await job.getByText('Phản ví dụ 1', {exact:false}).waitFor();
-    await click('Đề nghị nghiên cứu lại',job);
-    const handoff=page.getByRole('dialog',{name:'Chuyển lại Bước 2'});
-    await click('Lưu đề nghị',handoff);
-    await job.getByText('Đã lưu đề nghị.',{exact:true}).waitFor();
-    await click('Đóng',job);
+    await click('Mở phản hồi Bước 2',job);
+    const queued=page.locator('[data-lab-body] li').filter({hasText:'WAITING'});
+    await queued.waitFor();
     await click('Tổng quan');
     const overview=page.locator('[data-lab-summary]');
     await overview.getByText('Chưa đạt tiêu chuẩn kiểm chứng',{exact:true}).waitFor();
@@ -302,10 +294,7 @@ try {
   await notice('Đề nghiên cứu giao diện');
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
   await click('Bước 2 — Nghiên cứu AI');
-  const mobileBranches=page.locator('[data-phase2-body] .research-flow-row.is-split .research-flow-node');
-  await mobileBranches.last().waitFor();
-  const [top,bottom]=await Promise.all((await mobileBranches.all()).map(item=>item.boundingBox()));
-  assert.ok(top.x===bottom.x&&top.y<bottom.y);
+  await page.getByRole('heading',{name:'Phòng nghiên cứu V-ACT',exact:true}).waitFor();
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
   await click('Bước 3 — Phòng thực nghiệm');
   await page.locator('[data-lab-metrics]').waitFor();

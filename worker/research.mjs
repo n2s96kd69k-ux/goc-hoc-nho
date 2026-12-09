@@ -1,6 +1,6 @@
 import {verifiedUid,firestore,readDocument} from './transport.mjs';
 import {OWNER_UID} from './economy.mjs';
-import {roles,stageNext,eligible,questionSnapshot,promptFor,promptVersion,estimate,validateResult,requestKey,maxProviderCalls} from '../js/research/phase2/model.mjs';
+import {roles,pendingResearchRoles,completeResearchRole,reviewedExperimentRecords,eligible,questionSnapshot,promptFor,promptVersion,estimate,validateResult,requestKey,maxProviderCalls} from '../js/research/phase2/model.mjs';
 
 const researchPath='research/phase2/';
 const bankPath='research/phase1/';
@@ -70,7 +70,7 @@ async function researchBody(message,max) {
   } finally {stream.releaseLock();}
 }
 
-export async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Date.now) {
+export async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Date.now,requestedRole) {
   const taskRef=db.doc(researchPath+'tasks/'+id), gate=db.doc(researchPath+'service/claude');
   const lease=crypto.randomUUID();
   const getTask=async(tx,ref)=>{
@@ -87,14 +87,21 @@ export async function executeResearch(db,uid,id,expectedVersion,config,provider,
     return task;
   }
   function complete(tx,task,role,value,usage,spent,cacheHit) {
-    const next=stageNext[role] || (value.decision==='experiment'?'READY_FOR_EXPERIMENT':'NEEDS_REVISION');
-    return save(tx,task,{result:{...task.result,[role]:value},usage:{...(task.usage||{}),[role]:{...usage,cacheHit}},
-      status:next,spent,reservation:null,lastError:''});
+    const next=completeResearchRole(task,role,value);
+    const saved=save(tx,task,{...next,usage:{...(task.usage||{}),[role]:{...usage,cacheHit}},
+      spent,reservation:null,lastError:''});
+    if(next.status==='READY_FOR_EXPERIMENT') {
+      for(const {method,experiment} of reviewedExperimentRecords({...saved,id},uid,saved.updatedAt)) {
+        tx.create(db.doc(researchPath+'methods/'+method.id),method);
+        tx.create(db.doc(researchPath+'experiments/'+experiment.id),experiment);
+      }
+    }
+    return saved;
   }
   const held=await db.runTransaction(async tx=>{
     const task=await getTask(tx,taskRef), state=await getTask(tx,gate);
-    const role=roles[task?.status];
-    if(!task||task.version!==expectedVersion||!role||task.mode!=='claude'||task.paused||task.model!==config.model||
+    const role=requestedRole||roles[task?.status];
+    if(!task||task.version!==expectedVersion||!pendingResearchRoles(task).includes(role)||task.mode!=='claude'||task.model!==config.model||
       task.promptVersion!==promptVersion)throw researchError('invalid-stage');
     if(state?.until>now())throw researchError('provider-busy');
     if(!Array.isArray(task.sources)||task.sources.length===0||task.sources.length>4)throw researchError('invalid-sources');
@@ -107,7 +114,9 @@ export async function executeResearch(db,uid,id,expectedVersion,config,provider,
       if((row.question_group_id||'')!==version.groupId||(group?.version||0)!==version.groupVersion)throw researchError('invalid-sources');
       return questionSnapshot({...row,id:version.id},group?{...group,id:row.question_group_id}:null);
     }));
-    const prompt=promptFor(role,originals,task.result,task.objective);
+    const classification=new Map((task.classification||[]).map(item=>[item.id,item]));
+    const sources=originals.map(row=>({...row,classification:classification.get(row.id)||row.classification}));
+    const prompt=promptFor(role,sources,task.result,task.objective);
     const key=await requestKey({promptVersion,model:config.model,role,prompt});
     const cacheRef=db.doc(researchPath+'provider_cache/'+key);
     const existing=await getTask(tx,cacheRef);
@@ -167,7 +176,7 @@ export async function handleResearch(request,env,path,reply) {
     if(!config.configured)throw researchError('provider-configuration');
     const body=await researchBody(request,4096);
     if(!body?.allowPaid||!(/^[a-f0-9]{64}$/).test(body.id)||!Number.isSafeInteger(body.version))throw researchError('invalid-request');
-    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,env.RESEARCH_CLAUDE_KEY));
+    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,env.RESEARCH_CLAUDE_KEY),Date.now,body.role);
     return reply({ok:true,result});
   } catch(error) {
     const code=error.code||(['unauthenticated','configuration-error','database-error'].includes(error.message)?error.message:'research-error');

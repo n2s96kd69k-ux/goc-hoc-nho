@@ -13,7 +13,7 @@ python -m pip install -r research_engine/requirements.txt
 python -m research_engine run goi-thuc-nghiem.json --output bao-cao.json
 ```
 
-1. Tạo hoặc nhập phương pháp ở **Kho phương pháp** của Bước 2. Trong **Phòng thực nghiệm**, chọn phương pháp và phiên bản. Có thể bắt đầu từ **Hàng đợi Bước 2**.
+1. Trong **Phòng thực nghiệm**, mở một đề nghị từ **Hàng đợi Bước 2** hoặc chọn một phương pháp và phiên bản từ kho. Khi tạo thực nghiệm từ đề nghị, hệ thống gắn phiên bản và đánh dấu đề nghị đã có nhiệm vụ. Hủy nhiệm vụ đưa đề nghị trở lại hàng đợi.
 2. Nhập công thức cần kiểm tra và công thức gốc độc lập hoặc bộ giải tham chiếu. Khai báo miền bằng chuỗi số nguyên, thập phân hoặc phân số, chẳng hạn `{"x":{"min":"-10","max":"10","step":"1/2"}}`. Bắt đầu với Smoke 10 mẫu.
 3. Xếp lịch, tải gói JSON rồi chạy lệnh ở trên. CLI in số ca đã sinh và đánh giá theo từng lô. Checkpoint lưu số liệu, các điểm đã chạy, thời gian và heartbeat. Trạng thái trên web trong khi chạy cục bộ là trạng thái quản trị viên ghi nhận. Nút **Xem tiến độ từ checkpoint** đọc số mẫu và heartbeat của tệp cục bộ.
 4. Dùng **Nhập báo cáo** để kiểm tra checksum, mã thực nghiệm, phiên bản và số liệu. Báo cáo có nguồn **LOCAL** và mức xác thực **UNVERIFIED**.
@@ -48,8 +48,8 @@ Các chiến lược có seed gồm biên, đặc biệt, đối nghịch, ngẫ
 
 - `COMPLETED` ghi nhận kết thúc. `PASSED` chỉ ghi nhận đạt ngưỡng đã khai báo, đủ độ bao phủ và không có phản ví dụ hợp lệ.
 - Phản ví dụ lưu đầu vào, điều kiện, công thức, kết quả đối chứng, sai lệch, seed và phiên bản. Có thể tải ca thu nhỏ để chạy riêng hoặc đưa ca cũ vào phiên bản mới. Thời gian CPU là số đo máy tính. Số bước biến đổi và thao tác máy tính cầm tay là ước tính do quản trị viên nhập.
-- **Đề nghị nghiên cứu lại** nối báo cáo sai với đúng phiên bản phương pháp và có thể xuất JSON dùng thủ công. Kho phương pháp Bước 2 có nút xem phản hồi. Việc lưu phương pháp sửa tạo phiên bản mới.
-- **Đưa vào Bước 4** lưu đề nghị kiểm định cùng checksum báo cáo. Cần người có thẩm quyền kiểm tra lại nguồn, bộ giải, miền, ca biên và Holdout trước khi phê duyệt. AI Tutor tiếp tục chỉ dùng dữ liệu hiện hành.
+- Báo cáo `FAILED` tự lưu phản hồi Bước 2 gắn với đúng phiên bản phương pháp. Kho phương pháp có nút xem phản hồi và xuất JSON dùng thủ công. Việc lưu phương pháp đã sửa tạo phiên bản mới.
+- Báo cáo `PASSED` tự đưa đề nghị và checksum báo cáo vào hàng đợi kiểm định Bước 4. Cần người có thẩm quyền kiểm tra lại nguồn, bộ giải, miền, ca biên và Holdout trước khi phê duyệt. AI Tutor tiếp tục chỉ dùng dữ liệu hiện hành.
 
 ## Dữ liệu và triển khai
 

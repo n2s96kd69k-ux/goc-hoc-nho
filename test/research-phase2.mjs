@@ -109,3 +109,17 @@ test('cache avoids a duplicate paid request for the same prompt and model',async
   assert.equal(result.status,'INDEPENDENT_SOLVING');
   assert.equal(db.data.get('research/phase2/tasks/'+otherId).usage.researcher.cacheHit,true);
 });
+
+test('configured provider can finish independent branch first and register reviewed methods',async()=>{
+  const db=memory();
+  db.data.get(taskPath).attempt=1;
+  const run=mockResearchProvider({...outputs,researcher:{...outputs.researcher,methods:[{title:'Phương pháp mới'}]}});
+  const request=role=>executeResearch(db,'admin',taskId,db.data.get(taskPath).version,cfg,run,Date.now,role);
+  await assert.rejects(request('critic'),/invalid-stage/);
+  assert.equal((await request('independent')).status,'RESEARCHING');
+  assert.equal((await request('researcher')).status,'REVIEWING');
+  assert.equal((await request('critic')).status,'READY_FOR_EXPERIMENT');
+  const queue=db.data.get('research/phase2/experiments/'+taskId+'-1-1');
+  assert.equal(queue.status,'WAITING');
+  assert.ok(queue.configurationRequired);
+});

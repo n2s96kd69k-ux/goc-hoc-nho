@@ -1,8 +1,8 @@
 import {escapeHtml as esc} from '../../utils.js';
-import {experimentWorkflow,formatNumber,labResult,researchIcon,researchProgress} from '../layouts.js?v=workflow';
+import {formatNumber,labResult,researchIcon,researchProgress} from '../layouts.js?v=runtime';
 import {block,button,dialog,field,saveButton,saveJson,status,submit} from '../ui.js';
-import {experimentStore} from './store.js?v=workflow';
-import {countLabels,solvers,strategies,validateSettings} from './protocol.mjs?v=workflow';
+import {experimentStore} from './store.js?v=runtime';
+import {countLabels,solvers,strategies,validateSettings} from './protocol.mjs?v=runtime';
 
 const tabs={summary:'Tổng quan',jobs:'Lịch sử',pending:'Hàng đợi Bước 2',counterexamples:'Phản ví dụ',
   feedback:'Nghiên cứu lại',reviews:'Chờ kiểm định Bước 4',config:'Python Engine'};
@@ -56,8 +56,8 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
       field('domains','Miền biến (JSON)',JSON.stringify(previous?.variableDomains||{x:{min:'-100',max:'100',step:'1/2'}},null,2),
         {type:'textarea',wide:true,max:6000,required:true})+
       field('preset','Quy mô','10',{options:{10:'10 · Smoke',100:'100 · Quick',1000:'1.000 · Standard',10000:'10.000 · Extended',custom:'Tùy chỉnh'}})+
-      field('sampleCount','Số mẫu',String(previous?.sampleCount||10),{type:'number',required:true})+
-      field('minEvaluated','Số mẫu hợp lệ tối thiểu',String(previous?.acceptanceCriteria?.minEvaluated||10),{type:'number',required:true})+
+      field('sampleCount','Số mẫu',String(previous?.sampleCount||Math.min(Number(seed?.samples)||10,20000)),{type:'number',required:true})+
+      field('minEvaluated','Số mẫu hợp lệ tối thiểu',String(previous?.acceptanceCriteria?.minEvaluated||Math.min(Number(seed?.samples)||10,20000)),{type:'number',required:true})+
       field('seed','Random seed',String(previous?.randomSeed??42),{type:'number',required:true})+
       field('absolute','Sai số tuyệt đối',String(previous?.absoluteTolerance??0),{max:24})+
       field('relative','Sai số tương đối',String(previous?.relativeTolerance??0),{max:24})+
@@ -72,6 +72,8 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
       field('properties','Tính chất, một điều kiện mỗi dòng; dùng biến result',previous?.properties?.join('\n')||'',{type:'textarea',wide:true,max:6000})+
       field('regression','Mẫu hồi quy (mảng JSON)',JSON.stringify(previous?.regressionCases||[]),{type:'textarea',wide:true,max:25000})+
       field('holdout','Mẫu Holdout riêng (mảng JSON)','[]',{type:'textarea',wide:true,max:25000})+
+      (seed?.reviewPlan?full(block('Kế hoạch đã phản biện',seed.reviewPlan)):'')+
+      (seed?.constraints?full(block('Điều kiện từ đề nghị',seed.constraints)):'')+
       full('<p>Công thức dùng +, −, *, /, ** với số mũ nguyên, sqrt, abs và tên biến. Dùng dấu trừ ASCII khi nhập.</p>')+
       full(saveButton('Lưu nháp'))));
     const inputs=node.querySelector('form').elements;
@@ -129,7 +131,13 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
     });
   }
   async function openJob(initial) {
-    let job=initial,details=await store.report(job), notes={};
+    let job=initial,details=await store.report(job), notes={}, handoff=null;
+    async function loadHandoff() {
+      const outcome=details?.result.outcome;
+      const kind=outcome==='FAILED'?'feedback':outcome==='PASSED'?'reviews':null;
+      handoff=kind?await store.get(kind,job.id):null;
+    }
+    await loadHandoff();
     if(details) notes=Object.fromEntries((await store.annotations(job.id)).rows.map(item=>[item.index,item.cause+' · '+item.notes]));
     if(!alive())return;
     const node=dialog(dialogs,job.title+' · v'+job.methodVersion,'<div data-job></div>');
@@ -137,6 +145,7 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
     const repaint=async()=>{
       job=await store.get('jobs',job.id);
       details=await store.report(job);
+      await loadHandoff();
       paint();
     };
     function paint() {
@@ -155,8 +164,8 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
           '<details><summary>Độ bao phủ, benchmark và giới hạn</summary>'+code({coverage:info.coverage,benchmark:info.benchmark,
             assumptions:info.symbolic.assumptions,limitations:info.limitations})+'</details>'+
           actions(button('Xuất báo cáo JSON','report'),button('Chạy lại phiên bản','rerun'),
-            ...(info.outcome==='FAILED'?[button('Đề nghị nghiên cứu lại','feedback')]:[]),
-            ...(info.outcome==='PASSED'?[button('Đưa vào Bước 4','review')]:[]))+
+            ...(info.outcome==='FAILED'?[handoff?button('Mở phản hồi Bước 2','follow-feedback'):button('Đề nghị nghiên cứu lại','feedback')]:[]),
+            ...(info.outcome==='PASSED'?[handoff?button('Mở hàng đợi Bước 4','follow-review'):button('Đưa vào Bước 4','review')]:[]))+
           info.counterexamples.map((item,i)=>'<details><summary>Phản ví dụ '+(i+1)+' · '+esc(item.strategy)+'</summary>'+
             code(item)+actions(button('Tải ca để chạy lại','case','data-index="'+i+'"'),button('Ghi chú nguyên nhân','note','data-index="'+i+'"'))+
             block('Ghi chú',notes[i]||'')+'</details>').join(''):'');
@@ -214,6 +223,8 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
       move:async el=>{job=await store.transition(job,el.dataset.state);paint();if(alive())await render(active);},
       import:readReport,report:()=>saveJson(details.file,'bao-cao-'+job.id),
       feedback:()=>transfer('feedback'),review:()=>transfer('reviews'),
+      'follow-feedback':()=>{node.close();return render('feedback');},
+      'follow-review':()=>{node.close();return render('reviews');},
       case:el=>{const input=details.result.counterexamples[Number(el.dataset.index)];saveJson(input.minimalInputs||input.inputs,'ca-kiem-thu-'+job.id);},
       rerun:async()=>{
         const snapshot=await store.packageData(job);
@@ -246,8 +257,7 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
     if(tab==='summary') {
       latestJob=null;
       body.innerHTML='<section data-lab-summary><div data-latest-report role="status">Đang tải báo cáo…</div></section>'+
-        '<details class="research-all-stats"><summary>Thống kê toàn phòng</summary><div data-lab-totals role="status">Đang tải thống kê…</div></details>'+
-        experimentWorkflow();
+        '<details class="research-all-stats"><summary>Thống kê toàn phòng</summary><div data-lab-totals role="status">Đang tải thống kê…</div></details>';
       const current=()=>alive()&&ticket===run;
       const totals=body.querySelector('[data-lab-totals]');
       void store.counts().then(counts=>{
@@ -334,12 +344,5 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
   }
   const panel=root.querySelector('section');
   bind(panel,{tab:el=>render(el.dataset.key),create:()=>pickMethod(),latest:()=>{if(latestJob)return openJob(latestJob);}});
-  panel.addEventListener('click',event=>{
-    const control=event.target.closest('[data-flow]');
-    if(!control)return;
-    const target=control.dataset.flow;
-    const next=target==='methods'?go('methods'):target==='create'?pickMethod():render(target);
-    void Promise.resolve(next).catch(error=>notify(error.message,true));
-  });
   void render(initialTab).catch(error=>notify(error.message,true));
 }
