@@ -8,7 +8,7 @@ export const field = (key, label, value = '', {type = 'text', options, wide = fa
     : '<input type="' + type + '"' + name + ' maxlength="' + max + '" value="' + esc(value) + '">';
   return '<label' + (wide ? ' class="research-wide"' : '') + '><span>' + esc(label) + '</span>' + content + '</label>';
 };
-export const button = (title, action, extra = '') => '<button type="button" class="btn btn-soft btn-sm" data-action="' +
+export const button = (title, action, extra = '', tone = 'soft') => '<button type="button" class="btn btn-sm btn-' + esc(tone) + '" data-action="' +
   esc(action) + '" ' + extra + '>' + esc(title) + '</button>';
 export const saveButton = title => '<button type="submit" class="btn btn-primary">' + esc(title) + '</button>';
 export const values = form => Object.fromEntries(new FormData(form));

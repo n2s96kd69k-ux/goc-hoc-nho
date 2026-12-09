@@ -1,5 +1,5 @@
 import {escapeHtml as esc} from '../../utils.js';
-import {formatNumber, formatPercent, researchIcon, researchMetrics} from '../layouts.js?v=runtime';
+import {formatNumber, formatPercent, researchIcon, researchMetrics, researchSectionPicker} from '../layouts.js?v=research-studio';
 import {block, button, dialog, field, renderMath, saveButton, saveJson, status, submit, tableBlock} from '../ui.js';
 import {researchStore} from '../store.js';
 import {assetBlob} from '../store-core.mjs';
@@ -170,10 +170,11 @@ export function mountValidation(root, dialogs, {alive, go, initialTab = 'summary
   if (!Object.hasOwn(tabs,active)) active = 'summary';
   let overview, load = 0, recordFilter = '', recordSearch = '', compareType = '', registrySearch = '', featuredId = '';
   root.innerHTML = '<section class="research-panel research-validation" aria-label="Kiểm định V-ACT">' +
-    '<header class="research-panel-heading"><h2>' + researchIcon('shield') + 'Trung tâm kiểm định V-ACT</h2></header>' +
-    '<div data-validation-summary></div><nav class="research-nav validation-nav" aria-label="Các mục kiểm định">' +
+    '<header class="research-panel-heading"><h2><span class="research-panel-icon">' + researchIcon('shield') + '</span>Trung tâm kiểm định V-ACT</h2></header>' +
+    '<nav class="research-nav validation-nav" aria-label="Các mục kiểm định">' +
     Object.entries(tabs).map(([key,label]) => button(label, 'validation-tab', datum('key', key))).join('') +
-    '</nav><div data-validation-body></div><p class="research-status" data-validation-status role="status"></p></section>';
+    '</nav>' + researchSectionPicker(tabs,'Mục kiểm định','data-validation-picker') +
+    '<div data-validation-summary></div><div data-validation-body></div><p class="research-status" data-validation-status role="status"></p></section>';
   const summary = root.querySelector('[data-validation-summary]');
   const body = root.querySelector('[data-validation-body]');
   const notice = root.querySelector('[data-validation-status]');
@@ -224,6 +225,7 @@ export function mountValidation(root, dialogs, {alive, go, initialTab = 'summary
   }
 
   function paint() {
+    root.querySelector('[data-validation-picker]').value=active;
     root.querySelectorAll('[data-action="validation-tab"]').forEach(item =>
       item.setAttribute('aria-current',item.dataset.key === active ? 'page' : 'false'));
     const featured = find(featuredId) || records()[0];
@@ -716,6 +718,7 @@ export function mountValidation(root, dialogs, {alive, go, initialTab = 'summary
   root.addEventListener('change',event => {
     if (!current()) return;
     const input = event.target;
+    if (input.matches('[data-validation-picker]')) { active = input.value; notify(''); paint(); }
     if (input.matches('[data-featured]')) { featuredId = input.value; paint(); root.querySelector('[data-featured]')?.focus(); }
     if (input.name === 'recordFilter') { recordFilter = input.value; paintFilteredRows(); }
     if (input.name === 'compareType') {

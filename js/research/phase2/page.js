@@ -48,9 +48,10 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
   let token=0;
   const view=section==='research'?null:section;
   const heading=view?labels[view]:'Phòng nghiên cứu V-ACT';
+  const icon=menu.find(([key])=>key===view)?.[1] || 'flask';
   container.innerHTML='<section class="research-panel research-center">'+
     (view?'<button type="button" class="research-back" data-back>← Trung tâm nghiên cứu</button>':'')+
-    '<header class="research-panel-heading"><h2>'+(!view?researchIcon('flask'):'')+esc(heading)+'</h2>'+
+    '<header class="research-panel-heading"><h2><span class="research-panel-icon">'+researchIcon(icon)+'</span>'+esc(heading)+'</h2>'+
     (!view?'<button type="button" class="btn btn-soft btn-sm" data-settings>Cài đặt</button>':'')+
     '</header><div data-phase2-body></div><p class="research-status" data-phase2-status role="status"></p></section>';
   container.querySelector('[data-back]')?.addEventListener('click',()=>go('research'));
@@ -168,21 +169,35 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
     const valid=preselected.filter(eligible);
     const node=dialog(dialogs,'Tạo nhiệm vụ nghiên cứu',form(
       field('title','Tên nhiệm vụ','',{required:true,max:240})+field('groupId','Nhóm dạng bài','',{options:Object.fromEntries(groups.rows.filter(r=>!r.archived).map(r=>[r.id,r.title]))})+
+      full(actions(button('Dùng câu trong nhóm','group-sources','disabled')))+
       field('objective','Mục tiêu','',{type:'textarea',wide:true,max:1000})+
       field('questions','Mã câu từ một hoặc nhiều bộ đề',valid.map(row=>row.id).join(', '),{type:'textarea',wide:true,max:6000,required:true})+
       field('mode','Cách chạy','manual',{options:{manual:'Thủ công',claude:'Claude API'}})+
       field('model','Mã mô hình','',{max:100})+field('budget','Tổng ngân sách USD','0',{type:'number'})+
       field('maxTokens','Token đầu ra mỗi vai trò','1800',{type:'number'})+field('batch','Số câu tối đa mỗi lô','4',{type:'number'})+
       full('<p>Chọn câu thuộc tập Research trong Kho đề thi. Có thể chọn từ nhiều bộ đề rồi bấm “Nghiên cứu các câu đã chọn”.</p>')+
-      full(actions(button('Xem trước dữ liệu','preview'),saveButton('Tạo nhiệm vụ')))+full('<pre class="research-text" data-preview></pre>')));
+      full(actions(button('Xem trước dữ liệu','preview'),saveButton('Tạo nhiệm vụ')))+full('<pre class="research-text" data-preview hidden></pre>')));
     node.querySelector('[name="budget"]').step='0.000001';
-    node.querySelector('[name="groupId"]').onchange=event=>{
-      const group=groups.rows.find(row=>row.id===event.target.value);
-      if(group?.relatedQuestionIds?.length)node.querySelector('[name="questions"]').value=group.relatedQuestionIds.join(', ');
-    };
-    const message=node.querySelector('.research-status');
+    const taskForm=node.querySelector('form');
+    const message=node.querySelector('.research-status'), preview=node.querySelector('[data-preview]');
+    const groupSources=$(node,'group-sources');
+    const selectedGroup=()=>groups.rows.find(row=>row.id===taskForm.elements.groupId.value);
+    taskForm.elements.groupId.onchange=()=>{groupSources.disabled=!selectedGroup()?.relatedQuestionIds?.length;};
     let previewId='';
-    const signature=()=>JSON.stringify([...new FormData(node.querySelector('form'))]);
+    const resetPreview=()=>{
+      previewId='';
+      preview.hidden=true;
+      preview.textContent='';
+    };
+    taskForm.addEventListener('input',resetPreview);
+    const signature=()=>JSON.stringify([...new FormData(taskForm)]);
+    groupSources.onclick=()=>{
+      const sources=selectedGroup()?.relatedQuestionIds;
+      if (!sources?.length) return;
+      taskForm.elements.questions.value=sources.join(', ');
+      resetPreview();
+      status(message,'Đã dùng danh sách câu từ nhóm. Hãy xem trước để kiểm tra.');
+    };
     bind(node,{preview:async()=>{
       const data=Object.fromEntries(new FormData(node.querySelector('form')));
       const snapshot=signature();
@@ -197,7 +212,9 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
         const projected=prompts.reduce((sum,prompt)=>sum+estimate(prompt,Math.min(config.maxTokens,Number(data.maxTokens)),config).cost,0);
         footer+=' Ước tính riêng vai trò đầu: '+dollar(projected)+'.';
       }
-      node.querySelector('[data-preview]').textContent=footer+'\n'+prompts.map(p=>p.text).join('\n');
+      if (signature()!==snapshot) return;
+      preview.textContent=footer+'\n'+prompts.map(p=>p.text).join('\n');
+      preview.hidden=false;
       previewId=snapshot;
     }},message);
     submit(node,async d=>{
@@ -355,7 +372,7 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
   }
   if(!view) {
     body.innerHTML='<div data-summary role="status">Đang tải thống kê…</div>'+
-      '<nav class="research-center-menu" aria-label="Trung tâm nghiên cứu"><h3>Trung tâm nghiên cứu</h3>'+
+      '<nav class="research-center-menu" aria-label="Trung tâm nghiên cứu">'+
       menu.map(([key,icon,description])=>'<button type="button" data-view="'+key+'" aria-label="'+esc(labels[key])+'">'+
         '<span class="research-menu-icon">'+researchIcon(icon)+'</span><span><strong>'+esc(labels[key])+'</strong><small>'+
         esc(description)+'</small></span><span class="research-menu-chevron" aria-hidden="true">›</span></button>').join('')+

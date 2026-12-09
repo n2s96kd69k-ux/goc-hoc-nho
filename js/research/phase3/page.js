@@ -1,5 +1,5 @@
 import {escapeHtml as esc} from '../../utils.js';
-import {formatNumber,labResult,researchIcon,researchProgress} from '../layouts.js?v=runtime';
+import {formatNumber,labResult,researchIcon,researchProgress,researchSectionPicker} from '../layouts.js?v=research-studio';
 import {block,button,dialog,field,saveButton,saveJson,status,submit} from '../ui.js';
 import {experimentStore} from './store.js?v=runtime';
 import {countLabels,solvers,strategies,validateSettings} from './protocol.mjs?v=runtime';
@@ -20,11 +20,12 @@ const causes=['Sai công thức','Thiếu điều kiện áp dụng','Sai biến
 export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
   const store=experimentStore();
   root.innerHTML='<section class="research-panel research-lab">'+
-    '<header class="research-panel-heading"><h2>'+researchIcon('flask')+'Phòng thực nghiệm V-ACT</h2>'+
-    button('Tạo thực nghiệm','create')+'</header>'+
-    '<div class="research-engine-line"><span>'+researchIcon('server')+'Python Engine</span><span>Không cần API AI</span></div>'+
+    '<header class="research-panel-heading"><h2><span class="research-panel-icon">'+researchIcon('flask')+'</span>Phòng thực nghiệm V-ACT</h2>'+
+    actions('<span class="research-engine-label">'+researchIcon('server')+'Python · Chạy cục bộ</span>',
+      button('Tạo thực nghiệm','create','','primary'))+'</header>'+
     '<nav class="research-nav research-lab-nav" aria-label="Thực nghiệm">'+Object.entries(tabs).map(([key,title])=>
       button(title,'tab','data-key="'+key+'"')).join('')+'</nav>'+
+    researchSectionPicker(tabs,'Mục thực nghiệm','data-lab-picker')+
     '<div data-lab-body></div><p class="research-status" data-lab-status role="status"></p></section>';
   const body=root.querySelector('[data-lab-body]'),notice=root.querySelector('[data-lab-status]');
   let active=initialTab,run=0,latestJob=null;
@@ -244,6 +245,7 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
   }
   async function render(tab) {
     active=tab;
+    root.querySelector('[data-lab-picker]').value=tab;
     const ticket=++run;
     root.querySelectorAll('[data-action="tab"]').forEach(item=>item.setAttribute('aria-current',item.dataset.key===tab?'page':'false'));
     body.innerHTML='<p role="status">Đang tải…</p>';
@@ -365,6 +367,9 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
     };
   }
   const panel=root.querySelector('section');
+  panel.querySelector('[data-lab-picker]').onchange=event=>{
+    void render(event.target.value).catch(error=>notify(error.message,true));
+  };
   bind(panel,{tab:el=>render(el.dataset.key),create:()=>pickMethod(),latest:()=>{if(latestJob)return openJob(latestJob);}});
   void render(initialTab).catch(error=>notify(error.message,true));
 }

@@ -260,12 +260,27 @@ try {
   await activeDialogs().last().getByLabel('Dạng bài',{exact:true}).fill('Phép cộng và rút gọn');
   await click('Lưu câu hỏi',activeDialogs().last());
   await notice('Đã lưu câu hỏi.');
+  const otherQuestion=await page.locator('[data-questions] li').filter({hasText:'Tính tổng từ JSON'}).getByRole('checkbox').getAttribute('data-pick');
+  const sourceId=await source.getByRole('checkbox').getAttribute('data-pick');
+  await env.withSecurityRulesDisabled(async ctx=>{
+    await setDoc(doc(ctx.firestore(),'research','phase2','groups','research-ui-source-group'),{
+      title:'Nhóm phụ có câu khác',archived:false,version:1,relatedQuestionIds:[otherQuestion],
+      updatedAt:'2026-01-01T00:00:00.000Z',
+    });
+  });
   await source.getByRole('checkbox').check();
   await click('Nghiên cứu các câu đã chọn');
   await click('Tạo nhiệm vụ');
   const create=activeDialogs().last();
   await create.getByLabel('Tên nhiệm vụ').fill('Nghiên cứu tổng hai số');
   await create.getByLabel('Mục tiêu').fill('So sánh hai cách giải');
+  const sourceField=create.getByLabel('Mã câu từ một hoặc nhiều bộ đề');
+  assert.equal(await sourceField.inputValue(),sourceId);
+  await create.getByLabel('Nhóm dạng bài').selectOption({label:'Nhóm phụ có câu khác'});
+  assert.equal(await sourceField.inputValue(),sourceId);
+  await click('Dùng câu trong nhóm',create);
+  assert.equal(await sourceField.inputValue(),otherQuestion);
+  await sourceField.fill(sourceId);
   await click('Xem trước dữ liệu',create);
   await create.locator('[data-preview]').getByText(/Tính tổng hai số 2 và 3/).waitFor();
   await click('Tạo nhiệm vụ',create);
@@ -406,18 +421,43 @@ try {
   await click('Bước 1 — Kho dữ liệu đề thi');
   await page.setViewportSize({width:320,height:740});
   await notice('Đề nghiên cứu giao diện');
+  const firstStep=page.getByRole('button',{name:'Bước 1 — Kho dữ liệu đề thi',exact:true});
+  assert.equal(await firstStep.getAttribute('aria-current'),'step');
+  await page.getByRole('button',{name:'Bước 2 — Nghiên cứu AI',exact:true}).focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await firstStep.evaluate(button=>button===document.activeElement && getComputedStyle(button).outlineStyle==='solid'));
+  const bankPrimary=page.getByRole('button',{name:'Tạo bộ đề',exact:true});
+  assert.ok((await bankPrimary.boundingBox()).height>=44);
+  await page.evaluate(()=>document.documentElement.dataset.theme='dark');
+  const shell=page.locator('.research-shell');
+  assert.equal(await shell.evaluate(node=>getComputedStyle(node).getPropertyValue('--research-surface').trim()),'#192b35');
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
   await click('Bước 2 — Nghiên cứu AI');
   await page.getByRole('heading',{name:'Phòng nghiên cứu V-ACT',exact:true}).waitFor();
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
   await click('Bước 3 — Phòng thực nghiệm');
   await page.locator('[data-lab-metrics]').waitFor();
+  const labPicker=page.getByRole('combobox',{name:'Mục thực nghiệm',exact:true});
+  await labPicker.selectOption('jobs');
+  await page.locator('[data-lab-metrics]').waitFor({state:'hidden'});
+  await labPicker.selectOption('summary');
+  await page.locator('[data-lab-metrics]').waitFor();
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
   await click('Bước 4 — Trung tâm kiểm định');
   await page.locator('.research-validation progress').first().waitFor();
+  const validationPicker=page.getByRole('combobox',{name:'Mục kiểm định',exact:true});
+  await validationPicker.selectOption('queue');
+  await page.getByRole('heading',{name:'Phương pháp chờ xét duyệt',exact:true}).waitFor();
+  await validationPicker.selectOption('summary');
+  await page.locator('.research-validation progress').first().waitFor();
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
+  for (const width of [375,768,1024]) {
+    await page.setViewportSize({width,height:850});
+    assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth),'Validation overflows at '+width);
+  }
   await click('Bước 1 — Kho dữ liệu đề thi');
   await page.setViewportSize({width:1280,height:900});
+  await page.evaluate(()=>document.documentElement.dataset.theme='light');
   await click('Cấu hình GPT');
   const config=page.getByRole('dialog',{name:'Cấu hình GPT'});
   await config.getByText(/Chưa có khóa OpenAI/).waitFor();

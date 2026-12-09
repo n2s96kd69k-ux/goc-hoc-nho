@@ -25,6 +25,11 @@ export function researchMetrics(items,attribute='') {
     '<div><dt>'+esc(label)+'</dt><dd>'+esc(value)+'</dd></div>').join('')+'</dl>';
 }
 
+export function researchSectionPicker(tabs,label,attribute) {
+  return '<label class="research-section-picker"><span>'+esc(label)+'</span><select '+attribute+'>'+
+    Object.entries(tabs).map(([key,title])=>'<option value="'+esc(key)+'">'+esc(title)+'</option>').join('')+'</select></label>';
+}
+
 export const researchRoles={
   researcher:'Claude nghiên cứu',
   independent:'Claude giải độc lập',
