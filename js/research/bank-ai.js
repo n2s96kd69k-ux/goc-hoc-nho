@@ -1,6 +1,5 @@
-import {getAccountAccess,getCurrentUser} from '../cloud.js';
+import {getCurrentUser} from '../cloud.js';
 import {escapeHtml as esc} from '../utils.js';
-import {requestVactAi} from '../vact-ai-api.js';
 import {duplicates} from './model.mjs';
 import {openPdf,captureRegion} from './pdf.js';
 import {button,dialog,field,saveButton,status,submit} from './ui.js';
@@ -8,10 +7,11 @@ import {button,dialog,field,saveButton,status,submit} from './ui.js';
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
 const errors = {
   'not-found':'Cập nhật Cloudflare Worker để sử dụng GPT ở Bước 1.',
-  'bank-ai-disabled':'Chưa có khóa OpenAI. Mở Cấu hình GPT để kết nối.',
-  'ai-config-key':'Worker chưa mở được khóa OpenAI đã lưu.',
-  'bank-ai-key':'OpenAI từ chối khóa hoặc quyền dùng mô hình.',
-  'bank-ai-quota':'OpenAI đang giới hạn lượt gọi hoặc khóa đã hết số dư.',
+  'bank-ai-disabled':'Chưa có khóa cho tác vụ này. Chủ hệ thống có thể thêm ở Quản lý → API AI.',
+  'bank-ai-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp quét PDF để kiểm tra và xác nhận nơi nhận ảnh.',
+  'ai-config-key':'Worker chưa mở được khóa API đã lưu.',
+  'bank-ai-key':'Nhà cung cấp từ chối khóa hoặc quyền dùng mô hình.',
+  'bank-ai-quota':'Nhà cung cấp đang giới hạn lượt gọi hoặc khóa đã hết số dư.',
   'bank-ai-limit':'Đã dùng hết lượt GPT hôm nay. Hạn mức làm mới lúc 0 giờ Việt Nam.',
   'bank-ai-incomplete':'GPT chưa trả đủ nội dung. Hãy thử lại với ít trang hoặc từ khóa cụ thể hơn.',
   'bank-ai-timeout':'GPT phản hồi quá lâu. Hãy thử lại với ít trang hơn.',
@@ -38,36 +38,6 @@ async function bankRequest(action='', payload, signal) {
     throw Error(errors[data?.error] || errors[response.status === 404 ? 'not-found' : ''] || 'GPT chưa xử lý được yêu cầu.');
   }
   return data.result;
-}
-
-export function bankAiSettings(root) {
-  const request = new AbortController();
-  const owner = getAccountAccess()?.owner;
-  const node = dialog(root,'Cấu hình GPT','<p data-summary></p>' +
-    (owner ? '<form class="research-form" autocomplete="off" hidden>' +
-      '<label><span>Khóa OpenAI API</span><input type="password" name="apiKey" maxlength="512" autocomplete="new-password" required></label>' +
-      '<div>' + saveButton('Lưu khóa OpenAI') + '</div></form>' : '<p>Chủ hệ thống quản lý khóa OpenAI.</p>'),
-    ()=>request.abort());
-  const summary = node.querySelector('[data-summary]'), notice = node.querySelector('.research-status');
-  async function show() {
-    status(notice,'Đang tải cấu hình…');
-    const config = await bankRequest('',undefined,request.signal);
-    if (!node.open) return;
-    summary.textContent = (config.configured ? 'Đã có khóa OpenAI.' : 'Chưa có khóa OpenAI.') +
-      ' Tìm đề và quét PDF dùng chung ' + config.limit + ' lượt GPT mỗi ngày.';
-    if (config.managedByWorker) summary.textContent += ' Khóa do Cloudflare Worker quản lý.';
-    else if (owner) summary.textContent += ' Khóa này dùng chung với Quản lý → AI nhận dạng chữ.';
-    if (owner) node.querySelector('form').hidden = config.managedByWorker;
-    status(notice,'');
-  }
-  if (owner) submit(node,async ({apiKey},form)=>{
-    form.elements.apiKey.value = '';
-    await requestVactAi('ai-settings',{type:'application/json',signal:request.signal,
-      body:JSON.stringify({action:'save-key',provider:'openai',apiKey:apiKey.trim()})});
-    await show();
-    if (node.open) status(notice,'Đã lưu khóa OpenAI.');
-  });
-  void show().catch(error=>{ if (node.open) status(notice,error.message,true); });
 }
 
 export function bankAiSearch(root, openExam) {
@@ -104,15 +74,15 @@ export function bankAiSearch(root, openExam) {
 
 export function bankAiPdf(root,store,exam,after) {
   const request = new AbortController();
-  let prepared, opened, currentFile, originalUrl, locked = false, committing = false;
+  let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, locked = false, committing = false;
   const node = dialog(root,'Quét PDF bằng GPT',
     '<form class="research-form">' +
     (!exam ? field('title','Tên bộ đề mới','',{required:true,wide:true}) : '<p class="research-wide">Bộ đề ' + esc(exam.title) + '</p>') +
     '<label class="research-wide"><span>Tệp PDF (tối đa 5 MB)</span><input type="file" accept="application/pdf,.pdf" required></label>' +
     '<label><span>Từ trang</span><input name="start" type="number" min="1" value="1" required></label>' +
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
-    '<label class="research-check research-wide"><input name="rights" type="checkbox" required> Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến OpenAI.</label>' +
-    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. Mỗi lần chọn tối đa 30 trang. OpenAI xử lý theo nhóm trang, mỗi nhóm dùng một lượt GPT.</p>' +
+    '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét PDF…</span></label>' +
+    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. Mỗi lần chọn tối đa 30 trang. Mỗi nhóm trang dùng một lượt GPT.</p>' +
     '<div class="research-actions">' + saveButton('Quét các trang đã chọn') + button('Nhập các câu đã chọn','import','disabled') +
     '</div></div></form><p data-original></p><div data-preview></div>',()=>{
       request.abort();
@@ -121,6 +91,23 @@ export function bankAiPdf(root,store,exam,after) {
     });
   const form = node.querySelector('form'), file = form.querySelector('input[type=file]'), notice = node.querySelector('.research-status');
   const preview = node.querySelector('[data-preview]'), confirm = node.querySelector('[data-action=import]');
+  const scan = form.querySelector('[type=submit]'), rights = form.elements.rights;
+  const consent = node.querySelector('[data-scan-consent]');
+  scan.disabled = true;
+  void bankRequest('',undefined,request.signal).then(config=>{
+    if (!node.open) return;
+    const provider = config.scanProvider || 'openai';
+    providerLabel = provider === 'teamsoclo' ? 'TeamSoclo / GPT' : 'OpenAI';
+    if (!(config.scanConfigured ?? config.configured)) throw Error('Chưa có khóa ' + providerLabel + ' để quét PDF. Thêm khóa trong Quản lý → API AI.');
+    scanProvider = provider;
+    consent.textContent = 'Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến ' + providerLabel + '.';
+    rights.disabled = scan.disabled = false;
+  }).catch(error=>{
+    if (!node.open) return;
+    consent.textContent = 'Cần kết nối API AI để quét PDF.';
+    status(notice,error.message,true);
+  });
+
   const clear = ()=>{
     prepared = null;
     confirm.disabled = true;
@@ -144,7 +131,7 @@ export function bankAiPdf(root,store,exam,after) {
     confirm.disabled = value || !prepared?.rows.length;
   }
   submit(node,async data=>{
-    if (committing) return;
+    if (committing || !scanProvider) return;
     clear();
     const selected = file.files[0], start = Number(data.start);
     if (!selected || !data.rights) throw Error('Chọn tệp và xác nhận quyền sử dụng.');
@@ -183,7 +170,7 @@ export function bankAiPdf(root,store,exam,after) {
           pages.push({number,jpeg});
         }
         status(notice,'GPT đang đọc trang ' + first + '–' + last + ' / ' + end + '…');
-        const result = await bankRequest('scan',{pages,through,authorized:true},request.signal);
+        const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider},request.signal);
         if (!node.open) return;
         warnings.push(...result.warnings);
         questions.push(...result.questions);
@@ -197,7 +184,7 @@ export function bankAiPdf(root,store,exam,after) {
         ...(exam ? {} : {exam_sets:[{id:draftId,title,source_name:original.name,attachments:[original.id]}]}),
         questions:questions.map(({review_note,...row})=>({...row,exam_id:draftId,source_name:original.name,
           source_url:exam?.source_url || '',attachments:[original.id],
-          correct_answer:row.correct_answer.trim(),answer_source:row.correct_answer.trim() ? 'GPT chép từ ' + original.name : '',
+          correct_answer:row.correct_answer.trim(),answer_source:row.correct_answer.trim() ? providerLabel + ' chép từ ' + original.name : '',
           verification_status:row.correct_answer.trim() ? 'reference' : 'unanswered',verification_notes:review_note,
           research_status:'research'})),
       };

@@ -1,4 +1,4 @@
-import {getCurrentUser} from '../../cloud.js';
+import {getAccountAccess,getCurrentUser} from '../../cloud.js';
 import {escapeHtml as esc} from '../../utils.js';
 import {block,button,dialog,download,field,renderMath,saveButton,saveJson,status,submit} from '../ui.js';
 import {phase2Store} from './store.js?v=runtime';
@@ -9,7 +9,7 @@ import {states,roles,pendingResearchRoles,knowledgeFields,methodFields,experimen
 
 const labels={groups:'Phân loại kiến thức',knowledge:'Kho kiến thức nền tảng',methods:'Kho phương pháp giải',
   experiments:'Hàng đợi thực nghiệm',logs:'Lịch sử nghiên cứu',tasks:'Nhiệm vụ nghiên cứu',
-  review:'Phản biện nghiên cứu',settings:'Nhà cung cấp AI'};
+  review:'Phản biện nghiên cứu'};
 const menu=[
   ['groups','layers','Quản lý nhóm dạng bài'],
   ['tasks','task','Tạo và quản lý phiên Claude hoặc nhập thủ công'],
@@ -29,7 +29,8 @@ const dollar=value=>value==null?'Chưa có số liệu':Number(value).toFixed(6)
 const apiRoot='https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/';
 const errors={'provider-busy':'Nhà cung cấp đang xử lý một phiên.','budget-exceeded':'Đã đạt giới hạn ngân sách hoặc số phiên.',
   'invalid-stage':'Nhiệm vụ đã đổi trạng thái hoặc mô hình.','invalid-sources':'Câu nguồn đã đổi phiên bản hoặc rời tập Research.',
-  'provider-configuration':'Máy chủ Claude chưa được cấu hình.'};
+  'provider-configuration':'Claude chưa sẵn sàng. Chủ hệ thống có thể kiểm tra trong Quản lý → API AI.',
+  'ai-config-key':'Worker chưa mở được khóa Claude đã lưu trong Quản lý → API AI.'};
 async function api(action,body) {
   const user=getCurrentUser();
   if(!user)throw Error('Phiên đăng nhập đã hết hạn.');
@@ -52,10 +53,9 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
   container.innerHTML='<section class="research-panel research-center">'+
     (view?'<button type="button" class="research-back" data-back>← Trung tâm nghiên cứu</button>':'')+
     '<header class="research-panel-heading"><h2><span class="research-panel-icon">'+researchIcon(icon)+'</span>'+esc(heading)+'</h2>'+
-    (!view?'<button type="button" class="btn btn-soft btn-sm" data-settings>Cài đặt</button>':'')+
+    (!view&&getAccountAccess()?.owner?'<a class="btn btn-soft btn-sm" href="#/admin?tab=vact-ai">API AI</a>':'')+
     '</header><div data-phase2-body></div><p class="research-status" data-phase2-status role="status"></p></section>';
   container.querySelector('[data-back]')?.addEventListener('click',()=>go('research'));
-  container.querySelector('[data-settings]')?.addEventListener('click',()=>go('settings'));
   const body=container.querySelector('[data-phase2-body]'), notice=container.querySelector('[data-phase2-status]');
   const show=(message,error=false)=>status(notice,message,error);
   const report=error=>show(error.message||'Không tải được dữ liệu.',true);
@@ -173,12 +173,19 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       field('objective','Mục tiêu','',{type:'textarea',wide:true,max:1000})+
       field('questions','Mã câu từ một hoặc nhiều bộ đề',valid.map(row=>row.id).join(', '),{type:'textarea',wide:true,max:6000,required:true})+
       field('mode','Cách chạy','manual',{options:{manual:'Thủ công',claude:'Claude API'}})+
-      field('model','Mã mô hình','',{max:100})+field('budget','Tổng ngân sách USD','0',{type:'number'})+
+      field('model','Mô hình từ API AI','',{max:100})+field('budget','Tổng ngân sách USD','0',{type:'number'})+
       field('maxTokens','Token đầu ra mỗi vai trò','1800',{type:'number'})+field('batch','Số câu tối đa mỗi lô','4',{type:'number'})+
       full('<p>Chọn câu thuộc tập Research trong Kho đề thi. Có thể chọn từ nhiều bộ đề rồi bấm “Nghiên cứu các câu đã chọn”.</p>')+
       full(actions(button('Xem trước dữ liệu','preview'),saveButton('Tạo nhiệm vụ')))+full('<pre class="research-text" data-preview hidden></pre>')));
     node.querySelector('[name="budget"]').step='0.000001';
     const taskForm=node.querySelector('form');
+    const modelField=taskForm.elements.model;
+    modelField.readOnly=true;
+    modelField.closest('label').hidden=true;
+    taskForm.elements.mode.onchange=()=>{
+      modelField.value='';
+      modelField.closest('label').hidden=taskForm.elements.mode.value!=='claude';
+    };
     const message=node.querySelector('.research-status'), preview=node.querySelector('[data-preview]');
     const groupSources=$(node,'group-sources');
     const selectedGroup=()=>groups.rows.find(row=>row.id===taskForm.elements.groupId.value);
@@ -199,16 +206,21 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       status(message,'Đã dùng danh sách câu từ nhóm. Hãy xem trước để kiểm tra.');
     };
     bind(node,{preview:async()=>{
-      const data=Object.fromEntries(new FormData(node.querySelector('form')));
+      const original=signature();
+      const config=taskForm.elements.mode.value==='claude'?await api('config'):null;
+      if (signature()!==original) return;
+      if (config) {
+        if(!config.configured)throw Error('Claude chưa sẵn sàng. Chủ hệ thống có thể kiểm tra trong Quản lý → API AI.');
+        modelField.value=config.model;
+      }
+      const data=Object.fromEntries(new FormData(taskForm));
       const snapshot=signature();
       const questions=await store.questions([...new Set(ids(data.questions))].slice(0,61));
       const size=Number(data.batch);
       if(!Number.isInteger(size)||size<1||size>4||!questions.length||questions.length>60)throw Error('Chọn 1–60 câu, mỗi lô từ 1 đến 4 câu.');
       const prompts=splitBatches(questions,size).map(batch=>promptFor('researcher',batch,{},data.objective));
       let footer=prompts.length+' lô. Mỗi vai trò có gói riêng.';
-      if(data.mode==='claude') {
-        const config=await api('config');
-        if(!config.configured||config.model!==data.model)throw Error('Hãy dùng mã mô hình đúng trong Cài đặt.');
+      if(config) {
         const projected=prompts.reduce((sum,prompt)=>sum+estimate(prompt,Math.min(config.maxTokens,Number(data.maxTokens)),config).cost,0);
         footer+=' Ước tính riêng vai trò đầu: '+dollar(projected)+'.';
       }
@@ -315,7 +327,7 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       },
       paid:async el=>{
         const config=await api('config');
-        if(!config.configured||config.model!==task.model)throw Error('Claude chưa sẵn sàng cho mô hình này.');
+        if(!config.configured||config.model!==task.model)throw Error('Mô hình của nhiệm vụ chưa sẵn sàng. Kiểm tra nhà cung cấp trong Quản lý → API AI.');
         const guess=estimate(await packet(el.dataset.role),Math.min(config.maxTokens,task.maxTokens),config);
         if(!window.confirm('Cho phép gọi Claude? Ước tính '+dollar(guess.cost)+', ngân sách lô '+dollar(task.budget)+'.'))return;
         await api('run',{id:task.id,version:task.version,allowPaid:true,role:el.dataset.role});await refresh();
@@ -326,7 +338,7 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
   }
   const labelsFor=kind=>labels[kind];
   async function renderList() {
-    if(!alive()||!view||view==='settings')return;
+    if(!alive()||!view)return;
     const run=++token, kind=view==='review'?'tasks':view;
     body.innerHTML='<p role="status">Đang tải…</p>';
     const rows=await store.page(kind);
@@ -388,9 +400,5 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
     }).catch(error=>{
       if(alive())status(body.querySelector('[data-summary]'),error.message,true);
     });
-  } else if(view==='settings') {
-    body.innerHTML='<p>Chế độ thủ công dùng gói JSON hoặc prompt. Khóa Claude và giới hạn nhà cung cấp được cấu hình trên Worker.</p>'+
-      button('Kiểm tra máy chủ','config')+'<pre class="research-text" data-config></pre>';
-    bind(body,{config:async()=>{body.querySelector('[data-config]').textContent=JSON.stringify(await api('config'),null,2);}});
   } else void renderList().catch(report);
 }

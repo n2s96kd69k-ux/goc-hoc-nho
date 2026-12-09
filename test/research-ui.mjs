@@ -24,18 +24,30 @@ const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web
   FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:projectId,client_email:'research-ui@fixture.test',
     private_key:privateKey.export({type:'pkcs8',format:'pem'})})};
 const bankKey='test-openai-key-for-ui';
-const bankCalls=[];
+const teamKey='test-teamsoclo-key-for-ui';
+const claudeKey='test-claude-key-for-ui';
+const bankCalls=[], claudeCalls=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
   const uri=new URL(url);
   if(uri.hostname===host&&uri.port===port)return originalFetch(url,options);
   if(uri.hostname==='identitytoolkit.googleapis.com')return Response.json({users:[{localId:JSON.parse(options.body).idToken}]});
   if(uri.hostname==='oauth2.googleapis.com')return Response.json({access_token:'test-oauth',expires_in:3600});
-  if (uri.href==='https://api.openai.com/v1/responses') {
+  if (uri.href==='https://api.anthropic.com/v1/messages') {
+    assert.equal(options.headers['x-api-key'],claudeKey);
     const input=JSON.parse(options.body);
-    assert.equal(options.headers.Authorization,'Bearer '+bankKey);
+    assert.equal(input.model,'claude-sonnet-4-6');
+    claudeCalls.push(input);
+    return Response.json({content:[{type:'text',text:JSON.stringify({analysis:'Phân tích trả về từ Claude',knowledge:[],methods:[]})}],
+      usage:{input_tokens:100,output_tokens:60}});
+  }
+  if (['https://api.openai.com/v1/responses','https://gpt.teamsoclo.site/v1/responses'].includes(uri.href)) {
+    const input=JSON.parse(options.body), team=uri.hostname==='gpt.teamsoclo.site';
+    assert.equal(options.headers.Authorization,'Bearer '+(team?teamKey:bankKey));
     assert.equal(input.store,false);
-    bankCalls.push(input);
+    assert.equal(input.model,team?'gpt-5.6-luna':'gpt-4.1-mini');
+    if (team) assert.equal(input.tools,undefined);
+    bankCalls.push({...input,team});
     const firstPage=Number(input.input?.[0]?.content?.[1]?.text?.split(' ').at(-1));
     const payload=input.tools ? {
       text:'Nguồn đề thật trong fixture',
@@ -54,6 +66,7 @@ globalThis.fetch=async (url,options={})=>{
       {source_page:3,question_number:'10',question_type:'fill',question_text:'Câu bắt đầu ở trang chồng lấn',
         question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:''},
     ],warnings:[]})};
+    if (team) return Response.json({status:'completed',output_text:payload.text});
     return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',...payload}]}]});
   }
   assert.equal(uri.hostname,'firestore.googleapis.com','Unexpected upstream');
@@ -76,8 +89,9 @@ const server = createServer(async (request,response) => {
   } catch { response.writeHead(404).end(); }
 });
 const quote = JSON.stringify;
+const testUid = role=>role==='owner'?OWNER_UID:'research-ui-'+role;
 function fixture(role) {
-  const uid = 'research-ui-'+role;
+  const uid = testUid(role);
   return [
     "import {initializeApp} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';",
     "import {getFirestore,connectFirestoreEmulator,getDocFromServer,doc} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';",
@@ -85,9 +99,9 @@ function fixture(role) {
     'const app=initializeApp({projectId:'+quote(projectId)+',apiKey:"test-key",appId:"test-app"});',
     'const db=getFirestore(app);',
     'connectFirestoreEmulator(db,'+quote(host)+','+Number(port)+',{mockUserToken:{sub:uid,user_id:uid}});',
-    'export const OWNER_UID="test-owner", OWNER_ID="GHN-776J9W";',
+    'export const OWNER_UID='+quote(OWNER_UID)+', OWNER_ID="GHN-776J9W";',
     'const user={uid,email:uid+"@example.test",getIdToken:async()=> "test-id-token"};',
-    'const access={uid,role:'+quote(role)+',status:"active",ready:true,owner:false,adminCredits:0};',
+    'const access={uid,role:'+quote(role==='owner'?'admin':role)+',status:"active",ready:true,owner:'+(role==='owner')+',adminCredits:0};',
     'export const firebaseDb=()=>db, firebaseApp=()=>app, getCurrentUser=()=>user, accountId=()=> "GHN-RESEARCH";',
     'export const isCurrentAdmin=()=>access.role==="admin", getAccountAccess=()=>access;',
     'export const requireAdmin=async()=> (await getDocFromServer(doc(db,"users",uid))).data()?.role==="admin" ? user : null;',
@@ -125,23 +139,13 @@ async function open(role) {
   page.setDefaultTimeout(15000);
   await page.route('**/js/cloud.js',route=>route.fulfill({contentType:'text/javascript',body:fixture(role)}));
   await page.route('**/js/studyPresence.js',route=>route.fulfill({contentType:'text/javascript',body:'export const startStudyPresence=()=>()=>{};'}));
-  await page.route('**/api/research/validation',async route=>{
-    const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
-      'Access-Control-Allow-Methods':'POST, OPTIONS'};
-    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
-    const response=await worker.fetch(new Request(route.request().url(),{
-      method:'POST',headers:{Authorization:'Bearer research-ui-'+role,Origin:'https://gochocnho.id.vn'},
-      body:route.request().postData(),
-    }),workerEnv);
-    return route.fulfill({status:response.status,contentType:'application/json',headers,body:await response.text()});
-  });
-  await page.route('**/api/research/bank-ai**',async route=>{
+  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|config|run)|vact\/ai-settings)$/,async route=>{
     const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
       'Access-Control-Allow-Methods':'GET, POST, OPTIONS'};
     const method=route.request().method();
     if(method==='OPTIONS')return route.fulfill({status:204,headers});
     const response=await worker.fetch(new Request(route.request().url(),{
-      method,headers:{Authorization:'Bearer research-ui-'+role,Origin:'https://gochocnho.id.vn','Content-Type':'application/json'},
+      method,headers:{Authorization:'Bearer '+testUid(role),Origin:'https://gochocnho.id.vn','Content-Type':'application/json'},
       body:route.request().postData() || undefined,
     }),workerEnv);
     return route.fulfill({status:response.status,contentType:'application/json',headers,body:await response.text()});
@@ -161,7 +165,8 @@ try {
   const notice = text => page.getByText(text,{exact:true}).last().waitFor();
   const activeDialogs = () => page.locator('dialog[open]');
   await page.getByRole('heading',{name:'Nghiên Cứu',exact:true}).waitFor();
-  for (const name of ['Cấu hình GPT','Tìm đề bằng GPT','Quét PDF bằng GPT']) {
+  assert.equal(await page.getByRole('button',{name:'Cấu hình GPT',exact:true}).count(),0);
+  for (const name of ['Tìm đề bằng GPT','Quét PDF bằng GPT']) {
     await page.getByRole('button',{name,exact:true}).waitFor({timeout:4000});
   }
   await click('Tạo bộ đề');
@@ -458,20 +463,31 @@ try {
   await click('Bước 1 — Kho dữ liệu đề thi');
   await page.setViewportSize({width:1280,height:900});
   await page.evaluate(()=>document.documentElement.dataset.theme='light');
-  await click('Cấu hình GPT');
-  const config=page.getByRole('dialog',{name:'Cấu hình GPT'});
-  await config.getByText(/Chưa có khóa OpenAI/).waitFor();
-  await click('Đóng',config);
-  const savedKey=await worker.fetch(new Request('https://worker/api/vact/ai-settings',{
-    method:'POST',headers:{Authorization:'Bearer '+OWNER_UID,'Content-Type':'application/json'},
-    body:JSON.stringify({action:'save-key',provider:'openai',apiKey:bankKey}),
+  const ownerPage=await open('owner');
+  await ownerPage.goto(address+'/#/admin?tab=vact-ai');
+  await ownerPage.getByRole('heading',{name:'API AI',exact:true}).waitFor();
+  assert.equal(await ownerPage.getByRole('link',{name:'AI nhận dạng chữ',exact:true}).count(),0);
+  const keyForm=ownerPage.locator('[data-ai-key]');
+  for (const [provider,key] of [['openai',bankKey],['claude',claudeKey],['teamsoclo',teamKey]]) {
+    await keyForm.getByRole('combobox',{name:'Nhà cung cấp',exact:true}).selectOption(provider);
+    await keyForm.getByLabel('Khóa API',{exact:true}).fill(key);
+    const save=ownerPage.waitForResponse(resp=>resp.url().endsWith('/api/vact/ai-settings') && resp.request().method()==='POST');
+    await click('Lưu khóa',keyForm);
+    const result=await save;
+    assert.equal(result.status(),200);
+    assert.ok(!(await result.text()).includes(key));
+  }
+  await ownerPage.getByRole('combobox',{name:'Nhà cung cấp quét PDF',exact:true}).selectOption('teamsoclo');
+  await click('Lưu nhà cung cấp quét PDF',ownerPage);
+  await ownerPage.getByText('Đã chọn TeamSoclo / GPT để quét PDF.',{exact:true}).waitFor();
+  const staleConsent=await worker.fetch(new Request('https://worker/api/research/bank-ai/scan',{
+    method:'POST',headers:{Authorization:'Bearer research-ui-admin','Content-Type':'application/json'},
+    body:JSON.stringify({authorized:true,pages:[{number:1,jpeg:'/9j/AA=='}],through:1}),
   }),workerEnv);
-  assert.equal(savedKey.status,200);
-  assert.ok(!(await savedKey.text()).includes(bankKey));
-  await click('Cấu hình GPT');
-  await config.getByText(/Đã có khóa OpenAI/).waitFor();
-  assert.ok(!(await config.innerText()).includes(bankKey));
-  await click('Đóng',config);
+  assert.equal(staleConsent.status,409);
+  assert.equal(bankCalls.length,0);
+
+  assert.equal(await page.getByRole('button',{name:'Cấu hình GPT',exact:true}).count(),0);
 
   await click('Tìm đề bằng GPT');
   const search=page.getByRole('dialog',{name:'Tìm đề bằng GPT'});
@@ -492,11 +508,13 @@ try {
   await click('Quét PDF bằng GPT');
   const gpt=page.getByRole('dialog',{name:'Quét PDF bằng GPT',exact:true});
   await gpt.locator('input[type=file]').setInputFiles({name:'de-gpt.pdf',mimeType:'application/pdf',buffer:pdfFixture(4)});
-  await gpt.getByRole('checkbox').check();
+  await gpt.getByRole('checkbox',{name:/TeamSoclo/}).check();
   await click('Quét các trang đã chọn',gpt);
   await gpt.getByText('3 câu để duyệt',{exact:true}).waitFor();
   assert.equal(await gpt.getByRole('checkbox',{name:/Câu 10/}).count(),1);
   assert.equal(await gpt.getByRole('checkbox',{name:/Câu 9/}).isChecked(),false);
+  assert.equal(bankCalls[0].team,false);
+  assert.ok(bankCalls[1].team && bankCalls[2].team);
   assert.match(bankCalls[1].input[0].content[2].image_url,/^data:image\/jpeg;base64,/);
   assert.equal(bankCalls[2].input[0].content[1].text,'Trang PDF 3');
   await env.withSecurityRulesDisabled(async ctx=>{
@@ -516,6 +534,7 @@ try {
     const question=questions.docs.find(row=>row.data().question_number==='8').data();
     assert.equal(question.verification_status,'reference');
     assert.equal(question.source_page,'1');
+    assert.match(question.answer_source,/TeamSoclo/);
     assert.equal(question.attachments.length,1);
     assert.ok(!questions.docs.some(row=>row.data().question_number==='9'));
     const exams=await getDocs(collection(db,'research','phase1','exam_sets'));
@@ -525,7 +544,31 @@ try {
     Authorization:'Bearer research-ui-member',
   }}),workerEnv);
   assert.equal(blocked.status,403);
-  console.log('PASS: phase 1 GPT finds cited sources and imports selected PDF questions into the real emulator');
+  console.log('PASS: API AI saves keys, OpenAI finds cited sources and TeamSoclo scans selected PDF questions');
+
+  await click('Bước 2 — Nghiên cứu AI');
+  await click('Nhiệm vụ nghiên cứu');
+  await click('Tạo nhiệm vụ');
+  const apiTask=page.getByRole('dialog',{name:'Tạo nhiệm vụ nghiên cứu'});
+  await apiTask.getByLabel('Tên nhiệm vụ').fill('Ca Claude từ API AI');
+  await apiTask.getByLabel('Mã câu từ một hoặc nhiều bộ đề').fill(sourceId);
+  await apiTask.getByLabel('Mục tiêu').fill('Xác nhận kết nối qua kho khóa chung');
+  await apiTask.getByLabel('Cách chạy').selectOption('claude');
+  await apiTask.getByLabel('Tổng ngân sách USD').fill('0.5');
+  await click('Xem trước dữ liệu',apiTask);
+  await apiTask.locator('[data-preview]').getByText(/Ước tính riêng vai trò đầu/).waitFor();
+  assert.equal(await apiTask.getByLabel('Mô hình từ API AI').inputValue(),'claude-sonnet-4-6');
+  await click('Tạo nhiệm vụ',apiTask);
+  await click('Mở',page.locator('[data-phase2-rows] li').filter({hasText:'Ca Claude từ API AI'}));
+  const apiMission=page.getByRole('dialog',{name:'Ca Claude từ API AI'});
+  await click('Đưa vào hàng đợi',apiMission);
+  await click('Bắt đầu nghiên cứu',apiMission);
+  page.once('dialog',dialog=>dialog.accept());
+  await click('Chạy Claude nghiên cứu',apiMission);
+  await apiMission.locator('summary').filter({hasText:'Claude nghiên cứu'}).waitFor();
+  assert.equal(claudeCalls.length,1);
+  await click('Đóng',apiMission);
+  console.log('PASS: phase 2 loads its model and sends a paid request using the Claude key saved in API AI');
   const member=await open('member');
   await member.waitForURL(address+'/#/');
   assert.equal(await member.locator('.research-shell').count(),0);

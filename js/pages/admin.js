@@ -1,6 +1,6 @@
 import { listAnnouncements, publishAnnouncement, deleteAnnouncement } from '../admin/announcements.js';
 import { renderVactAdmin } from '../admin/vact.js?v=vact-format-2';
-import { renderVactAiAdmin } from '../admin/vact-ai.js?v=exercise-cards';
+import { renderVactAiAdmin } from '../admin/vact-ai.js?v=central-ai';
 import { requireAdmin, getCurrentUser, getAccountAccess, OWNER_UID } from '../cloud.js';
 import { navigate, currentRoute } from '../router.js';
 import { escapeHtml as esc } from '../utils.js';
@@ -31,7 +31,7 @@ export async function renderAdmin(root, params = {}) {
   const user = await requireAdmin();
   if (run !== generation || currentRoute()?.path !== '/admin') return;
   if (!user) { root.replaceChildren(); navigate('/'); return; }
-  const tabs = user.uid === OWNER_UID ? {...adminTabs, 'vact-ai': 'AI nhận dạng chữ'} : adminTabs;
+  const tabs = user.uid === OWNER_UID ? {...adminTabs, 'vact-ai': 'API AI'} : adminTabs;
   const tab = Object.hasOwn(tabs, params.tab) ? params.tab : 'users';
   root.innerHTML = `
     <section class="admin-shell" aria-label="Quản lý hệ thống">
@@ -41,7 +41,7 @@ export async function renderAdmin(root, params = {}) {
         <div class="admin-nav-foot"><span class="admin-status-dot"></span> Quản trị viên<a href="#/">Trở về góc học ↗</a></div>
       </aside>
       <div class="admin-content">
-        <header class="admin-page-head"><div><p class="admin-eyebrow">QUẢN LÝ / ${tabs[tab].toUpperCase()}</p><h1>${tabs[tab]}</h1><p>${tab === 'users' ? 'Tra cứu tài khoản, phân quyền và quản lý trạng thái truy cập.' : tab === 'coins' ? 'Phát xu sự kiện cho từng tài khoản, có xác nhận và lịch sử.' : tab === 'announcements' ? 'Soạn và phát thông báo chung cho Góc Học Nhỏ.' : tab === 'vact' ? 'Thêm mẹo và phương pháp vào ngân hàng Luyện thi.' : tab === 'vact-ai' ? 'Cấu hình AI chuyển nét bút trên bảng nháp V-ACT thành chữ.' : tab === 'research' ? 'Quản lý kho đề thi và dữ liệu nghiên cứu.' : tab === 'tutor' ? 'Kiểm tra lời giải, nguồn tri thức, phản hồi và ngân sách.' : tab === 'connection' ? 'Kiểm tra kết nối Firebase và API ví máy chủ.' : 'Lịch sử các thay đổi quản trị đã được lưu trên máy chủ.'}</p></div><span class="admin-badge">${getAccountAccess().owner ? 'Chủ hệ thống' : 'Quản trị viên'}</span></header>
+        <header class="admin-page-head"><div><p class="admin-eyebrow">QUẢN LÝ / ${tabs[tab].toUpperCase()}</p><h1>${tabs[tab]}</h1><p>${tab === 'users' ? 'Tra cứu tài khoản, phân quyền và quản lý trạng thái truy cập.' : tab === 'coins' ? 'Phát xu sự kiện cho từng tài khoản, có xác nhận và lịch sử.' : tab === 'announcements' ? 'Soạn và phát thông báo chung cho Góc Học Nhỏ.' : tab === 'vact' ? 'Thêm mẹo và phương pháp vào ngân hàng Luyện thi.' : tab === 'vact-ai' ? 'Quản lý khóa và nhà cung cấp AI cho bảng nháp V-ACT và mục Nghiên Cứu.' : tab === 'research' ? 'Quản lý kho đề thi và dữ liệu nghiên cứu.' : tab === 'tutor' ? 'Kiểm tra lời giải, nguồn tri thức, phản hồi và ngân sách.' : tab === 'connection' ? 'Kiểm tra kết nối Firebase và API ví máy chủ.' : 'Lịch sử các thay đổi quản trị đã được lưu trên máy chủ.'}</p></div><span class="admin-badge">${getAccountAccess().owner ? 'Chủ hệ thống' : 'Quản trị viên'}</span></header>
         <div class="admin-view" id="admin-view"></div>
       </div>
     </section>`;
@@ -62,7 +62,7 @@ export async function renderAdmin(root, params = {}) {
   }
   else if (tab === 'research') {
     try {
-      const {mountResearch} = await import('../research/page.js?v=research-studio');
+      const {mountResearch} = await import('../research/page.js?v=central-ai');
       if (alive()) mountResearch(view, alive);
     } catch {
       if (alive()) view.textContent = 'Chưa tải được kho Nghiên Cứu. Hãy tải lại trang.';

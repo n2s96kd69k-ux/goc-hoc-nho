@@ -1,5 +1,5 @@
 import {confirmDialog} from '../components/modal.js';
-import {requestVactAi} from '../vact-ai-api.js?v=exercise-cards';
+import {requestVactAi} from '../vact-ai-api.js?v=central-ai';
 
 const teamModels = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-luna', 'gpt-6.2-sol'];
 const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI', myscript: 'MyScript / Nét bút', teamsoclo: 'TeamSoclo / GPT'};
@@ -8,8 +8,8 @@ const options = Object.entries(providers).map(([id, label]) => `<option value="$
 export function renderVactAiAdmin(view, alive) {
   view.innerHTML = `
     <section class="admin-panel admin-form-panel">
-      <h2>Nhà cung cấp nhận dạng</h2>
-      <p class="admin-caption">AI đọc nét bút đã khoanh trên bảng nháp và trả về chữ đánh máy.</p>
+      <h2>AI cho bảng nháp V-ACT</h2>
+      <p class="admin-caption">Chọn nhà cung cấp nhận dạng nét bút, giải bài và kiểm tra bài trên bảng nháp.</p>
       <form class="admin-form" data-ai-active>
         <label>AI đang dùng<select name="provider"><option value="">Tắt nhận dạng AI</option>${options}</select></label>
         <button class="admin-button" type="submit">Áp dụng</button>
@@ -18,9 +18,9 @@ export function renderVactAiAdmin(view, alive) {
     </section>
     <section class="admin-panel admin-form-panel">
       <h2>Khóa API</h2>
-      <p class="admin-caption">Khóa được mã hóa trên máy chủ. Lưu khóa rồi chọn nhà cung cấp ở mục trên để bật nhận dạng. Lượt gọi dùng hạn mức hoặc số dư API của nhà cung cấp.</p>
+      <p class="admin-caption">Khóa được lưu mã hóa trên máy chủ và dùng chung cho các tác vụ hỗ trợ nhà cung cấp đó.</p>
       <form class="admin-form" data-ai-key autocomplete="off">
-        <label>Nhà cung cấp<select name="provider">${options}</select></label>
+        <label><span id="ai-key-provider-label">Nhà cung cấp</span><select name="provider" aria-labelledby="ai-key-provider-label">${options}</select></label>
         <label>Khóa API<input name="apiKey" type="password" autocomplete="new-password" spellcheck="false" maxlength="512" required></label>
         <div data-ai-model hidden><label>Model TeamSoclo<select name="model">${teamModels.map(model => `<option value="${model}">${model}</option>`).join('')}</select></label></div>
         <div data-ai-hmac hidden><label>Khóa HMAC của MyScript<input name="hmacKey" type="password" autocomplete="new-password" spellcheck="false" maxlength="512"></label></div>
@@ -32,9 +32,19 @@ export function renderVactAiAdmin(view, alive) {
       </form>
       <p class="admin-caption">MyScript đọc tọa độ nét bút tiếng Việt. Nhập Application Key vào ô Khóa API và HMAC Key vào ô hiện thêm.</p>
     </section>
+    <section class="admin-panel admin-form-panel">
+      <h2>API dùng trong Nghiên Cứu</h2>
+      <p class="admin-caption" data-ai-research></p>
+      <form class="admin-form" data-ai-scan hidden>
+        <label><span id="ai-scan-provider-label">Nhà cung cấp quét PDF</span><select name="provider" aria-labelledby="ai-scan-provider-label"><option value="openai">ChatGPT / OpenAI</option><option value="teamsoclo">TeamSoclo / GPT</option></select></label>
+        <button class="admin-button" type="submit">Lưu nhà cung cấp quét PDF</button>
+      </form>
+    </section>
     <p class="admin-caption" role="status" data-ai-status>Đang tải cấu hình AI…</p>`;
   const activeForm = view.querySelector('[data-ai-active]');
   const keyForm = view.querySelector('[data-ai-key]');
+  const scanForm = view.querySelector('[data-ai-scan]');
+  const scanSelector = scanForm.elements.provider;
   const teamCheck = view.querySelector('[data-ai-team-check]');
   const remove = view.querySelector('[data-ai-remove]');
   const status = view.querySelector('[data-ai-status]');
@@ -43,7 +53,8 @@ export function renderVactAiAdmin(view, alive) {
 
   function paint() {
     const disabled = pending || !state?.ready;
-    for (const element of [...activeForm.elements, ...keyForm.elements]) element.disabled = disabled;
+    for (const element of activeForm.elements) element.disabled = disabled || state?.recognitionManagedByWorker;
+    for (const element of keyForm.elements) element.disabled = disabled;
     const isTeamSoclo = keyForm.elements.provider.value === 'teamsoclo';
     keyForm.querySelector('[data-ai-model]').hidden = !isTeamSoclo;
     keyForm.elements.model.disabled = disabled || !isTeamSoclo;
@@ -55,11 +66,25 @@ export function renderVactAiAdmin(view, alive) {
     keyForm.elements.hmacKey.disabled = disabled || !needsHmac;
     remove.disabled = disabled || !state?.configured[keyForm.elements.provider.value];
     for (const option of [...selector.options].slice(1)) {
+      const cloud = state?.recognitionManagedByWorker && option.value === 'openai';
       const saved = state?.configured[option.value];
-      option.disabled = !saved;
-      option.textContent = providers[option.value] + (saved ? ' · Đã lưu khóa' : ' · Chưa có khóa');
+      option.disabled = !saved && !cloud;
+      option.textContent = providers[option.value] + (cloud ? ' · Khóa Cloudflare' : saved ? ' · Đã lưu khóa' : ' · Chưa có khóa');
     }
     if (state) {
+      const research = state.research;
+      scanForm.hidden = !research;
+      const researchStatus = view.querySelector('[data-ai-research]');
+      if (research) {
+        researchStatus.textContent = 'Tìm đề web dùng OpenAI (' + (research.searchConfigured ? 'đã có khóa' : 'chưa có khóa') +
+          '). Nhiệm vụ Claude ở Bước 2 dùng khóa Claude (' + (research.claudeConfigured ? 'đã có khóa' : 'chưa có khóa') + ').';
+        const credentials = {openai:research.searchConfigured,teamsoclo:state.configured.teamsoclo};
+        for (const option of scanSelector.options) option.disabled = !credentials[option.value];
+        for (const control of scanForm.elements) control.disabled = disabled || !Object.values(credentials).some(Boolean);
+        scanSelector.value = research.scanProvider;
+      } else {
+        researchStatus.textContent = 'Lưu khóa OpenAI hoặc Claude ở trên. Cập nhật Worker để chọn nhà cung cấp quét PDF và xem trạng thái kết nối nghiên cứu.';
+      }
       selector.value = state.active || '';
       const {account, owner, site} = state.limits;
       const ownerLimit = owner ? ` Chủ hệ thống có tối đa ${owner} lượt, tính trong hạn mức toàn web.` : '';
@@ -92,6 +117,11 @@ export function renderVactAiAdmin(view, alive) {
     event.preventDefault();
     const provider = selector.value || null;
     update({action: 'activate', provider}, provider ? 'Đã bật nhận dạng bằng ' + providers[provider] + '.' : 'Đã tắt nhận dạng AI.');
+  };
+  scanForm.onsubmit = event => {
+    event.preventDefault();
+    const provider = scanSelector.value;
+    update({action:'research-scan-provider',provider},'Đã chọn ' + providers[provider] + ' để quét PDF.');
   };
   keyForm.onsubmit = event => {
     event.preventDefault();

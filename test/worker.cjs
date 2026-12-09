@@ -147,6 +147,14 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(response.status,200);
    assert.equal((await response.json()).result.text,'Thử chữ tiếng Việt\n2 + 2 = 4');
   }
+  const researchStatus = await worker.fetch(new Request('https://worker/api/research/config',{
+   headers:{Authorization:'Bearer '+OWNER_UID},
+  }),env);
+  const researchBody = await researchStatus.text();
+  assert.equal(researchStatus.status,200);
+  assert.equal(JSON.parse(researchBody).result.configured,true,'Bước 2 uses Claude saved in API AI');
+  assert.equal(JSON.parse(researchBody).result.model,'claude-sonnet-4-6');
+  assert.ok(!researchBody.includes(keys.claude));
   readable = false;
   assert.equal((await (await recognize()).json()).result.text,'');
   providerFailure = true;
@@ -193,7 +201,12 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(calls,12);
   const gateway = {action:'save-key',provider:'teamsoclo',apiKey:'teamsoclo-test-key'};
   assert.equal((await settings({...gateway,model:'gpt-image-2'})).status,400);
+  assert.equal((await settings({action:'research-scan-provider',provider:'teamsoclo'})).status,400);
   const gatewaySave = await settings({...gateway,model:'gpt-5.6-luna'});
+  const scanSelection = await settings({action:'research-scan-provider',provider:'teamsoclo'});
+  assert.equal(scanSelection.status,200);
+  assert.equal((await scanSelection.json()).result.research.scanProvider,'teamsoclo');
+  assert.equal(docs.get(document('vactAi/config')).scanProvider,'teamsoclo');
   assert.equal(gatewaySave.status,200);
   assert.ok(!(await gatewaySave.text()).includes(gateway.apiKey));
   assert.equal((await settings({action:'activate',provider:'teamsoclo'})).status,200);

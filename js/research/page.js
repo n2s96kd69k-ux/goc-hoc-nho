@@ -5,7 +5,7 @@ import {duplicates, filters, levels, splits, taxonomy, verification} from './mod
 import {researchStore} from './store.js';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js';
 import {jsonImport, pdfImport} from './import-ui.js';
-import {bankAiPdf,bankAiSearch,bankAiSettings} from './bank-ai.js';
+import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=central-ai';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 import {researchIcon,researchMetrics} from './layouts.js';
 
@@ -81,7 +81,7 @@ export function mountResearch(root, alive, standalone = false) {
   function workspace() {
     content.innerHTML = '<div class="research-bank-head"><h2>Kho đề thi</h2>' +
       actions(button('Tạo bộ đề','new-exam','','primary'),
-        button('Tìm đề bằng GPT','gpt-search'),button('Quét PDF bằng GPT','gpt-pdf'),button('Cấu hình GPT','gpt-settings')) + '</div>' +
+        button('Tìm đề bằng GPT','gpt-search'),button('Quét PDF bằng GPT','gpt-pdf')) + '</div>' +
       '<div data-stats aria-live="polite"></div>' +
       '<details class="research-breakdown"><summary>Thống kê chi tiết</summary><div data-extra-stats></div>' +
       '<h3>Thống kê theo môn, chuyên đề và nguồn</h3><div data-breakdown></div></details>' +
@@ -333,7 +333,6 @@ export function mountResearch(root, alive, standalone = false) {
     'categories':() => collectionDialog('categories'),
     'groups':() => collectionDialog('groups'),
     'json':() => jsonImport(dialogs,store,exam,choose),
-    'gpt-settings':() => bankAiSettings(dialogs),
     'gpt-search':() => bankAiSearch(dialogs,source=>editExam(dialogs,store,null,choose,source)),
     'gpt-pdf':() => bankAiPdf(dialogs,store,exam,choose),
     'pdf':() => pdfImport(dialogs,store,exam,update),
@@ -437,7 +436,7 @@ export function mountResearch(root, alive, standalone = false) {
         const {mountValidation}=await import('./phase4/page.js?v=research-studio');
         if(isCurrent())mountValidation(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else {
-        const {mountPhase2}=await import('./phase2/page.js?v=research-studio');
+        const {mountPhase2}=await import('./phase2/page.js?v=central-ai');
         if(isCurrent())mountPhase2(content,dialogs,next,{alive:isCurrent,preselected:[...selected.values()],go:switchSection});
       }
     } catch(error) {

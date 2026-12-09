@@ -15,7 +15,7 @@ const errors = {
   'ai-invalid-model': 'Chọn một model TeamSoclo trong danh sách.',
   'ai-model-image': 'TeamSoclo từ chối yêu cầu ảnh của model này. Hãy thử lưu khóa với model khác.',
   'ai-invalid-key': 'Khóa API không hợp lệ. Hãy kiểm tra khoảng trắng và độ dài.',
-  'ai-key-missing': 'Hãy lưu khóa API của nhà cung cấp này trước.',
+  'ai-key-missing': 'Hãy lưu khóa của nhà cung cấp này trong Quản lý → API AI trước.',
   'ai-provider-key': 'Nhà cung cấp từ chối khóa API hoặc quyền truy cập mô hình.',
   'ai-team-redirect': 'TeamSoclo trả về chuyển hướng. Worker đã dừng để bảo vệ khóa.',
   'ai-team-dns': 'Worker không phân giải được tên miền TeamSoclo.',

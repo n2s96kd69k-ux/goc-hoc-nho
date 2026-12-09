@@ -1,20 +1,25 @@
 import {verifiedUid,firestore,readDocument} from './transport.mjs';
 import {OWNER_UID} from './economy.mjs';
+import {aiResearchCredential} from './vact-ai.mjs';
 import {roles,pendingResearchRoles,completeResearchRole,reviewedExperimentRecords,eligible,questionSnapshot,promptFor,promptVersion,estimate,validateResult,requestKey,maxProviderCalls} from '../js/research/phase2/model.mjs';
 
 const researchPath='research/phase2/';
 const bankPath='research/phase1/';
 const researchError=code=>Object.assign(new Error(code),{code});
 const nativeEndpoint='https://api.anthropic.com/v1/messages';
-export function researchConfig(env) {
+export function researchConfig(env,credential) {
+  const hasKey=credential===undefined ? Boolean(env.RESEARCH_CLAUDE_KEY?.trim()) : Boolean(credential?.key);
+  const model=env.RESEARCH_CLAUDE_MODEL||credential?.model||'claude-sonnet-4-6';
+  const defaultRates=model==='claude-sonnet-4-6';
   const config={
-    provider:'claude',model:env.RESEARCH_CLAUDE_MODEL||'',baseURL:env.RESEARCH_CLAUDE_BASE_URL||nativeEndpoint,
-    inputRate:Number(env.RESEARCH_INPUT_USD_PER_MTOK),outputRate:Number(env.RESEARCH_OUTPUT_USD_PER_MTOK),
+    provider:'claude',model,baseURL:env.RESEARCH_CLAUDE_BASE_URL||nativeEndpoint,
+    inputRate:Number(env.RESEARCH_INPUT_USD_PER_MTOK??(defaultRates?3:NaN)),
+    outputRate:Number(env.RESEARCH_OUTPUT_USD_PER_MTOK??(defaultRates?15:NaN)),
     maxTokens:Math.min(4000,Math.max(256,Number(env.RESEARCH_MAX_TOKENS)||1800)),
     timeout:Math.min(25000,Math.max(2000,Number(env.RESEARCH_TIMEOUT_MS)||18000)),
     maxConcurrent:1,retry:0,
   };
-  if(!env.RESEARCH_CLAUDE_KEY || config.baseURL!==nativeEndpoint ||
+  if(!hasKey || config.baseURL!==nativeEndpoint ||
     !/^[A-Za-z0-9._-]{1,100}$/.test(config.model) || !Number.isFinite(config.inputRate) || config.inputRate<=0 ||
     !Number.isFinite(config.outputRate) || config.outputRate<=0) return {configured:false,provider:'claude'};
   return {configured:true,...config};
@@ -169,18 +174,20 @@ export async function handleResearch(request,env,path,reply) {
   try {
     const uid=await verifiedUid(request,env);
     const account=await readDocument(env,'users/'+uid);
-    if(uid!==OWNER_UID && (!account||account.role!=='admin'||account.status==='banned'))throw researchError('admin-required');
-    const config=researchConfig(env);
-    if(path==='/api/research/config'&&request.method==='GET')return reply({ok:true,result:config});
-    if(path!=='/api/research/run'||request.method!=='POST')return reply({error:'not-found'},404);
+    if(!account||account.status==='banned'||(uid!==OWNER_UID&&account.role!=='admin'))throw researchError('admin-required');
+    const diagnostics=path==='/api/research/config'&&request.method==='GET';
+    if(!diagnostics&&(path!=='/api/research/run'||request.method!=='POST'))return reply({error:'not-found'},404);
+    const credential=await aiResearchCredential(env,'claude');
+    const config=researchConfig(env,credential);
+    if(diagnostics)return reply({ok:true,result:config});
     if(!config.configured)throw researchError('provider-configuration');
     const body=await researchBody(request,4096);
     if(!body?.allowPaid||!(/^[a-f0-9]{64}$/).test(body.id)||!Number.isSafeInteger(body.version))throw researchError('invalid-request');
-    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,env.RESEARCH_CLAUDE_KEY),Date.now,body.role);
+    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,credential.key),Date.now,body.role);
     return reply({ok:true,result});
   } catch(error) {
-    const code=error.code||(['unauthenticated','configuration-error','database-error'].includes(error.message)?error.message:'research-error');
+    const code=error.code||(['unauthenticated','configuration-error','database-error','ai-config-key','service-auth-failed'].includes(error.message)?error.message:'research-error');
     return reply({ok:false,error:code},code==='unauthenticated'?401:code==='admin-required'?403:
-      ['provider-configuration','configuration-error','database-error'].includes(code)?503:400);
+      ['provider-configuration','configuration-error','database-error','ai-config-key','service-auth-failed'].includes(code)?503:400);
   }
 }

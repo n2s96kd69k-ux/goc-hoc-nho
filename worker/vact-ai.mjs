@@ -157,24 +157,53 @@ async function aiStrokeText(credentials, strokes) {
   return value.length <= 280 ? value : '';
 }
 
-function aiConfigSummary(config, ready) {
+const aiScanProviders = ['openai','teamsoclo'];
+const openAiWorkerKey = env => typeof env.VACT_OPENAI_API_KEY === 'string' ? env.VACT_OPENAI_API_KEY.trim() : '';
+const claudeWorkerKey = env => typeof env.RESEARCH_CLAUDE_KEY === 'string' ? env.RESEARCH_CLAUDE_KEY.trim() : '';
+
+export function aiResearchRoutes(config,env) {
+  const scanProvider = aiScanProviders.includes(config?.scanProvider) ? config.scanProvider : 'openai';
+  const searchConfigured = Boolean(openAiWorkerKey(env) || config?.keys?.openai);
+  return {scanProvider,searchConfigured,
+    scanConfigured:scanProvider === 'openai' ? searchConfigured : Boolean(config?.keys?.teamsoclo),
+    claudeConfigured:Boolean(config?.keys?.claude || claudeWorkerKey(env))};
+}
+
+export async function aiResearchCredential(env,provider,config) {
+  const direct = provider === 'openai' && openAiWorkerKey(env);
+  if (direct) return {provider,key:direct,model:aiProviders.openai.model,url:'https://api.openai.com/v1/responses'};
+  const saved = config === undefined ? await readDocument(env,aiConfigPath) : config;
+  const sealed = saved?.keys?.[provider];
+  const fallback = provider === 'claude' ? claudeWorkerKey(env) : '';
+  if (!sealed && !fallback) return null;
+  const master = sealed ? await aiMasterKey(env) : null;
+  if (sealed && !master) throw Error('ai-config-key');
+  const secret = sealed ? await aiOpen(master,provider,sealed) : fallback;
+  const [key,model] = provider === 'teamsoclo' ? JSON.parse(secret) : [secret,aiProviders[provider].model];
+  if (typeof key !== 'string' || !key || (provider === 'teamsoclo' && !teamModels.includes(model))) throw Error('ai-config-key');
+  return {provider,key,model,url:provider === 'openai' ? 'https://api.openai.com/v1/responses' : aiProviders[provider].url};
+}
+
+function aiConfigSummary(config, ready, env = {}) {
+  const direct = Boolean(openAiWorkerKey(env));
   const configured = Object.fromEntries(Object.keys(aiProviders).map(id => [id, Boolean(config?.keys?.[id])]));
-  return {ready, active: Object.hasOwn(configured, config?.active) && configured[config.active] ? config.active : null,
-    configured, limits: aiQuota};
+  const active = direct ? 'openai' : Object.hasOwn(configured, config?.active) && configured[config.active] ? config.active : null;
+  return {ready, active, configured, limits:aiQuota, recognitionManagedByWorker:direct, research:aiResearchRoutes(config,env)};
 }
 
 async function aiSettings(request, env, master) {
   if (request.method === 'GET') {
     return {
-      ...aiConfigSummary(await readDocument(env, aiConfigPath), Boolean(master)),
-      keyStatus: master ? 'ready' : env.VACT_AI_CONFIG_KEY ? 'invalid' : 'missing',
+      ...aiConfigSummary(await readDocument(env, aiConfigPath), Boolean(master),env),
+      keyStatus: openAiWorkerKey(env) ? 'direct-openai' : master ? 'ready' : env.VACT_AI_CONFIG_KEY ? 'invalid' : 'missing',
     };
   }
   if (!master) throw Error('ai-config-key');
   if (request.headers.get('Content-Type') !== 'application/json') throw Error('invalid-request');
   const {action, provider, apiKey, hmacKey, model} = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
-  if (!['save-key', 'remove-key', 'activate'].includes(action)) throw Error('invalid-request');
+  if (!['save-key', 'remove-key', 'activate', 'research-scan-provider'].includes(action)) throw Error('invalid-request');
   if (!Object.hasOwn(aiProviders, provider) && !(action === 'activate' && provider === null)) throw Error('invalid-request');
+  if (action === 'research-scan-provider' && !aiScanProviders.includes(provider)) throw Error('invalid-request');
   const validKey = key => typeof key === 'string' && /^[!-~]{12,512}$/.test(key);
   if (action === 'save-key' && (!validKey(apiKey) || (provider === 'myscript' && !validKey(hmacKey)))) throw Error('ai-invalid-key');
   if (action === 'save-key' && provider === 'teamsoclo' && !teamModels.includes(model)) throw Error('ai-invalid-model');
@@ -187,6 +216,7 @@ async function aiSettings(request, env, master) {
     const config = (await tx.get(ref)).data() || {};
     const keys = {...config.keys};
     let active = config.active || null;
+    let scanProvider = config.scanProvider;
     if (action === 'save-key') keys[provider] = sealed;
     if (action === 'remove-key') {
       delete keys[provider];
@@ -199,9 +229,14 @@ async function aiSettings(request, env, master) {
       }
       active = provider;
     }
-    const updated = {keys, active};
+    if (action === 'research-scan-provider') {
+      if (!keys[provider] && !(provider === 'openai' && openAiWorkerKey(env))) throw Error('ai-key-missing');
+      if (keys[provider] && !(provider === 'openai' && openAiWorkerKey(env))) await aiOpen(master,provider,keys[provider]);
+      scanProvider = provider;
+    }
+    const updated = {...config,keys,active,...(scanProvider ? {scanProvider} : {})};
     tx.set(ref, updated);
-    return aiConfigSummary(updated, true);
+    return aiConfigSummary(updated,true,env);
   });
 }
 
@@ -423,15 +458,12 @@ export async function handleVactAi(request, env, path, reply) {
   try {
     const uid = await verifiedUid(request, env);
     if (settings && uid !== OWNER_UID) throw Error('owner-required');
-    const directKey = typeof env.VACT_OPENAI_API_KEY === 'string' ? env.VACT_OPENAI_API_KEY.trim() : '';
-    const master = directKey ? null : await aiMasterKey(env);
+    const directKey = openAiWorkerKey(env);
+    const master = (settings || !directKey) ? await aiMasterKey(env) : null;
     if (settings) {
       const account = await readDocument(env, 'users/' + uid);
       if (!account || account.status === 'banned') throw Error('access-denied');
       if (teamCheck) return reply({ok:true,result:await aiTeamModels(env,master)});
-      if (directKey && request.method === 'GET') {
-        return reply({ok:true,result:{...aiConfigSummary({active:'openai',keys:{openai:true}},false), keyStatus:'direct-openai'}});
-      }
       return reply({ok: true, result: await aiSettings(request, env, master)});
     }
     const mode = new URL(request.url).searchParams.get('mode') || 'convert';
