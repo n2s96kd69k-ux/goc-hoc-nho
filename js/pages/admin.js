@@ -54,7 +54,7 @@ export async function renderAdmin(root, params = {}) {
   else if (tab === 'vact-ai') renderVactAiAdmin(view, alive);
   else if (tab === 'research') {
     try {
-      const {mountResearch} = await import('../research/page.js?v=research-runtime');
+      const {mountResearch} = await import('../research/page.js?v=research-phase4');
       if (alive()) mountResearch(view, alive);
     } catch {
       if (alive()) view.textContent = 'Chưa tải được kho Nghiên Cứu. Hãy tải lại trang.';

@@ -66,15 +66,16 @@ export function firestore(env) {
             return {exists: !!document, data: () => document ? decode({mapValue: {fields: document.fields}}) : undefined};
           });
         };
-        const find = async (collection, field, value, limit) => {
+        const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after} = {}) => {
           const segments = collection.slice(prefix.length).split('/');
           const collectionId = segments.pop();
           const parent = segments.map(encodeURIComponent).join('/');
           const rows = await api('/documents/' + parent + ':runQuery', {
             transaction,
             structuredQuery: {
-              from: [{collectionId}], limit,
-              where: {fieldFilter: {field: {fieldPath: field}, op: 'EQUAL', value: encode(value)}},
+              from: [{collectionId}], limit, orderBy: [{field: {fieldPath: '__name__'}, direction: 'ASCENDING'}],
+              ...(field ? {where: {fieldFilter: {field: {fieldPath: field}, op: operator, value: encode(value)}}} : {}),
+              ...(after ? {startAt: {values: [{referenceValue: after}], before: false}} : {}),
             },
           });
           return rows.flatMap(({document}) => document ? [{
@@ -83,7 +84,7 @@ export function firestore(env) {
         };
         const result=await fn({
           get: async name => (await getAll(name))[0],
-          getAll, find,
+          getAll, list, find: (collection, field, value, limit) => list(collection, {field, value, limit}),
           set:(name,value)=>writes.push({update:{name,fields:encode(value).mapValue.fields}}),
           create:(name,value)=>writes.push({update:{name,fields:encode(value).mapValue.fields},currentDocument:{exists:false}}),
           update:(name,value)=>writes.push({update:{name,fields:encode(value).mapValue.fields},updateMask:{fieldPaths:Object.keys(value)},currentDocument:{exists:true}}),

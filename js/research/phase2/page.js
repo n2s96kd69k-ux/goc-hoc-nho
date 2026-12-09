@@ -138,6 +138,28 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
           }
         } catch(error){status(node.querySelector('.research-status'),error.message,true);}
       };
+      const check=dialogAction('Kiểm định thủ công',()=>{node.close();return go('validation',{methodId:row.id,methodVersion:row.version});});
+      const feedback=dialogAction('Phản hồi kiểm định Bước 4',async()=>{
+        const {validationRequest}=await import('../phase4/client.js?v=phase4');
+        const returns=await validationRequest('returns',{step:2,methodId:row.id});
+        const details=dialog(dialogs,'Phản hồi kiểm định Bước 4',returns.length
+          ?returns.map(item=>block('Phiên bản '+item.methodVersion,item.reason)+block('Vấn đề cần xử lý',item.blockingIssues?.join('\n'))).join('')
+          :'<p>Chưa có yêu cầu nghiên cứu lại.</p>');
+        if(returns.length)details.querySelector('.research-dialog-body').append(dialogAction('Tải phản hồi JSON',
+          ()=>saveJson(returns,'phan-hoi-kiem-dinh')));
+      });
+      node.querySelector('.research-dialog-body').append(check,feedback);
+      function dialogAction(label,run) {
+        const control=document.createElement('button');
+        control.type='button';control.className='btn btn-soft btn-sm';control.textContent=label;
+        control.onclick=async()=>{
+          control.disabled=true;
+          try {await run();}
+          catch(error){status(node.querySelector('.research-status'),error.message,true);}
+          finally {control.disabled=false;}
+        };
+        return control;
+      }
     }
   }
   async function makeTask() {

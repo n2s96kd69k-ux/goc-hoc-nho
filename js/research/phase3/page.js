@@ -5,7 +5,7 @@ import {experimentStore} from './store.js?v=runtime';
 import {countLabels,solvers,strategies,validateSettings} from './protocol.mjs?v=runtime';
 
 const tabs={summary:'Tổng quan',jobs:'Lịch sử',pending:'Hàng đợi Bước 2',counterexamples:'Phản ví dụ',
-  feedback:'Nghiên cứu lại',reviews:'Chờ kiểm định Bước 4',config:'Python Engine'};
+  feedback:'Nghiên cứu lại',reviews:'Chờ kiểm định Bước 4',retest:'Yêu cầu thực nghiệm lại',config:'Python Engine'};
 const state={DRAFT:'Bản nháp',QUEUED:'Đã xếp lịch',RUNNING:'Đang chạy (ghi nhận)',PAUSED:'Tạm dừng (ghi nhận)',
   COMPLETED:'Đã hoàn tất',PASSED:'Vượt tiêu chí',FAILED:'Có lỗi hoặc phản ví dụ',INCONCLUSIVE:'Chưa kết luận',
   UNSUPPORTED:'Chưa hỗ trợ',CANCELLED:'Đã hủy',ERROR:'Lỗi'};
@@ -224,7 +224,7 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
       import:readReport,report:()=>saveJson(details.file,'bao-cao-'+job.id),
       feedback:()=>transfer('feedback'),review:()=>transfer('reviews'),
       'follow-feedback':()=>{node.close();return render('feedback');},
-      'follow-review':()=>{node.close();return render('reviews');},
+      'follow-review':()=>{node.close();return go('validation',{jobId:job.id});},
       case:el=>{const input=details.result.counterexamples[Number(el.dataset.index)];saveJson(input.minimalInputs||input.inputs,'ca-kiem-thu-'+job.id);},
       rerun:async()=>{
         const snapshot=await store.packageData(job);
@@ -247,6 +247,28 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
     const ticket=++run;
     root.querySelectorAll('[data-action="tab"]').forEach(item=>item.setAttribute('aria-current',item.dataset.key===tab?'page':'false'));
     body.innerHTML='<p role="status">Đang tải…</p>';
+    if(tab==='retest') {
+      const {validationRequest}=await import('../phase4/client.js?v=phase4');
+      const requests=await validationRequest('returns',{step:3});
+      if(!alive()||ticket!==run)return;
+      body.innerHTML=requests.length?'<ul class="research-list">'+requests.map(item=>'<li><div><strong>'+
+        esc(item.title)+' · v'+esc(item.methodVersion)+'</strong><small>'+esc(item.reason)+'</small></div>'+
+        button('Tạo thực nghiệm bổ sung','retest','data-id="'+esc(item.id)+'"')+'</li>').join('')+'</ul>':
+        '<p>Chưa có yêu cầu thực nghiệm lại từ Bước 4.</p>';
+      bind(body.querySelector('ul')||body,{retest:async control=>{
+        const item=requests.find(row=>row.id===control.dataset.id);
+        const previousId=item.experimentRunIds?.at(-1);
+        if(!previousId)return pickMethod({methodId:item.methodId,methodVersion:item.methodVersion});
+        const job=await store.get('jobs',previousId);
+        const snapshot=await store.packageData(job);
+        const report=await store.report(job);
+        const regressionCases=report.result.counterexamples.filter(row=>row.strategy!=='holdout').map(row=>row.minimalInputs||row.inputs);
+        return pickMethod(null,{...snapshot.settings,methodId:item.methodId,methodVersion:item.methodVersion,holdoutCases:[],
+          randomSeed:(snapshot.settings.randomSeed+1)%4294967296,regressionCases,
+          testStrategies:[...new Set(['boundary','special','random',...(regressionCases.length?['regression']:[])])]});
+      }});
+      return;
+    }
     if(tab==='config') {
       body.innerHTML='<h3>Python Engine 1.0.0</h3><p>Chạy cục bộ trên Linux, macOS hoặc WSL. Tối đa 20.000 mẫu, 600 giây và 1.024 MiB mỗi tác vụ.</p>'+
         '<ul>'+Object.values(solvers).map(label=>'<li>'+esc(label)+'</li>').join('')+'</ul>'+
@@ -322,14 +344,14 @@ export function mountLab(root,dialogs,{alive,go,initialTab='summary'}) {
       if(tab==='pending')return pickMethod(item);
       if(tab==='jobs'||tab==='counterexamples')return openJob(item);
       const detail=dialog(dialogs,tabs[tab],code(item)+actions(button('Tải dữ liệu','download'),
-        ...(tab==='feedback'?[button('Mở kho phương pháp Bước 2','methods')]:[])));
+        ...(tab==='feedback'?[button('Mở kho phương pháp Bước 2','methods')]:[button('Mở hồ sơ kiểm định','validation')])));
       bind(detail,{methods:()=>go('methods'),download:async()=>{
         if(tab==='feedback') {
           const source=await store.method(item.methodId,item.methodVersion);
           saveJson({method:source,reportChecksum:item.reportChecksum,counterexamples:item.examples,notes:item.notes},
             'goi-nghien-cuu-thu-cong');
         } else saveJson(item,'du-lieu-'+tab);
-      }},detail.querySelector('.research-status'));
+      },validation:()=>{detail.close();return go('validation',{jobId:item.jobId||item.id});}},detail.querySelector('.research-status'));
     }});
     more.onclick=async()=>{
       more.disabled=true;

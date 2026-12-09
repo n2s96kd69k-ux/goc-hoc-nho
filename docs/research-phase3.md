@@ -49,7 +49,7 @@ Các chiến lược có seed gồm biên, đặc biệt, đối nghịch, ngẫ
 - `COMPLETED` ghi nhận kết thúc. `PASSED` chỉ ghi nhận đạt ngưỡng đã khai báo, đủ độ bao phủ và không có phản ví dụ hợp lệ.
 - Phản ví dụ lưu đầu vào, điều kiện, công thức, kết quả đối chứng, sai lệch, seed và phiên bản. Có thể tải ca thu nhỏ để chạy riêng hoặc đưa ca cũ vào phiên bản mới. Thời gian CPU là số đo máy tính. Số bước biến đổi và thao tác máy tính cầm tay là ước tính do quản trị viên nhập.
 - Báo cáo `FAILED` tự lưu phản hồi Bước 2 gắn với đúng phiên bản phương pháp. Kho phương pháp có nút xem phản hồi và xuất JSON dùng thủ công. Việc lưu phương pháp đã sửa tạo phiên bản mới.
-- Báo cáo `PASSED` tự đưa đề nghị và checksum báo cáo vào hàng đợi kiểm định Bước 4. Cần người có thẩm quyền kiểm tra lại nguồn, bộ giải, miền, ca biên và Holdout trước khi phê duyệt. AI Tutor tiếp tục chỉ dùng dữ liệu hiện hành.
+- Báo cáo `PASSED` tự đưa đề nghị và checksum báo cáo vào hàng đợi kiểm định. Mở **Chờ kiểm định Bước 4** để chuyển đến hồ sơ. Nút **Yêu cầu thực nghiệm lại** nhận các hồ sơ mà quản trị viên gửi về để bổ sung kết quả. [Trung tâm kiểm định Bước 4](research-phase4.md)
 
 ## Dữ liệu và triển khai
 

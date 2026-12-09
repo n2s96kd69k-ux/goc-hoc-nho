@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {generateKeyPairSync} from 'node:crypto';
 import {createServer} from 'node:http';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
@@ -7,13 +8,29 @@ import {fileURLToPath} from 'node:url';
 import {resolve, extname} from 'node:path';
 import {chromium} from 'playwright';
 import {initializeTestEnvironment} from '@firebase/rules-unit-testing';
-import {setDoc, doc} from 'firebase/firestore';
+import {setDoc, doc, getDocs, collection} from 'firebase/firestore';
+import {createPackage, envelope, REPORT} from '../js/research/phase3/protocol.mjs';
+import {settings, reportFor} from './research-phase3-fixture.mjs';
+import worker from '../worker/worker.js';
 
 const root = resolve(fileURLToPath(new URL('..',import.meta.url)));
 const projectId = 'demo-goc-hoc-nho';
 const [host,port] = (process.env.FIRESTORE_EMULATOR_HOST || '').split(':');
 if (!host || !port) throw Error('Run with the Firestore emulator.');
 const env = await initializeTestEnvironment({projectId,firestore:{rules:await readFile(resolve(root,'firestore.rules'),'utf8')}});
+const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
+const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web',
+  FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:projectId,client_email:'research-ui@fixture.test',
+    private_key:privateKey.export({type:'pkcs8',format:'pem'})})};
+const originalFetch=globalThis.fetch;
+globalThis.fetch=async (url,options={})=>{
+  const uri=new URL(url);
+  if(uri.hostname===host&&uri.port===port)return originalFetch(url,options);
+  if(uri.hostname==='identitytoolkit.googleapis.com')return Response.json({users:[{localId:JSON.parse(options.body).idToken}]});
+  if(uri.hostname==='oauth2.googleapis.com')return Response.json({access_token:'test-oauth',expires_in:3600});
+  assert.equal(uri.hostname,'firestore.googleapis.com','The validation API should only call Firebase');
+  return originalFetch('http://'+host+':'+port+uri.pathname,{...options,headers:{...options.headers,Authorization:'Bearer owner'}});
+};
 await env.clearFirestore();
 await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(ctx.firestore(),'users','research-ui-admin'),{role:'admin'});
@@ -77,6 +94,16 @@ async function open(role) {
   page.setDefaultTimeout(15000);
   await page.route('**/js/cloud.js',route=>route.fulfill({contentType:'text/javascript',body:fixture(role)}));
   await page.route('**/js/studyPresence.js',route=>route.fulfill({contentType:'text/javascript',body:'export const startStudyPresence=()=>()=>{};'}));
+  await page.route('**/api/research/validation',async route=>{
+    const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
+      'Access-Control-Allow-Methods':'POST, OPTIONS'};
+    if(route.request().method()==='OPTIONS')return route.fulfill({status:204,headers});
+    const response=await worker.fetch(new Request(route.request().url(),{
+      method:'POST',headers:{Authorization:'Bearer research-ui-'+role,Origin:'https://gochocnho.id.vn'},
+      body:route.request().postData(),
+    }),workerEnv);
+    return route.fulfill({status:response.status,contentType:'application/json',headers,body:await response.text()});
+  });
   page.on('pageerror',error=>console.error('Browser:',error.message));
   page.on('requestfailed',request=>{
     if (!request.url().includes('channel') && request.failure()?.errorText !== 'net::ERR_ABORTED') console.error('Request failed:',request.url(),request.failure()?.errorText);
@@ -289,6 +316,48 @@ try {
     await page.getByRole('heading',{name:'Kho phương pháp giải',exact:true}).waitFor();
   } finally {await rm(tmp,{recursive:true,force:true});}
   console.log('PASS: phase 3 browser exports real package, runs Python, imports a counterexample and requests revision');
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    const methods=await getDocs(collection(db,'research','phase2','methods'));
+    const source=methods.docs.find(row=>row.data().title==='Phương pháp rút gọn Q3');
+    assert.ok(source);
+    const method={...source.data(),id:source.id}, jobId='research-ui-positive';
+    const spec={...settings,candidateExpression:'x+x',referenceExpression:'2*x',testStrategies:['boundary','special','random']};
+    const bundle=await createPackage(jobId,method,spec);
+    const {methodContentHash}=JSON.parse(bundle.payload);
+    const resultJob={id:jobId,methodId:method.id,methodVersion:method.version,methodContentHash,packageChecksum:bundle.sha256,
+      referenceSolverVersion:'1',package:bundle,sampleCount:10,minEvaluated:10,minPassRate:1,variables:spec.variables,
+      testStrategies:spec.testStrategies,randomSeed:12,status:'COMPLETED',outcome:'PASSED'};
+    const result=await envelope(REPORT,reportFor(resultJob,{coverage:{boundary:4,special:1,random:5}}));
+    const shared={jobId,methodId:method.id,methodVersion:method.version,source:'LOCAL',assurance:'UNVERIFIED'};
+    await Promise.all([
+      setDoc(doc(db,'research','phase3','jobs',jobId),{...resultJob,reportChecksum:result.sha256}),
+      setDoc(doc(db,'research','phase3','reports',jobId),{...shared,methodContentHash,packageChecksum:bundle.sha256,
+        payload:result.payload,checksum:result.sha256,outcome:'PASSED'}),
+      setDoc(doc(db,'research','phase3','reviews',jobId),{...shared,status:'WAITING',reportChecksum:result.sha256}),
+    ]);
+  });
+  await click('Bước 3 — Phòng thực nghiệm');
+  await click('Chờ kiểm định Bước 4');
+  await click('Mở',page.locator('[data-lab-body] li').filter({hasText:'WAITING'}));
+  await click('Mở hồ sơ kiểm định');
+  await page.getByRole('heading',{name:'Trung tâm kiểm định V-ACT',exact:true}).waitFor();
+  await click('Tiếp nhận hồ sơ');
+  const validation=activeDialogs().last();
+  await validation.getByText('Báo cáo thực nghiệm và vấn đề còn tồn tại',{exact:true}).waitFor();
+  assert.equal(await validation.getByRole('button',{name:'Phê duyệt',exact:true}).count(),0);
+  await validation.locator('summary').filter({hasText:/^Phản biện độc lập$/}).click();
+  const packetDownload=page.waitForEvent('download');
+  await click('Xuất hồ sơ Claude',validation);
+  const packetBody=JSON.parse(await readFile(await (await packetDownload).path(),'utf8'));
+  assert.match(packetBody.prompt,/phản biện/i);
+  assert.equal(packetBody.experiments[0].assurance,'UNVERIFIED');
+  await click('Đóng',validation);
+  await click('Tổng quan',page.locator('.research-validation'));
+  await page.locator('.research-validation progress').first().waitFor();
+  assert.equal(await page.locator('.research-validation progress').count(),6);
+  assert.equal(await page.getByRole('heading',{name:'Quy trình kiểm định',exact:true}).count(),0);
+  console.log('PASS: phase 3 opens the real Worker review queue, phase 4 validates its report and exports a manual review packet');
   await click('Bước 1 — Kho dữ liệu đề thi');
   await page.setViewportSize({width:320,height:740});
   await notice('Đề nghiên cứu giao diện');
@@ -299,6 +368,9 @@ try {
   await click('Bước 3 — Phòng thực nghiệm');
   await page.locator('[data-lab-metrics]').waitFor();
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
+  await click('Bước 4 — Trung tâm kiểm định');
+  await page.locator('.research-validation progress').first().waitFor();
+  assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
   const member=await open('member');
   await member.waitForURL(address+'/#/');
   assert.equal(await member.locator('.research-shell').count(),0);
@@ -308,4 +380,4 @@ try {
 } catch (error) {
   if (page) console.error(await page.locator('main').innerText({timeout:5000}).catch(()=>''));
   throw error;
-} finally { await browser.close(); await new Promise(resolve=>server.close(resolve)); await env.cleanup(); }
+} finally { globalThis.fetch=originalFetch; await browser.close(); await new Promise(resolve=>server.close(resolve)); await env.cleanup(); }

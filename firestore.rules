@@ -730,6 +730,11 @@ service cloud.firestore {
           && get(labReport(request.resource.data.jobId)).data.checksum == request.resource.data.reportChecksum));
     }
 
+    // Bước 4 chỉ dùng giao dịch của Worker sau khi xác minh quyền.
+    match /research/phase4/{document=**} {
+      allow read, write: if false;
+    }
+
     // ============================================================
     // 14. MẶC ĐỊNH CHẶN CÁC ĐƯỜNG DẪN CHƯA CẤP QUYỀN
     //

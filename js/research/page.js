@@ -11,6 +11,7 @@ const researchSteps = [
   {id:'bank', step:'Bước 1', label:'Kho dữ liệu đề thi'},
   {id:'research', step:'Bước 2', label:'Nghiên cứu AI'},
   {id:'lab', step:'Bước 3', label:'Phòng thực nghiệm'},
+  {id:'validation', step:'Bước 4', label:'Trung tâm kiểm định'},
 ];
 const statsLabels = {
   exams:'Bộ đề', questions:'Câu hỏi', withAnswer:'Có đáp án', verified:'Đã xác minh',
@@ -389,7 +390,7 @@ export function mountResearch(root, alive, standalone = false) {
     if (section === next) return;
     section = next;
     const ticket = ++sectionTicket;
-    const step = next==='bank'||next==='lab' ? next : 'research';
+    const step = researchSteps.some(item=>item.id===next) ? next : 'research';
     const isCurrent = () => valid() && ticket===sectionTicket;
     root.querySelectorAll('[data-section]').forEach(control=>control.setAttribute('aria-current',control.dataset.section===step?'step':'false'));
     dialogs.querySelectorAll('dialog[open]').forEach(node=>node.close());
@@ -398,10 +399,13 @@ export function mountResearch(root, alive, standalone = false) {
     content.innerHTML='<p role="status">Đang tải phần nghiên cứu…</p>';
     try {
       if(next==='lab') {
-        const {mountLab}=await import('./phase3/page.js?v=runtime');
+        const {mountLab}=await import('./phase3/page.js?v=phase4');
         if(isCurrent())mountLab(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
+      } else if(next==='validation') {
+        const {mountValidation}=await import('./phase4/page.js?v=phase4');
+        if(isCurrent())mountValidation(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else {
-        const {mountPhase2}=await import('./phase2/page.js?v=runtime');
+        const {mountPhase2}=await import('./phase2/page.js?v=phase4');
         if(isCurrent())mountPhase2(content,dialogs,next,{alive:isCurrent,preselected:[...selected.values()],go:switchSection});
       }
     } catch(error) {

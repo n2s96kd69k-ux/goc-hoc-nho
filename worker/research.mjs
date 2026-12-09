@@ -50,7 +50,7 @@ export function claudeResearchProvider(config,key,fetcher=fetch) {
     } finally {clearTimeout(timer);}
   };
 }
-async function researchBody(message,max) {
+export async function researchBody(message,max) {
   const stream=message.body?.getReader();
   if(!stream)throw researchError('invalid-request');
   const decoder=new TextDecoder();
