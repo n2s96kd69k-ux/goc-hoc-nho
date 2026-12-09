@@ -37,3 +37,9 @@ Triển khai Worker mới, mở **Quản lý → AI nhận dạng chữ**, chọ
 ### Giải và kiểm tra bài trên bảng nháp
 
 Khoanh toàn bộ đề trên bảng hoặc trên một trang tài liệu đã nhập. Nhấp phải và chọn **Giải bài** để mở lời giải. Khi chọn **Kiểm tra**, khoanh cả đề và phần đáp án đã viết để AI đối chiếu. Cả hai thao tác giữ nguyên nội dung bảng và dùng một lượt nhận dạng với nhà cung cấp đọc ảnh đang bật.
+
+### GPT trong Kho dữ liệu đề thi
+
+Triển khai Worker đã build theo hướng dẫn đầu trang. Trong **Nghiên Cứu → Bước 1 → Cấu hình GPT**, chủ hệ thống có thể lưu khóa OpenAI. Đây là khóa OpenAI dùng chung trong **Quản lý → AI nhận dạng chữ**. Worker ưu tiên Secret `VACT_OPENAI_API_KEY` nếu đã cấu hình. Tìm đề và quét PDF dùng GPT-4.1 mini qua Responses API, với 25 lượt dùng chung mỗi ngày theo giờ Việt Nam.
+
+**Tìm đề bằng GPT** trả nguồn web có trích dẫn để quản trị viên kiểm tra và lưu vào bộ đề. **Quét PDF bằng GPT** gửi ảnh các trang đã chọn sau khi người dùng xác nhận, xử lý tối đa 30 trang/lần theo nhóm có trang chồng lấn. Đáp án đọc từ PDF được nhập dưới dạng tham khảo. Quản trị viên chọn câu trước khi lưu vào Kho dữ liệu đề thi.

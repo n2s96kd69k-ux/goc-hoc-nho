@@ -63,8 +63,8 @@ function editMath(node) {
   paint();
 }
 
-export function editExam(root, store, current, after) {
-  const row = current || {};
+export function editExam(root, store, current, after, seed = {}) {
+  const row = current || seed;
   const node = dialog(root, current ? 'Sửa bộ đề' : 'Tạo bộ đề', form(
     field('title','Tên bộ đề',row.title,{required:true,max:160}) + field('exam_type','Loại kỳ thi',row.exam_type) +
     field('exam_year','Năm thi',row.exam_year,{max:12}) + field('session','Đợt thi',row.session) +

@@ -5,6 +5,7 @@ import {duplicates, filters, levels, splits, taxonomy, verification} from './mod
 import {researchStore} from './store.js';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js';
 import {jsonImport, pdfImport} from './import-ui.js';
+import {bankAiPdf,bankAiSearch,bankAiSettings} from './bank-ai.js';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 
 const researchSteps = [
@@ -76,7 +77,9 @@ export function mountResearch(root, alive, standalone = false) {
     content.innerHTML = '<div class="research-cards" data-stats aria-live="polite"></div>' +
       '<details class="research-panel"><summary>Thống kê theo môn, chuyên đề và nguồn</summary><div data-breakdown></div></details>' +
       '<section class="research-panel"><div class="research-bar"><h2>Bộ đề thi</h2>' +
-      actions(button('Tạo bộ đề','new-exam'),button('Nhập JSON','json'),button('Chuyên đề','categories'),button('Thùng rác bộ đề','exam-trash','aria-pressed="false"')) +
+      actions(button('Tạo bộ đề','new-exam'),button('Nhập JSON','json'),button('Tìm đề bằng GPT','gpt-search'),
+        button('Quét PDF bằng GPT','gpt-pdf'),button('Cấu hình GPT','gpt-settings'),button('Chuyên đề','categories'),
+        button('Thùng rác bộ đề','exam-trash','aria-pressed="false"')) +
       '</div><div data-exams aria-live="polite"></div></section>' +
       '<section class="research-panel"><div data-exam-details></div><div class="research-bar"><h2>Câu hỏi</h2>' +
       actions(button('Xuất câu đã chọn','export'),button('Nghiên cứu các câu đã chọn','research-selected'),button('Phân loại câu đã chọn','bulk'),button('Thùng rác câu hỏi','question-trash','aria-pressed="false"')) +
@@ -304,6 +307,9 @@ export function mountResearch(root, alive, standalone = false) {
     'categories':() => collectionDialog('categories'),
     'groups':() => collectionDialog('groups'),
     'json':() => jsonImport(dialogs,store,exam,choose),
+    'gpt-settings':() => bankAiSettings(dialogs),
+    'gpt-search':() => bankAiSearch(dialogs,source=>editExam(dialogs,store,null,choose,source)),
+    'gpt-pdf':() => bankAiPdf(dialogs,store,exam,choose),
     'pdf':() => pdfImport(dialogs,store,exam,update),
     'add-question':() => editQuestion(dialogs,store,exam,null,update),
     'view':row => viewQuestion(dialogs,store,row),

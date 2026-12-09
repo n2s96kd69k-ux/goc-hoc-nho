@@ -12,6 +12,7 @@ import {setDoc, doc, getDocs, collection} from 'firebase/firestore';
 import {createPackage, envelope, REPORT} from '../js/research/phase3/protocol.mjs';
 import {settings, reportFor} from './research-phase3-fixture.mjs';
 import worker from '../worker/worker.js';
+import {OWNER_UID} from '../worker/economy.mjs';
 
 const root = resolve(fileURLToPath(new URL('..',import.meta.url)));
 const projectId = 'demo-goc-hoc-nho';
@@ -22,19 +23,47 @@ const {privateKey}=generateKeyPairSync('rsa',{modulusLength:2048});
 const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web',
   FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:projectId,client_email:'research-ui@fixture.test',
     private_key:privateKey.export({type:'pkcs8',format:'pem'})})};
+const bankKey='test-openai-key-for-ui';
+const bankCalls=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
   const uri=new URL(url);
   if(uri.hostname===host&&uri.port===port)return originalFetch(url,options);
   if(uri.hostname==='identitytoolkit.googleapis.com')return Response.json({users:[{localId:JSON.parse(options.body).idToken}]});
   if(uri.hostname==='oauth2.googleapis.com')return Response.json({access_token:'test-oauth',expires_in:3600});
-  assert.equal(uri.hostname,'firestore.googleapis.com','The validation API should only call Firebase');
+  if (uri.href==='https://api.openai.com/v1/responses') {
+    const input=JSON.parse(options.body);
+    assert.equal(options.headers.Authorization,'Bearer '+bankKey);
+    assert.equal(input.store,false);
+    bankCalls.push(input);
+    const firstPage=Number(input.input?.[0]?.content?.[1]?.text?.split(' ').at(-1));
+    const payload=input.tools ? {
+      text:'Nguồn đề thật trong fixture',
+      annotations:[{type:'url_citation',url:'https://exam.example/de-vact.pdf',title:'Đề V-ACT mẫu'},
+        {type:'url_citation',url:'https://exam.example/de-vact.pdf',title:'Bản trùng'}],
+    } : {text:JSON.stringify({questions:[
+      ...(firstPage===1 ? [{
+        source_page:1,question_number:'8',question_type:'choice',question_text:'GPT chép câu hỏi từ trang một',
+        question_latex:'2+3',shared_context:'Dữ kiện của đề scan',table_text:'',options:{A:'4',B:'5',C:'',D:''},
+        correct_answer:'B',review_note:'',
+      },{
+        source_page:1,question_number:'9',question_type:'fill',question_text:'Câu có hình mờ',
+        question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},
+        correct_answer:'',review_note:'Cần kiểm tra hình gốc.',
+      }] : []),
+      {source_page:3,question_number:'10',question_type:'fill',question_text:'Câu bắt đầu ở trang chồng lấn',
+        question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:''},
+    ],warnings:[]})};
+    return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',...payload}]}]});
+  }
+  assert.equal(uri.hostname,'firestore.googleapis.com','Unexpected upstream');
   return originalFetch('http://'+host+':'+port+uri.pathname,{...options,headers:{...options.headers,Authorization:'Bearer owner'}});
 };
 await env.clearFirestore();
 await env.withSecurityRulesDisabled(async ctx => {
   await setDoc(doc(ctx.firestore(),'users','research-ui-admin'),{role:'admin'});
   await setDoc(doc(ctx.firestore(),'users','research-ui-member'),{role:'member'});
+  await setDoc(doc(ctx.firestore(),'users',OWNER_UID),{role:'admin'});
 });
 const mime = {'.js':'text/javascript','.mjs':'text/javascript','.css':'text/css','.html':'text/html','.wasm':'application/wasm','.svg':'image/svg+xml'};
 const server = createServer(async (request,response) => {
@@ -68,13 +97,14 @@ function fixture(role) {
     'export const friendlyAuthError=error=>error.message;',
   ].join('\n');
 }
-function pdfFixture() {
+function pdfFixture(count=1) {
   const stream='BT /F1 18 Tf 40 270 Td (Tinh 2 + 3) Tj ET';
+  const kids=Array.from({length:count},(_,index)=>(index+5)+' 0 R');
   const objects=[
-    '<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 320] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids ['+kids.join(' ')+'] /Count '+count+' >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream',
+    ...kids.map(()=> '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 320] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>'),
   ];
   let source='%PDF-1.4\n';
   const offsets=objects.map((body,index)=>{
@@ -82,8 +112,9 @@ function pdfFixture() {
     source+=(index+1)+' 0 obj\n'+body+'\nendobj\n';
     return offset;
   });
-  return Buffer.from(source+'xref\n0 6\n0000000000 65535 f \n'+offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')+
-    'trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n'+source.length+'\n%%EOF\n');
+  const size=objects.length+1;
+  return Buffer.from(source+'xref\n0 '+size+'\n0000000000 65535 f \n'+offsets.map(offset=>String(offset).padStart(10,'0')+' 00000 n \n').join('')+
+    'trailer\n<< /Size '+size+' /Root 1 0 R >>\nstartxref\n'+source.length+'\n%%EOF\n');
 }
 await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
 const address = 'http://127.0.0.1:'+server.address().port;
@@ -104,6 +135,17 @@ async function open(role) {
     }),workerEnv);
     return route.fulfill({status:response.status,contentType:'application/json',headers,body:await response.text()});
   });
+  await page.route('**/api/research/bank-ai**',async route=>{
+    const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
+      'Access-Control-Allow-Methods':'GET, POST, OPTIONS'};
+    const method=route.request().method();
+    if(method==='OPTIONS')return route.fulfill({status:204,headers});
+    const response=await worker.fetch(new Request(route.request().url(),{
+      method,headers:{Authorization:'Bearer research-ui-'+role,Origin:'https://gochocnho.id.vn','Content-Type':'application/json'},
+      body:route.request().postData() || undefined,
+    }),workerEnv);
+    return route.fulfill({status:response.status,contentType:'application/json',headers,body:await response.text()});
+  });
   page.on('pageerror',error=>console.error('Browser:',error.message));
   page.on('requestfailed',request=>{
     if (!request.url().includes('channel') && request.failure()?.errorText !== 'net::ERR_ABORTED') console.error('Request failed:',request.url(),request.failure()?.errorText);
@@ -119,6 +161,9 @@ try {
   const notice = text => page.getByText(text,{exact:true}).last().waitFor();
   const activeDialogs = () => page.locator('dialog[open]');
   await page.getByRole('heading',{name:'Nghiên Cứu',exact:true}).waitFor();
+  for (const name of ['Cấu hình GPT','Tìm đề bằng GPT','Quét PDF bằng GPT']) {
+    await page.getByRole('button',{name,exact:true}).waitFor({timeout:4000});
+  }
   await click('Tạo bộ đề');
   await activeDialogs().last().getByLabel('Tên bộ đề').fill('Đề nghiên cứu giao diện');
   await click('Lưu bộ đề',activeDialogs().last());
@@ -371,6 +416,76 @@ try {
   await click('Bước 4 — Trung tâm kiểm định');
   await page.locator('.research-validation progress').first().waitFor();
   assert.ok(await page.evaluate(()=> document.documentElement.scrollWidth<=innerWidth));
+  await click('Bước 1 — Kho dữ liệu đề thi');
+  await page.setViewportSize({width:1280,height:900});
+  await click('Cấu hình GPT');
+  const config=page.getByRole('dialog',{name:'Cấu hình GPT'});
+  await config.getByText(/Chưa có khóa OpenAI/).waitFor();
+  await click('Đóng',config);
+  const savedKey=await worker.fetch(new Request('https://worker/api/vact/ai-settings',{
+    method:'POST',headers:{Authorization:'Bearer '+OWNER_UID,'Content-Type':'application/json'},
+    body:JSON.stringify({action:'save-key',provider:'openai',apiKey:bankKey}),
+  }),workerEnv);
+  assert.equal(savedKey.status,200);
+  assert.ok(!(await savedKey.text()).includes(bankKey));
+  await click('Cấu hình GPT');
+  await config.getByText(/Đã có khóa OpenAI/).waitFor();
+  assert.ok(!(await config.innerText()).includes(bankKey));
+  await click('Đóng',config);
+
+  await click('Tìm đề bằng GPT');
+  const search=page.getByRole('dialog',{name:'Tìm đề bằng GPT'});
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('Đề thi thử V-ACT có đáp án');
+  await click('Tìm nguồn đề',search);
+  const foundLink=search.getByRole('link',{name:'Mở nguồn'});
+  await foundLink.waitFor();
+  assert.equal(await foundLink.count(),1);
+  assert.equal(await foundLink.getAttribute('href'),'https://exam.example/de-vact.pdf');
+  assert.equal(bankCalls[0].tools[0].type,'web_search');
+  await click('Tạo bộ đề từ nguồn này',search);
+  const found=page.getByRole('dialog',{name:'Tạo bộ đề'});
+  assert.equal(await found.getByLabel('Đường dẫn nguồn').inputValue(),'https://exam.example/de-vact.pdf');
+  await click('Đóng',found);
+
+  const allExams=page.getByRole('button',{name:'Xem mọi bộ đề',exact:true});
+  if(await allExams.count())await allExams.click();
+  await click('Quét PDF bằng GPT');
+  const gpt=page.getByRole('dialog',{name:'Quét PDF bằng GPT',exact:true});
+  await gpt.locator('input[type=file]').setInputFiles({name:'de-gpt.pdf',mimeType:'application/pdf',buffer:pdfFixture(4)});
+  await gpt.getByRole('checkbox').check();
+  await click('Quét các trang đã chọn',gpt);
+  await gpt.getByText('3 câu để duyệt',{exact:true}).waitFor();
+  assert.equal(await gpt.getByRole('checkbox',{name:/Câu 10/}).count(),1);
+  assert.equal(await gpt.getByRole('checkbox',{name:/Câu 9/}).isChecked(),false);
+  assert.match(bankCalls[1].input[0].content[2].image_url,/^data:image\/jpeg;base64,/);
+  assert.equal(bankCalls[2].input[0].content[1].text,'Trang PDF 3');
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const before=await getDocs(collection(ctx.firestore(),'research','phase1','questions'));
+    assert.ok(!before.docs.some(row=>row.data().question_number==='8'));
+  });
+  await click('Nhập các câu đã chọn',gpt);
+  await notice('Đã nhập 2 câu từ PDF.');
+  await notice('Câu 8 · GPT chép câu hỏi từ trang một');
+  await page.reload();
+  await notice('de-gpt');
+  await click('Mở bộ đề',page.locator('[data-exams] li').filter({hasText:'de-gpt'}));
+  await notice('Câu 8 · GPT chép câu hỏi từ trang một');
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    const questions=await getDocs(collection(db,'research','phase1','questions'));
+    const question=questions.docs.find(row=>row.data().question_number==='8').data();
+    assert.equal(question.verification_status,'reference');
+    assert.equal(question.source_page,'1');
+    assert.equal(question.attachments.length,1);
+    assert.ok(!questions.docs.some(row=>row.data().question_number==='9'));
+    const exams=await getDocs(collection(db,'research','phase1','exam_sets'));
+    assert.deepEqual(exams.docs.find(row=>row.id===question.exam_id).data().attachments,question.attachments);
+  });
+  const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{
+    Authorization:'Bearer research-ui-member',
+  }}),workerEnv);
+  assert.equal(blocked.status,403);
+  console.log('PASS: phase 1 GPT finds cited sources and imports selected PDF questions into the real emulator');
   const member=await open('member');
   await member.waitForURL(address+'/#/');
   assert.equal(await member.locator('.research-shell').count(),0);
