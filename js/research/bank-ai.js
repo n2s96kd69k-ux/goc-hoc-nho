@@ -11,7 +11,7 @@ const errors = {
   'bank-ai-disabled':'Chưa có khóa cho tác vụ này. Chủ hệ thống có thể thêm ở Quản lý → API AI.',
   'bank-ai-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp quét PDF để kiểm tra và xác nhận nơi nhận ảnh.',
   'bank-ai-search-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp tìm đề để xem cấu hình mới.',
-  'bank-ai-search-inactive':'Chọn và áp dụng nhà cung cấp ở Quản lý → API AI để tìm đề.',
+  'bank-ai-search-inactive':'Chọn nhà cung cấp tìm đề trong Quản lý → API AI → API dùng trong Nghiên Cứu.',
   'bank-ai-search-unsupported':'Chọn TeamSoclo / GPT hoặc ChatGPT / OpenAI ở Quản lý → API AI để tìm đề web.',
   'ai-config-key':'Worker chưa mở được khóa API đã lưu.',
   'bank-ai-key':'Nhà cung cấp từ chối khóa hoặc quyền dùng mô hình.',
@@ -59,7 +59,7 @@ async function bankRequest(action='', payload, signal) {
     }
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
     details.push('Worker ' + response.status,code);
-    if (data?.error === 'bank-ai-provider' && !['v2','v3'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
+    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
     throw Error(errors[code] + ' (' + details.join(' · ') + ')');
   }
   return data.result;
@@ -166,6 +166,7 @@ export function bankAiPdf(root,store,exam,after) {
   scan.disabled = true;
   void bankRequest('',undefined,request.signal).then(config=>{
     if (!node.open) return;
+    if (config.scanProvider === null) throw Error('Chọn nhà cung cấp quét PDF trong Quản lý → API AI → API dùng trong Nghiên Cứu.');
     const provider = config.scanProvider || 'openai';
     providerLabel = provider === 'teamsoclo' ? 'TeamSoclo / GPT' : 'OpenAI';
     if (!(config.scanConfigured ?? config.configured)) throw Error('Chưa có khóa ' + providerLabel + ' để quét PDF. Thêm khóa trong Quản lý → API AI.');

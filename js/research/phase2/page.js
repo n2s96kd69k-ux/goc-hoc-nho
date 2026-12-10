@@ -1,7 +1,7 @@
 import {getAccountAccess,getCurrentUser} from '../../cloud.js';
 import {escapeHtml as esc} from '../../utils.js';
 import {block,button,dialog,download,field,renderMath,saveButton,saveJson,status,submit} from '../ui.js';
-import {phase2Store} from './store.js?v=runtime';
+import {phase2Store} from './store.js?v=research-routes';
 import {researchStore} from '../store.js';
 import {showAssets} from '../editors.js';
 import {formatNumber,researchIcon,researchMetrics,researchRoles} from '../layouts.js?v=runtime';
@@ -12,7 +12,7 @@ const labels={groups:'Phân loại kiến thức',knowledge:'Kho kiến thức n
   review:'Phản biện nghiên cứu'};
 const menu=[
   ['groups','layers','Quản lý nhóm dạng bài'],
-  ['tasks','task','Tạo và quản lý phiên Claude hoặc nhập thủ công'],
+  ['tasks','task','Tạo và quản lý phiên AI hoặc nhập thủ công'],
   ['knowledge','book','Công thức, định nghĩa, lý thuyết'],
   ['methods','idea','Phương pháp chuẩn và giải nhanh'],
   ['review','shield','Kiểm tra tính hợp lệ'],
@@ -29,8 +29,12 @@ const dollar=value=>value==null?'Chưa có số liệu':Number(value).toFixed(6)
 const apiRoot='https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/';
 const errors={'provider-busy':'Nhà cung cấp đang xử lý một phiên.','budget-exceeded':'Đã đạt giới hạn ngân sách hoặc số phiên.',
   'invalid-stage':'Nhiệm vụ đã đổi trạng thái hoặc mô hình.','invalid-sources':'Câu nguồn đã đổi phiên bản hoặc rời tập Research.',
-  'provider-configuration':'Claude chưa sẵn sàng. Chủ hệ thống có thể kiểm tra trong Quản lý → API AI.',
-  'ai-config-key':'Worker chưa mở được khóa Claude đã lưu trong Quản lý → API AI.'};
+  'provider-configuration':'Bước 2 chưa có kết nối. Kiểm tra nhà cung cấp trong Quản lý → API AI.',
+  'provider-pricing':'Thiếu giá của mô hình Bước 2. Kiểm tra trong Quản lý → API AI.',
+  'provider-changed':'Nhà cung cấp Bước 2 đã đổi. Mở lại nhiệm vụ để kiểm tra cấu hình.',
+  'ai-config-key':'Worker chưa mở được khóa đã lưu trong Quản lý → API AI.'};
+const researchProviders={claude:'Claude / Anthropic',openai:'ChatGPT / OpenAI',teamsoclo:'TeamSoclo / GPT'};
+const connectedRoles={researcher:'AI nghiên cứu',independent:'AI giải độc lập',critic:'AI phản biện nghiên cứu'};
 async function api(action,body) {
   const user=getCurrentUser();
   if(!user)throw Error('Phiên đăng nhập đã hết hạn.');
@@ -172,7 +176,7 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       full(actions(button('Dùng câu trong nhóm','group-sources','disabled')))+
       field('objective','Mục tiêu','',{type:'textarea',wide:true,max:1000})+
       field('questions','Mã câu từ một hoặc nhiều bộ đề',valid.map(row=>row.id).join(', '),{type:'textarea',wide:true,max:6000,required:true})+
-      field('mode','Cách chạy','manual',{options:{manual:'Thủ công',claude:'Claude API'}})+
+      field('mode','Cách chạy','manual',{options:{manual:'Thủ công',claude:'API AI'}})+
       field('model','Mô hình từ API AI','',{max:100})+field('budget','Tổng ngân sách USD','0',{type:'number'})+
       field('maxTokens','Token đầu ra mỗi vai trò','1800',{type:'number'})+field('batch','Số câu tối đa mỗi lô','4',{type:'number'})+
       full('<p>Chọn câu thuộc tập Research trong Kho đề thi. Có thể chọn từ nhiều bộ đề rồi bấm “Nghiên cứu các câu đã chọn”.</p>')+
@@ -210,8 +214,8 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       const config=taskForm.elements.mode.value==='claude'?await api('config'):null;
       if (signature()!==original) return;
       if (config) {
-        if(!config.configured)throw Error('Claude chưa sẵn sàng. Chủ hệ thống có thể kiểm tra trong Quản lý → API AI.');
-        modelField.value=config.model;
+        if(!config.configured)throw Error(errors[config.reason]||errors['provider-configuration']);
+        modelField.value=config.taskModel??config.model;
       }
       const data=Object.fromEntries(new FormData(taskForm));
       const snapshot=signature();
@@ -257,8 +261,9 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
     }
     function paint() {
       const role=roles[task.status], pending=pendingResearchRoles(task), result=task.result||{};
+      const roleLabels=task.mode==='manual'?researchRoles:connectedRoles;
       const roleAttr=key=>'data-role="'+key+'"';
-      target.innerHTML='<ol class="research-task-roles" aria-label="Các phiên nghiên cứu">'+Object.entries(researchRoles).map(([key,label])=>
+      target.innerHTML='<ol class="research-task-roles" aria-label="Các phiên nghiên cứu">'+Object.entries(roleLabels).map(([key,label])=>
         '<li'+(key===role?' aria-current="step"':'')+'><strong>'+esc(label)+'</strong><small>'+
         (result[key]?'Đã lưu':pending.includes(key)?'Có thể thực hiện':'Chờ')+'</small></li>').join('')+'</ol>'+
         block('Trạng thái',states[task.status]+(task.paused?' · Tạm dừng':''))+
@@ -275,9 +280,9 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
             button('Xuất gói JSON','json',roleAttr(key)),
             button(key==='independent'?'Xuất prompt giải độc lập':'Xuất prompt','text',roleAttr(key)),
             button('Nhập kết quả JSON','import',roleAttr(key)))+'</section>').join(''):
-            actions(...pending.map(key=>button('Chạy '+researchRoles[key],'paid',roleAttr(key)))))+
+            actions(...pending.map(key=>button('Chạy '+roleLabels[key],'paid',roleAttr(key)))))+
           '<pre class="research-text" data-packet></pre><div data-original-assets class="research-attachments"></div>':'')+
-        Object.entries(result).map(([key,val])=>'<details><summary>'+esc(researchRoles[key])+'</summary>'+
+        Object.entries(result).map(([key,val])=>'<details><summary>'+esc(roleLabels[key])+'</summary>'+
           '<pre class="research-text">'+esc(JSON.stringify(val,null,2))+'</pre></details>').join('')+
         (result.researcher?actions(button('Lưu kiến thức đề xuất','save-knowledge'),
           ...(task.status==='READY_FOR_EXPERIMENT'
@@ -327,10 +332,11 @@ export function mountPhase2(container,dialogs,section,{alive,preselected=[],go})
       },
       paid:async el=>{
         const config=await api('config');
-        if(!config.configured||config.model!==task.model)throw Error('Mô hình của nhiệm vụ chưa sẵn sàng. Kiểm tra nhà cung cấp trong Quản lý → API AI.');
+        if(!config.configured)throw Error(errors[config.reason]||errors['provider-configuration']);
+        if((config.taskModel??config.model)!==task.model)throw Error('Nhiệm vụ dùng mô hình khác. Kiểm tra nhà cung cấp trong Quản lý → API AI.');
         const guess=estimate(await packet(el.dataset.role),Math.min(config.maxTokens,task.maxTokens),config);
-        if(!window.confirm('Cho phép gọi Claude? Ước tính '+dollar(guess.cost)+', ngân sách lô '+dollar(task.budget)+'.'))return;
-        await api('run',{id:task.id,version:task.version,allowPaid:true,role:el.dataset.role});await refresh();
+        if(!window.confirm('Cho phép gọi '+(researchProviders[config.provider]||'AI')+'? Ước tính '+dollar(guess.cost)+', ngân sách lô '+dollar(task.budget)+'.'))return;
+        await api('run',{id:task.id,version:task.version,allowPaid:true,role:el.dataset.role,provider:config.provider});await refresh();
       },
       'save-knowledge':()=>suggested('knowledge'),'save-methods':()=>suggested('methods'),
     },message);

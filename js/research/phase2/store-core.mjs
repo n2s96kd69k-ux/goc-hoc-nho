@@ -50,7 +50,10 @@ export function createPhase2Store(sdk,db,uid) {
       typeof objective!=='string'||bytes(objective)>1000||!['manual','claude'].includes(mode) ||
       !Number.isFinite(budget)||budget<0||budget>100||!Number.isInteger(maxTokens)||maxTokens<256||maxTokens>4000||
       !Number.isInteger(batchSize)||batchSize<1||batchSize>4) throw Error('Thông tin nhiệm vụ không hợp lệ.');
-    if(mode==='claude' && (!/^[A-Za-z0-9._-]{1,100}$/.test(model)||budget<=0)) throw Error('Cần mã mô hình và ngân sách USD.');
+    // Paid tasks retain the stored mode used by existing Firestore rules.
+    if(mode==='claude' && (typeof model!=='string'||model.length>100||!/^(?:(?:openai|teamsoclo)\/)?[A-Za-z0-9._-]+$/.test(model)||budget<=0)) {
+      throw Error('Cần mã mô hình và ngân sách USD.');
+    }
     const originalsNow=await questions([...new Set(ids)].sort());
     const batches=splitBatches(originalsNow,batchSize);
     const created=[];

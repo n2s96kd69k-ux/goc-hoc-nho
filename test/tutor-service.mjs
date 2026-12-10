@@ -180,3 +180,33 @@ test('revocation mid-generation stops the result before it reaches history',asyn
   assert.ok(invoked);
   assert.equal((await result('history',{},'tutor-other')).length,0);
 });
+
+test('Tutor uses the research provider instead of the board provider after its model budget is saved',async()=>{
+  const teamKey='tutor-team-test-key';
+  const saveAi=async fields=>{
+    const response=await worker.fetch(new Request('https://worker/api/vact/ai-settings',{method:'POST',
+      headers:{Authorization:'Bearer '+OWNER_UID,'Content-Type':'application/json'},body:JSON.stringify(fields)}),env);
+    assert.equal(response.status,200);
+    return (await response.json()).result;
+  };
+  await saveAi({action:'save-key',provider:'teamsoclo',apiKey:teamKey,model:'gpt-5.6-luna'});
+  const settings=await saveAi({action:'research-routes',searchProvider:null,scanProvider:null,phase2Provider:null,tutorProvider:'teamsoclo'});
+  assert.equal(settings.active,null);
+  assert.equal(settings.research.tutorProvider,'teamsoclo');
+  assert.equal((await result('capabilities')).connected,false);
+  const {config}=await result('admin',{},'tutor-admin');
+  await result('config',{version:config.version,config:{...config,model:'gpt-5.6-luna'}},OWNER_UID);
+  assert.equal((await result('capabilities')).connected,true);
+  let calls=0;
+  const request={action:'solve',question:{text:'Tính tích phân của hàm chưa cho biểu thức.',source:'TEXT'},engine:'CONNECTED',allowPaid:true};
+  await transactTutor(firestore(env),'tutor-other',request,{env:{...env,VACT_OPENAI_API_KEY:'unrelated-board-key'},
+    clock:()=>new Date(Date.now()+2*86400000),provider:async connection=>{
+      calls++;
+      assert.equal(connection.provider,'teamsoclo');
+      assert.equal(connection.key,teamKey);
+      assert.equal(connection.config.model,'gpt-5.6-luna');
+      return {output:JSON.stringify({explanation:'Cần bổ sung hàm số.',solutionSteps:[],finalAnswer:'',answerLatex:'',answerUnit:'',
+        answerChoice:'',knowledgeVersionIds:[],limitations:[],unresolvedIssues:['Thiếu hàm số'],suggestedNextTopic:''}),inputTokens:10,outputTokens:10};
+    }});
+  assert.equal(calls,1);
+});

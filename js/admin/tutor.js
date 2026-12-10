@@ -50,6 +50,7 @@ export async function renderTutorAdmin(view,alive,owner) {
       '<div><dt>Lượt API hôm nay</dt><dd>'+esc(data.budget.count)+'</dd></div><div><dt>Chi phí đã dùng và đang giữ</dt><dd>'+esc(usd(data.budget.micros))+'</dd></div></dl>'+
       '<details open><summary>Nhà cung cấp, ngân sách và prompt</summary><p>Nhà cung cấp đã chọn '+esc(data.provider||'chưa cấu hình')+
       ' · Prompt '+esc(data.promptVersion)+' · Cấu hình '+esc(config.version)+'</p>'+
+      (data.provider && data.providerReady===false ? '<p>Kiểm tra khóa trong <a href="#/admin?tab=vact-ai">API AI</a>, rồi lưu mô hình và ngân sách cho nhà cung cấp đã chọn.</p>' : '')+
       (owner?form:'<p>Trạng thái kết nối '+(config.connected?'đã cho phép':'đã tắt')+'</p>')+'</details>'+
       '<details open><summary>Chẩn đoán một câu hỏi</summary><form data-diagnose class="research-form">'+
       '<label class="research-wide"><span>Đề bài</span><textarea name="text" required maxlength="6000"></textarea></label>'+

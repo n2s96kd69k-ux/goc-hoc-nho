@@ -5,7 +5,7 @@ import {duplicates, filters, levels, splits, taxonomy, verification} from './mod
 import {researchStore} from './store.js';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js';
 import {jsonImport, pdfImport} from './import-ui.js';
-import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=bank-active-provider';
+import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-routes';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 import {researchIcon,researchMetrics} from './layouts.js';
 
@@ -436,7 +436,7 @@ export function mountResearch(root, alive, standalone = false) {
         const {mountValidation}=await import('./phase4/page.js?v=research-studio');
         if(isCurrent())mountValidation(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else {
-        const {mountPhase2}=await import('./phase2/page.js?v=central-ai');
+        const {mountPhase2}=await import('./phase2/page.js?v=research-routes');
         if(isCurrent())mountPhase2(content,dialogs,next,{alive:isCurrent,preselected:[...selected.values()],go:switchSection});
       }
     } catch(error) {

@@ -222,7 +222,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   const bill = await bankSearch('kiểm tra số dư');
   assert.equal(bill.status,429);
   const billText = await bill.text();
-  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v3',upstreamStatus:429,requestId:'req_abc123'});
+  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v4',upstreamStatus:429,requestId:'req_abc123'});
   assert.ok(!billText.includes(keys.openai));
   const badParams = await bankSearch('kiểm tra cấu hình');
   assert.equal(badParams.status,502);
@@ -238,10 +238,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(docs.get(usage).count,usageBefore+1,'Recovery consumes one application search slot');
   const unreachable = await bankSearch('kiểm tra kết nối');
   assert.equal(unreachable.status,502);
-  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v3'});
+  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v4'});
   const unreadable = await bankSearch('kiểm tra phản hồi');
   assert.equal(unreadable.status,502);
-  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v3',
+  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v4',
    upstreamStatus:200,requestId:'req_abc123'});
   assert.equal((await settings({action:'activate',provider:'grok'})).status,200);
   readable = false;
@@ -368,6 +368,28 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   const inactive = await bankSearch('đề thi thử 2027',undefined,competingOpenAiEnv);
   assert.equal(inactive.status,503);
   assert.equal((await inactive.json()).error,'bank-ai-search-inactive');
+  const routeSelection = {action:'research-routes',searchProvider:'teamsoclo',scanProvider:'openai',
+    phase2Provider:'teamsoclo',tutorProvider:'grok',phase2Rates:{inputRate:2,outputRate:6}};
+  assert.equal((await settings({...routeSelection,searchProvider:'myscript'})).status,400);
+  assert.equal((await settings({...routeSelection,phase2Rates:{inputRate:2,outputRate:-1}})).status,400);
+  const savedRoutes = await settings(routeSelection);
+  assert.equal(savedRoutes.status,200,'Research routes can be configured independently of the board');
+  const summary = (await savedRoutes.json()).result;
+  assert.equal(summary.active,null);
+  assert.equal(summary.research.searchProvider,'teamsoclo');
+  assert.equal(summary.research.scanProvider,'openai');
+  assert.equal(summary.research.phase2Provider,'teamsoclo');
+  assert.equal(summary.research.tutorProvider,'grok');
+  assert.equal((await bankSearch('đề thi thử 2027','teamsoclo')).status,200);
+  const phase2Status = await worker.fetch(new Request('https://worker/api/research/config',{
+   headers:{Authorization:'Bearer '+OWNER_UID},
+  }),env);
+  const phase2 = (await phase2Status.json()).result;
+  assert.equal(phase2.configured,true);
+  assert.equal(phase2.provider,'teamsoclo');
+  assert.equal(phase2.model,'gpt-5.6-luna');
+  assert.equal(phase2.inputRate,2);
+  assert.equal(phase2.outputRate,6);
  } finally {
   global.fetch = original;
  }

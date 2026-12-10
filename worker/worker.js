@@ -729,19 +729,30 @@ async function aiStrokeText(credentials, strokes) {
 }
 
 const aiScanProviders = ['openai','teamsoclo'];
+const aiResearchOptions = {
+  searchProvider:aiScanProviders,scanProvider:aiScanProviders,
+  phase2Provider:['claude','openai','teamsoclo'],tutorProvider:['openai','claude','grok','teamsoclo'],
+};
 const openAiWorkerKey = env => typeof env.VACT_OPENAI_API_KEY === 'string' ? env.VACT_OPENAI_API_KEY.trim() : '';
 const claudeWorkerKey = env => typeof env.RESEARCH_CLAUDE_KEY === 'string' ? env.RESEARCH_CLAUDE_KEY.trim() : '';
 
 function aiResearchRoutes(config,env) {
-  const scanProvider = aiScanProviders.includes(config?.scanProvider) ? config.scanProvider : 'openai';
   const workerOpenAi = Boolean(openAiWorkerKey(env));
-  const configured = provider => Boolean(config?.keys?.[provider] || (provider === 'openai' && workerOpenAi));
+  const configured = provider => Boolean(provider && (config?.keys?.[provider] ||
+    (provider === 'openai' && workerOpenAi) || (provider === 'claude' && claudeWorkerKey(env))));
   const legacyProvider = !Object.hasOwn(config ?? {},'active') && workerOpenAi ? 'openai' : null;
-  const searchProvider = Object.hasOwn(aiProviders,config?.active) ? config.active : legacyProvider;
+  const active = Object.hasOwn(aiProviders,config?.active) ? config.active : null;
+  const select = (field,fallback) => config?.[field] === null || aiResearchOptions[field].includes(config?.[field]) ? config[field] : fallback;
+  const searchProvider = select('searchProvider',active ?? legacyProvider);
+  const scanProvider = select('scanProvider','openai');
+  const phase2Provider = select('phase2Provider','claude');
+  const tutorProvider = select('tutorProvider',workerOpenAi ? 'openai' : active);
   const searchSupported = aiScanProviders.includes(searchProvider);
-  return {searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
-    scanProvider,scanConfigured:configured(scanProvider),
-    claudeConfigured:Boolean(config?.keys?.claude || claudeWorkerKey(env))};
+  return {routingVersion:1,searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
+    scanProvider,scanConfigured:aiScanProviders.includes(scanProvider) && configured(scanProvider),
+    phase2Provider,phase2Configured:aiResearchOptions.phase2Provider.includes(phase2Provider) && configured(phase2Provider),
+    tutorProvider,tutorConfigured:aiResearchOptions.tutorProvider.includes(tutorProvider) && configured(tutorProvider),
+    claudeConfigured:configured('claude'),phase2Rates:config?.phase2Rates ?? null};
 }
 
 async function aiResearchCredential(env,provider,config,{preferSaved=false}={}) {
@@ -761,6 +772,22 @@ async function aiResearchCredential(env,provider,config,{preferSaved=false}={}) 
   return {provider,key,model,url:provider === 'openai' ? 'https://api.openai.com/v1/responses' : aiProviders[provider].url};
 }
 
+function aiTextRequest(provider,key,model,maxTokens,system,prompt) {
+  const headers = {'Content-Type':'application/json'};
+  let body;
+  if (provider === 'claude') {
+    Object.assign(headers,{'x-api-key':key,'anthropic-version':'2023-06-01'});
+    body = {model,max_tokens:maxTokens,system,messages:[{role:'user',content:prompt}]};
+  } else {
+    headers.Authorization = 'Bearer ' + key;
+    body = provider === 'teamsoclo'
+      ? {model,store:false,max_output_tokens:maxTokens,instructions:system,input:prompt}
+      : {model,...(provider === 'openai' ? {max_completion_tokens:maxTokens} : {max_tokens:maxTokens}),
+        messages:[{role:'system',content:system},{role:'user',content:prompt}]};
+  }
+  return {url:aiProviders[provider].url,headers,body:JSON.stringify(body)};
+}
+
 function aiConfigSummary(config, ready, env = {}) {
   const direct = Boolean(openAiWorkerKey(env));
   const configured = Object.fromEntries(Object.keys(aiProviders).map(id => [id, Boolean(config?.keys?.[id])]));
@@ -768,18 +795,36 @@ function aiConfigSummary(config, ready, env = {}) {
   return {ready, active, configured, limits:aiQuota, recognitionManagedByWorker:direct, research:aiResearchRoutes(config,env)};
 }
 
+async function aiSettingsSummary(config,master,env) {
+  const summary = aiConfigSummary(config,Boolean(master),env);
+  if (master && config?.keys?.teamsoclo) {
+    const model = await aiOpen(master,'teamsoclo',config.keys.teamsoclo).then(secret=>JSON.parse(secret)?.[1]).catch(()=>null);
+    if (teamModels.includes(model)) summary.research.teamModel = model;
+  }
+  return summary;
+}
+
 async function aiSettings(request, env, master) {
   if (request.method === 'GET') {
     return {
-      ...aiConfigSummary(await readDocument(env, aiConfigPath), Boolean(master),env),
+      ...await aiSettingsSummary(await readDocument(env, aiConfigPath),master,env),
       keyStatus: openAiWorkerKey(env) ? 'direct-openai' : master ? 'ready' : env.VACT_AI_CONFIG_KEY ? 'invalid' : 'missing',
     };
   }
   if (!master) throw Error('ai-config-key');
   if (request.headers.get('Content-Type') !== 'application/json') throw Error('invalid-request');
-  const {action, provider, apiKey, hmacKey, model} = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
-  if (!['save-key', 'remove-key', 'activate', 'research-scan-provider'].includes(action)) throw Error('invalid-request');
-  if (!Object.hasOwn(aiProviders, provider) && !(action === 'activate' && provider === null)) throw Error('invalid-request');
+  const command = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
+  const {action, provider, apiKey, hmacKey, model, phase2Rates} = command;
+  const routes = action === 'research-routes';
+  if (!['save-key', 'remove-key', 'activate', 'research-scan-provider','research-routes'].includes(action)) throw Error('invalid-request');
+  if (!routes && !Object.hasOwn(aiProviders, provider) && !(action === 'activate' && provider === null)) throw Error('invalid-request');
+  if (routes && Object.entries(aiResearchOptions).some(([field,allowed])=>command[field] !== null && !allowed.includes(command[field]))) {
+    throw Error('invalid-request');
+  }
+  if (routes && phase2Rates !== undefined && (command.phase2Provider !== 'teamsoclo' || !phase2Rates ||
+    ![phase2Rates.inputRate,phase2Rates.outputRate].every(rate=>Number.isFinite(rate) && rate>0 && rate<=1000))) {
+    throw Error('ai-invalid-research-rates');
+  }
   if (action === 'research-scan-provider' && !aiScanProviders.includes(provider)) throw Error('invalid-request');
   const validKey = key => typeof key === 'string' && /^[!-~]{12,512}$/.test(key);
   if (action === 'save-key' && (!validKey(apiKey) || (provider === 'myscript' && !validKey(hmacKey)))) throw Error('ai-invalid-key');
@@ -792,6 +837,17 @@ async function aiSettings(request, env, master) {
   return db.runTransaction(async tx => {
     const config = (await tx.get(ref)).data() || {};
     const keys = {...config.keys};
+    if (routes) {
+      const updated = {...config,...Object.fromEntries(Object.keys(aiResearchOptions).map(field=>[field,command[field]]))};
+      if (phase2Rates !== undefined) {
+        if (!keys.teamsoclo) throw Error('ai-key-missing');
+        const [,model] = JSON.parse(await aiOpen(master,'teamsoclo',keys.teamsoclo));
+        if (!teamModels.includes(model)) throw Error('ai-invalid-model');
+        updated.phase2Rates = {model,inputRate:phase2Rates.inputRate,outputRate:phase2Rates.outputRate};
+      }
+      tx.set(ref,updated);
+      return aiSettingsSummary(updated,master,env);
+    }
     let active = config.active || null;
     let scanProvider = config.scanProvider;
     if (action === 'save-key') keys[provider] = sealed;
@@ -813,7 +869,7 @@ async function aiSettings(request, env, master) {
     }
     const updated = {...config,keys,active,...(scanProvider ? {scanProvider} : {})};
     tx.set(ref, updated);
-    return aiConfigSummary(updated,true,env);
+    return aiSettingsSummary(updated,master,env);
   });
 }
 
@@ -1017,6 +1073,7 @@ function aiReadText(raw) {
 }
 
 const aiErrors = {
+  'ai-invalid-research-rates':400,
   'invalid-request': 400, 'ai-invalid-key': 400, 'ai-key-missing': 400,
   'unauthenticated': 401, 'access-denied': 403, 'owner-required': 403,
   'ai-vision-required': 409, 'ai-exercise-incomplete': 502, 'ai-exercise-format': 502, 'ai-invalid-model': 400, 'ai-model-image': 502, 'ai-invalid-strokes': 400, 'ai-input-changed': 409, 'request-too-large': 413, 'ai-invalid-image': 415, 'ai-account-limit': 429, 'ai-site-limit': 429,
@@ -1267,21 +1324,27 @@ const researchPath='research/phase2/';
 const bankPath='research/phase1/';
 const researchError=code=>Object.assign(new Error(code),{code});
 const nativeEndpoint='https://api.anthropic.com/v1/messages';
-function researchConfig(env,credential) {
+function researchConfig(env,credential,provider=credential?.provider ?? 'claude',phase2Rates) {
   const hasKey=credential===undefined ? Boolean(env.RESEARCH_CLAUDE_KEY?.trim()) : Boolean(credential?.key);
-  const model=env.RESEARCH_CLAUDE_MODEL||credential?.model||'claude-sonnet-4-6';
-  const defaultRates=model==='claude-sonnet-4-6';
+  const claude=provider==='claude';
+  const model=claude ? env.RESEARCH_CLAUDE_MODEL||credential?.model||'claude-sonnet-4-6' : credential?.model ?? '';
+  const taskModel=claude ? model : provider+'/'+model;
+  const supportedRates=provider==='openai' && model==='gpt-4.1-mini' ? {inputRate:0.4,outputRate:1.6}
+    : provider==='teamsoclo' && phase2Rates?.model===model ? phase2Rates : null;
+  const validClaudeURL=!claude || !env.RESEARCH_CLAUDE_BASE_URL || env.RESEARCH_CLAUDE_BASE_URL===nativeEndpoint;
+  const defaultClaude=model==='claude-sonnet-4-6';
   const config={
-    provider:'claude',model,baseURL:env.RESEARCH_CLAUDE_BASE_URL||nativeEndpoint,
-    inputRate:Number(env.RESEARCH_INPUT_USD_PER_MTOK??(defaultRates?3:NaN)),
-    outputRate:Number(env.RESEARCH_OUTPUT_USD_PER_MTOK??(defaultRates?15:NaN)),
+    provider,model,taskModel,
+    inputRate:Number(claude ? env.RESEARCH_INPUT_USD_PER_MTOK??(defaultClaude?3:NaN) : supportedRates?.inputRate),
+    outputRate:Number(claude ? env.RESEARCH_OUTPUT_USD_PER_MTOK??(defaultClaude?15:NaN) : supportedRates?.outputRate),
     maxTokens:Math.min(4000,Math.max(256,Number(env.RESEARCH_MAX_TOKENS)||1800)),
     timeout:Math.min(25000,Math.max(2000,Number(env.RESEARCH_TIMEOUT_MS)||18000)),
     maxConcurrent:1,retry:0,
   };
-  if(!hasKey || config.baseURL!==nativeEndpoint ||
-    !/^[A-Za-z0-9._-]{1,100}$/.test(config.model) || !Number.isFinite(config.inputRate) || config.inputRate<=0 ||
-    !Number.isFinite(config.outputRate) || config.outputRate<=0) return {configured:false,provider:'claude'};
+  if(!hasKey || !validClaudeURL || !/^[A-Za-z0-9._-]{1,100}$/.test(model) || taskModel.length>100) return {configured:false,provider};
+  if(![config.inputRate,config.outputRate].every(rate=>Number.isFinite(rate) && rate>0)) {
+    return {configured:false,provider,model,reason:'provider-pricing'};
+  }
   return {configured:true,...config};
 }
 const mockResearchProvider=outputs=>async role=>{
@@ -1290,22 +1353,33 @@ const mockResearchProvider=outputs=>async role=>{
   return {value:validateResult(role,result),input:100,output:80};
 };
 function claudeResearchProvider(config,key,fetcher=fetch) {
-  if(config.baseURL!==nativeEndpoint) throw researchError('provider-configuration');
+  if(config.baseURL && config.baseURL!==nativeEndpoint) throw researchError('provider-configuration');
+  return researchTextProvider({...config,provider:'claude'},key,fetcher);
+}
+
+function researchTextProvider(config,key,fetcher=fetch) {
   return async (role,prompt,maxTokens)=>{
     const controller=new AbortController();
     const timer=setTimeout(()=>controller.abort(),config.timeout);
     try {
-      const response=await fetcher(nativeEndpoint,{
-        method:'POST',redirect:'error',signal:controller.signal,
-        headers:{'x-api-key':key,'anthropic-version':'2023-06-01','Content-Type':'application/json'},
-        body:JSON.stringify({model:config.model,max_tokens:maxTokens,system:prompt.system,messages:[{role:'user',content:prompt.text}]}),
+      const {url,headers,body:payload}=aiTextRequest(config.provider,key,config.model,maxTokens,prompt.system,prompt.text);
+      const response=await fetcher(url,{
+        method:'POST',redirect:'error',signal:controller.signal,headers,body:payload,
       });
       if(!response.ok)throw researchError('provider-error');
       const body=await researchBody(response,120000);
-      if(!Array.isArray(body.content))throw researchError('invalid-provider-result');
-      const completion=body.content.filter(part=>part.type==='text').map(part=>part.text).join('');
-      const input=body.usage?.input_tokens,output=body.usage?.output_tokens;
-      if(!Number.isSafeInteger(input)||input<0||!Number.isSafeInteger(output)||output<0)throw researchError('missing-provider-usage');
+      const team=Array.isArray(body.output) ? body.output.filter(item=>item?.type==='message' && (!item.role || item.role==='assistant'))
+        .flatMap(item=>Array.isArray(item.content)?item.content:[]).filter(part=>part?.type==='output_text').map(part=>part.text).join('') : '';
+      const completion=config.provider==='claude' ? body.content?.filter?.(part=>part?.type==='text').map(part=>part.text).join('')
+        : config.provider==='teamsoclo' ? team||body.output_text : body.choices?.[0]?.message?.content;
+      const limited=body.status==='incomplete'||body.stop_reason==='max_tokens'||body.choices?.[0]?.finish_reason==='length';
+      const input=body.usage?.input_tokens??body.usage?.prompt_tokens;
+      const output=body.usage?.output_tokens??body.usage?.completion_tokens;
+      const validUsage=Number.isSafeInteger(input)&&input>=0&&Number.isSafeInteger(output)&&output>=0;
+      if(typeof completion!=='string'||limited||body.error) {
+        throw Object.assign(researchError('invalid-provider-result'),validUsage?{input,output}:{});
+      }
+      if(!validUsage)throw researchError('missing-provider-usage');
       try {return {value:validateResult(role,JSON.parse(completion)),input,output};}
       catch {throw Object.assign(researchError('invalid-provider-result'),{input,output});}
     } catch(error) {
@@ -1366,7 +1440,7 @@ async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Dat
   const held=await db.runTransaction(async tx=>{
     const task=await getTask(tx,taskRef), state=await getTask(tx,gate);
     const role=requestedRole||roles[task?.status];
-    if(!task||task.version!==expectedVersion||!pendingResearchRoles(task).includes(role)||task.mode!=='claude'||task.model!==config.model||
+    if(!task||task.version!==expectedVersion||!pendingResearchRoles(task).includes(role)||task.mode!=='claude'||task.model!==(config.taskModel??config.model)||
       task.promptVersion!==promptVersion)throw researchError('invalid-stage');
     if(state?.until>now())throw researchError('provider-busy');
     if(!Array.isArray(task.sources)||task.sources.length===0||task.sources.length>4)throw researchError('invalid-sources');
@@ -1382,7 +1456,7 @@ async function executeResearch(db,uid,id,expectedVersion,config,provider,now=Dat
     const classification=new Map((task.classification||[]).map(item=>[item.id,item]));
     const sources=originals.map(row=>({...row,classification:classification.get(row.id)||row.classification}));
     const prompt=promptFor(role,sources,task.result,task.objective);
-    const key=await requestKey({promptVersion,model:config.model,role,prompt});
+    const key=await requestKey({promptVersion,model:config.taskModel??config.model,role,prompt});
     const cacheRef=db.doc(researchPath+'provider_cache/'+key);
     const existing=await getTask(tx,cacheRef);
     if(existing) {
@@ -1437,18 +1511,22 @@ async function handleResearch(request,env,path,reply) {
     if(!account||account.status==='banned'||(uid!==OWNER_UID&&account.role!=='admin'))throw researchError('admin-required');
     const diagnostics=path==='/api/research/config'&&request.method==='GET';
     if(!diagnostics&&(path!=='/api/research/run'||request.method!=='POST'))return reply({error:'not-found'},404);
-    const credential=await aiResearchCredential(env,'claude');
-    const config=researchConfig(env,credential);
+    const settings=await readDocument(env,aiConfigPath);
+    const route=aiResearchRoutes(settings,env);
+    const credential=route.phase2Configured ? await aiResearchCredential(env,route.phase2Provider,settings,{preferSaved:true}) : null;
+    const config=researchConfig(env,credential,route.phase2Provider,route.phase2Rates);
     if(diagnostics)return reply({ok:true,result:config});
-    if(!config.configured)throw researchError('provider-configuration');
+    if(!config.configured)throw researchError(config.reason||'provider-configuration');
     const body=await researchBody(request,4096);
     if(!body?.allowPaid||!(/^[a-f0-9]{64}$/).test(body.id)||!Number.isSafeInteger(body.version))throw researchError('invalid-request');
-    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,claudeResearchProvider(config,credential.key),Date.now,body.role);
+    if(body.provider!==undefined&&body.provider!==config.provider)throw researchError('provider-changed');
+    const result=await executeResearch(firestore(env),uid,body.id,body.version,config,researchTextProvider(config,credential.key),Date.now,body.role);
     return reply({ok:true,result});
   } catch(error) {
     const code=error.code||(['unauthenticated','configuration-error','database-error','ai-config-key','service-auth-failed'].includes(error.message)?error.message:'research-error');
     return reply({ok:false,error:code},code==='unauthenticated'?401:code==='admin-required'?403:
-      ['provider-configuration','configuration-error','database-error','ai-config-key','service-auth-failed'].includes(code)?503:400);
+      code==='provider-changed'?409:
+      ['provider-configuration','provider-pricing','configuration-error','database-error','ai-config-key','service-auth-failed'].includes(code)?503:400);
   }
 }
 
@@ -1653,13 +1731,14 @@ async function handleResearchBankAi(request,env,path,reply) {
     const pages = scanning ? bankAiScanPages(input) : [];
     if (!scanning && (query.length < 4 || query.length > 300)) throw Error('invalid-request');
     const provider = scanning ? routes.scanProvider : routes.searchProvider;
+    if (scanning && provider === null) throw Error('bank-ai-disabled');
     if (scanning && (input.provider ?? 'openai') !== provider) throw Error('bank-ai-provider-changed');
     if (!scanning) {
       if (input.provider !== undefined && input.provider !== provider) throw Error('bank-ai-search-provider-changed');
       if (!provider) throw Error('bank-ai-search-inactive');
       if (!routes.searchSupported) throw Error('bank-ai-search-unsupported');
     }
-    const credential = await aiResearchCredential(env,provider,config,{preferSaved:!scanning});
+    const credential = await aiResearchCredential(env,provider,config,{preferSaved:true});
     if (!credential) throw Error('bank-ai-disabled');
     await bankAiReserve(env);
     const result = scanning ? await bankAiScan(credential,pages,input.through) : {sources:await bankAiSearch(credential,query)};
@@ -1668,7 +1747,7 @@ async function handleResearchBankAi(request,env,path,reply) {
     const code = error.code || error.message;
     const known = Object.hasOwn(bankAiErrors,code);
     const {upstreamStatus,requestId} = error;
-    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v3',
+    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v4',
       ...(upstreamStatus && {upstreamStatus}),...(requestId && {requestId})},known?bankAiErrors[code]:502);
   }
 }
@@ -3868,8 +3947,12 @@ const tutorKeyPattern=/^[A-Za-z0-9_-]{1,120}$/;
 const tutorFeedbackTypes=['WRONG_ANSWER','WRONG_TYPE','WRONG_METHOD','WRONG_CONDITION','SOURCE_ISSUE','REASONING','OCR','VERIFIER','OTHER'];
 const tutorConfigDefault={version:1,connected:false,model:'',limit:5,maxTokens:1000,timeoutMs:18000,
   dailyCalls:10,dailyMicros:0,inputRate:0,outputRate:0,promptNote:''};
-const tutorProviderEndpoints={openai:'https://api.openai.com/v1/chat/completions',claude:'https://api.anthropic.com/v1/messages',
-  grok:'https://api.x.ai/v1/chat/completions',teamsoclo:'https://gpt.teamsoclo.site/v1/responses'};
+function tutorRoute(settings,env,config) {
+  const {tutorProvider,tutorConfigured}=aiResearchRoutes(settings,env);
+  const legacyProvider=env.VACT_OPENAI_API_KEY?.trim()?'openai':settings?.active;
+  const modelProvider=config.provider??legacyProvider;
+  return {provider:tutorProvider,ready:tutorConfigured && tutorProvider===modelProvider};
+}
 
 function tutorFail(code,status=400) {
   throw Object.assign(Error(code),{tutorHttp:status});
@@ -3932,28 +4015,15 @@ function tutorEraseAnswer(result) {
   return {...result,finalAnswer:'',answerLatex:'',answerChoice:'',answerUnit:'',verificationPayload:null};
 }
 
-/** Adapter for a text-only answer using the provider already selected for V-ACT. */
+/** Adapter for a text-only answer using the provider assigned to Tutor. */
 async function tutorConnectedProvider(connection,packet) {
   const {provider,key,config}=connection;
   const {model,maxTokens,timeoutMs}=config;
   const prompt=String(packet.context??packet.prompt);
-  const headers={'Content-Type':'application/json'};
-  let body;
-  if(provider==='claude') {
-    Object.assign(headers,{'x-api-key':key,'anthropic-version':'2023-06-01'});
-    body={model,max_tokens:maxTokens,system:packet.system,messages:[{role:'user',content:prompt}]};
-  } else {
-    headers.Authorization='Bearer '+key;
-    if(provider==='teamsoclo') {
-      body={model,store:false,max_output_tokens:maxTokens,instructions:packet.system,input:prompt};
-    } else {
-      body={model,...(provider==='openai'?{max_completion_tokens:maxTokens}:{max_tokens:maxTokens}),
-        messages:[{role:'system',content:packet.system},{role:'user',content:prompt}]};
-    }
-  }
+  const {url,headers,body}=aiTextRequest(provider,key,model,maxTokens,packet.system,prompt);
   let data;
   try {
-    const response=await fetch(tutorProviderEndpoints[provider],{method:'POST',headers,body:JSON.stringify(body),
+    const response=await fetch(url,{method:'POST',headers,body,
       redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
     if(!response.ok)tutorFail('tutor-provider-unavailable',503);
     data=await response.json();
@@ -4089,13 +4159,11 @@ async function transactTutor(db,uid,command,{env={},provider=tutorConnectedProvi
       const reservation=await db.runTransaction(async tx=>{
         const {config:current,read,knowledge}=await session(tx);
         if(!current.connected||config.version!==current.version||await affected(base,knowledge,releases))tutorFail('tutor-refresh',409);
-        const existing=await read('vactAi/config');
-        const providerName=env.VACT_OPENAI_API_KEY?'openai':existing?.active;
-        if(!Object.hasOwn(tutorProviderEndpoints,providerName))tutorFail('tutor-connected-disabled',403);
-        const master=env.VACT_OPENAI_API_KEY?null:await aiMasterKey(env);
-        const secret=env.VACT_OPENAI_API_KEY||(master&&existing?.keys?.[providerName]&&await aiOpen(master,providerName,existing.keys[providerName]));
-        if(!secret)tutorFail('tutor-connected-disabled',403);
-        const providerKey=providerName==='teamsoclo'?JSON.parse(secret)[0]:secret;
+        const existing=await read(aiConfigPath);
+        const route=tutorRoute(existing,env,current);
+        if(!route.ready)tutorFail('tutor-connected-disabled',403);
+        const credential=await aiResearchCredential(env,route.provider,existing,{preferSaved:Object.hasOwn(existing??{},'tutorProvider')});
+        if(!credential)tutorFail('tutor-connected-disabled',403);
         const usagePath=tutorControl+'/budget/'+day;
         const userUsagePath=userPath+'/tutorPrivate/connected';
         const [site,user]=await Promise.all([read(usagePath),read(userUsagePath)]);
@@ -4109,7 +4177,7 @@ async function transactTutor(db,uid,command,{env={},provider=tutorConnectedProvi
         const until=at+current.timeoutMs+20000;
         tx.set(db.doc(usagePath),{day,count:(site?.count||0)+1,micros:(site?.micros||0)+estimate,active:{...active,[responseId]:until}});
         tx.set(db.doc(userUsagePath),{day,count:(user?.day===day?user.count:0)+1,until,lease:responseId});
-        return {provider:providerName,key:providerKey,config:current,estimate,usagePath,userUsagePath,inputBytes};
+        return {provider:route.provider,key:credential.key,config:current,estimate,usagePath,userUsagePath,inputBytes};
       });
       let providerFailed=false;
       try {
@@ -4168,9 +4236,8 @@ async function transactTutor(db,uid,command,{env={},provider=tutorConnectedProvi
   return db.runTransaction(async tx=>{
     const {admin,requireAdmin,config,read,lesson,knowledge}=await session(tx);
     if(action==='capabilities') {
-      const existing=await read('vactAi/config');
-      const active=env.VACT_OPENAI_API_KEY?'openai':existing?.active;
-      return {admin,connected:config.connected&&Object.hasOwn(tutorProviderEndpoints,active),model:config.connected?config.model:'',
+      const route=tutorRoute(await read(aiConfigPath),env,config);
+      return {admin,connected:config.connected&&route.ready,model:config.connected?config.model:'',
         estimatedOutputTokenLimit:config.maxTokens};
     }
     if(action==='history') {
@@ -4193,12 +4260,13 @@ async function transactTutor(db,uid,command,{env={},provider=tutorConnectedProvi
       const [events,gaps,feedback,budget,registry,providerConfig]=await Promise.all([
         tx.list(db.doc(eventPath),{limit:100,orderField:'at',descending:true}),
         tx.list(db.doc(tutorControl+'/gaps'),{limit:100,orderField:'at',descending:true}),
-        tx.list(db.doc(tutorControl+'/feedback'),{limit:100}),read(tutorControl+'/budget/'+day),catalog(tx,knowledge),read('vactAi/config'),
+        tx.list(db.doc(tutorControl+'/feedback'),{limit:100}),read(tutorControl+'/budget/'+day),catalog(tx,knowledge),read(aiConfigPath),
       ]);
+      const route=tutorRoute(providerConfig,env,config);
       return {config,promptVersion:tutorPromptVersion,registryCount:registry.length,
         events:events.map(row=>row.data),gaps:gaps.map(row=>row.data),feedback:feedback.map(row=>row.data),
         budget:{day,count:budget?.count||0,micros:budget?.micros||0},
-        provider:env.VACT_OPENAI_API_KEY?'openai':providerConfig?.active||''};
+        provider:route.provider||'',providerReady:route.ready};
     }
     if(action==='benchmark') {
       requireAdmin();
@@ -4230,7 +4298,8 @@ async function transactTutor(db,uid,command,{env={},provider=tutorConnectedProvi
       if(!input||typeof input.connected!=='boolean')tutorFail('tutor-invalid-config');
       const model=tutorCommandText(input.model??'',100);
       if(model&&!/^[A-Za-z0-9._/-]+$/.test(model))tutorFail('tutor-invalid-config');
-      const next={version:config.version+1,connected:input.connected,model,
+      const {tutorProvider:provider}=aiResearchRoutes(await read(aiConfigPath),env);
+      const next={version:config.version+1,connected:input.connected,model,provider,
         limit:tutorInt(input.limit,1,10),maxTokens:tutorInt(input.maxTokens,100,4000),
         timeoutMs:tutorInt(input.timeoutMs,3000,30000),dailyCalls:tutorInt(input.dailyCalls,1,100),
         dailyMicros:tutorInt(input.dailyMicros,0,10000000),inputRate:tutorPrice(input.inputRate),

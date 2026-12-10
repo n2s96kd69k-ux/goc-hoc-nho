@@ -19,7 +19,7 @@ test('validation, budget and state reject invalid actions', () => {
   assert.deepEqual(splitBatches([{id:'q1'},{id:'q2'}],1).map(x=>x.length),[1,1]);
 });
 
-import {executeResearch, mockResearchProvider, claudeResearchProvider, researchConfig} from '../worker/research.mjs';
+import {executeResearch, mockResearchProvider, claudeResearchProvider, researchConfig, researchTextProvider} from '../worker/research.mjs';
 import {promptVersion} from '../js/research/phase2/model.mjs';
 
 const outputs={
@@ -98,6 +98,24 @@ test('Claude adapter restricts origin and handles timeout and HTTP errors',async
   const wait=claudeResearchProvider({...cfg,timeout:10},'test',async(_,opts)=>new Promise((resolve,reject)=>
     opts.signal.addEventListener('abort',()=>reject(opts.signal.reason),{once:true})));
   await assert.rejects(wait('researcher',prompt,256),/provider-timeout/);
+});
+test('OpenAI research uses its own request format and maps the provider usage into the shared budget',async()=>{
+  const config=researchConfig({},{provider:'openai',model:'gpt-4.1-mini',key:'test-only'});
+  assert.equal(config.configured,true);
+  assert.equal(config.taskModel,'openai/gpt-4.1-mini');
+  const provider=researchTextProvider(config,'test-only',async(url,request)=>{
+    assert.equal(url,'https://api.openai.com/v1/chat/completions');
+    assert.equal(request.headers.Authorization,'Bearer test-only');
+    const body=JSON.parse(request.body);
+    assert.equal(body.model,'gpt-4.1-mini');
+    assert.equal(body.max_completion_tokens,256);
+    return Response.json({choices:[{message:{content:JSON.stringify(outputs.researcher)}}],
+      usage:{prompt_tokens:100,completion_tokens:40}});
+  });
+  assert.deepEqual(await provider('researcher',{system:'Test',text:'Input'},256),
+    {value:{...outputs.researcher,classifications:''},input:100,output:40});
+  assert.equal(researchConfig({},{provider:'teamsoclo',model:'gpt-6-luna',key:'test-only'},'teamsoclo',
+    {model:'gpt-5.6-luna',inputRate:2,outputRate:6}).reason,'provider-pricing');
 });
 test('cache avoids a duplicate paid request for the same prompt and model',async()=>{
   const db=memory(), run=mockResearchProvider(outputs);

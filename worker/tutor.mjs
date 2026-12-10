@@ -1,7 +1,7 @@
 import {verifiedUid,firestore} from './transport.mjs';
 import {OWNER_UID} from './economy.mjs';
 import {researchBody} from './research.mjs';
-import {aiMasterKey,aiOpen} from './vact-ai.mjs';
+import {aiConfigPath,aiResearchCredential,aiResearchRoutes,aiTextRequest} from './vact-ai.mjs';
 import {validationKnowledgeReader} from './validation.mjs';
 import {tutorQuestion,tutorSolve,tutorPrompt,tutorReadResult,tutorModes,tutorPromptVersion} from './tutor-model.mjs';
 
@@ -11,8 +11,12 @@ const tutorKeyPattern=/^[A-Za-z0-9_-]{1,120}$/;
 const tutorFeedbackTypes=['WRONG_ANSWER','WRONG_TYPE','WRONG_METHOD','WRONG_CONDITION','SOURCE_ISSUE','REASONING','OCR','VERIFIER','OTHER'];
 const tutorConfigDefault={version:1,connected:false,model:'',limit:5,maxTokens:1000,timeoutMs:18000,
   dailyCalls:10,dailyMicros:0,inputRate:0,outputRate:0,promptNote:''};
-const tutorProviderEndpoints={openai:'https://api.openai.com/v1/chat/completions',claude:'https://api.anthropic.com/v1/messages',
-  grok:'https://api.x.ai/v1/chat/completions',teamsoclo:'https://gpt.teamsoclo.site/v1/responses'};
+function tutorRoute(settings,env,config) {
+  const {tutorProvider,tutorConfigured}=aiResearchRoutes(settings,env);
+  const legacyProvider=env.VACT_OPENAI_API_KEY?.trim()?'openai':settings?.active;
+  const modelProvider=config.provider??legacyProvider;
+  return {provider:tutorProvider,ready:tutorConfigured && tutorProvider===modelProvider};
+}
 
 function tutorFail(code,status=400) {
   throw Object.assign(Error(code),{tutorHttp:status});
@@ -75,28 +79,15 @@ function tutorEraseAnswer(result) {
   return {...result,finalAnswer:'',answerLatex:'',answerChoice:'',answerUnit:'',verificationPayload:null};
 }
 
-/** Adapter for a text-only answer using the provider already selected for V-ACT. */
+/** Adapter for a text-only answer using the provider assigned to Tutor. */
 export async function tutorConnectedProvider(connection,packet) {
   const {provider,key,config}=connection;
   const {model,maxTokens,timeoutMs}=config;
   const prompt=String(packet.context??packet.prompt);
-  const headers={'Content-Type':'application/json'};
-  let body;
-  if(provider==='claude') {
-    Object.assign(headers,{'x-api-key':key,'anthropic-version':'2023-06-01'});
-    body={model,max_tokens:maxTokens,system:packet.system,messages:[{role:'user',content:prompt}]};
-  } else {
-    headers.Authorization='Bearer '+key;
-    if(provider==='teamsoclo') {
-      body={model,store:false,max_output_tokens:maxTokens,instructions:packet.system,input:prompt};
-    } else {
-      body={model,...(provider==='openai'?{max_completion_tokens:maxTokens}:{max_tokens:maxTokens}),
-        messages:[{role:'system',content:packet.system},{role:'user',content:prompt}]};
-    }
-  }
+  const {url,headers,body}=aiTextRequest(provider,key,model,maxTokens,packet.system,prompt);
   let data;
   try {
-    const response=await fetch(tutorProviderEndpoints[provider],{method:'POST',headers,body:JSON.stringify(body),
+    const response=await fetch(url,{method:'POST',headers,body,
       redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
     if(!response.ok)tutorFail('tutor-provider-unavailable',503);
     data=await response.json();
@@ -232,13 +223,11 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
       const reservation=await db.runTransaction(async tx=>{
         const {config:current,read,knowledge}=await session(tx);
         if(!current.connected||config.version!==current.version||await affected(base,knowledge,releases))tutorFail('tutor-refresh',409);
-        const existing=await read('vactAi/config');
-        const providerName=env.VACT_OPENAI_API_KEY?'openai':existing?.active;
-        if(!Object.hasOwn(tutorProviderEndpoints,providerName))tutorFail('tutor-connected-disabled',403);
-        const master=env.VACT_OPENAI_API_KEY?null:await aiMasterKey(env);
-        const secret=env.VACT_OPENAI_API_KEY||(master&&existing?.keys?.[providerName]&&await aiOpen(master,providerName,existing.keys[providerName]));
-        if(!secret)tutorFail('tutor-connected-disabled',403);
-        const providerKey=providerName==='teamsoclo'?JSON.parse(secret)[0]:secret;
+        const existing=await read(aiConfigPath);
+        const route=tutorRoute(existing,env,current);
+        if(!route.ready)tutorFail('tutor-connected-disabled',403);
+        const credential=await aiResearchCredential(env,route.provider,existing,{preferSaved:Object.hasOwn(existing??{},'tutorProvider')});
+        if(!credential)tutorFail('tutor-connected-disabled',403);
         const usagePath=tutorControl+'/budget/'+day;
         const userUsagePath=userPath+'/tutorPrivate/connected';
         const [site,user]=await Promise.all([read(usagePath),read(userUsagePath)]);
@@ -252,7 +241,7 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
         const until=at+current.timeoutMs+20000;
         tx.set(db.doc(usagePath),{day,count:(site?.count||0)+1,micros:(site?.micros||0)+estimate,active:{...active,[responseId]:until}});
         tx.set(db.doc(userUsagePath),{day,count:(user?.day===day?user.count:0)+1,until,lease:responseId});
-        return {provider:providerName,key:providerKey,config:current,estimate,usagePath,userUsagePath,inputBytes};
+        return {provider:route.provider,key:credential.key,config:current,estimate,usagePath,userUsagePath,inputBytes};
       });
       let providerFailed=false;
       try {
@@ -311,9 +300,8 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
   return db.runTransaction(async tx=>{
     const {admin,requireAdmin,config,read,lesson,knowledge}=await session(tx);
     if(action==='capabilities') {
-      const existing=await read('vactAi/config');
-      const active=env.VACT_OPENAI_API_KEY?'openai':existing?.active;
-      return {admin,connected:config.connected&&Object.hasOwn(tutorProviderEndpoints,active),model:config.connected?config.model:'',
+      const route=tutorRoute(await read(aiConfigPath),env,config);
+      return {admin,connected:config.connected&&route.ready,model:config.connected?config.model:'',
         estimatedOutputTokenLimit:config.maxTokens};
     }
     if(action==='history') {
@@ -336,12 +324,13 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
       const [events,gaps,feedback,budget,registry,providerConfig]=await Promise.all([
         tx.list(db.doc(eventPath),{limit:100,orderField:'at',descending:true}),
         tx.list(db.doc(tutorControl+'/gaps'),{limit:100,orderField:'at',descending:true}),
-        tx.list(db.doc(tutorControl+'/feedback'),{limit:100}),read(tutorControl+'/budget/'+day),catalog(tx,knowledge),read('vactAi/config'),
+        tx.list(db.doc(tutorControl+'/feedback'),{limit:100}),read(tutorControl+'/budget/'+day),catalog(tx,knowledge),read(aiConfigPath),
       ]);
+      const route=tutorRoute(providerConfig,env,config);
       return {config,promptVersion:tutorPromptVersion,registryCount:registry.length,
         events:events.map(row=>row.data),gaps:gaps.map(row=>row.data),feedback:feedback.map(row=>row.data),
         budget:{day,count:budget?.count||0,micros:budget?.micros||0},
-        provider:env.VACT_OPENAI_API_KEY?'openai':providerConfig?.active||''};
+        provider:route.provider||'',providerReady:route.ready};
     }
     if(action==='benchmark') {
       requireAdmin();
@@ -373,7 +362,8 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
       if(!input||typeof input.connected!=='boolean')tutorFail('tutor-invalid-config');
       const model=tutorCommandText(input.model??'',100);
       if(model&&!/^[A-Za-z0-9._/-]+$/.test(model))tutorFail('tutor-invalid-config');
-      const next={version:config.version+1,connected:input.connected,model,
+      const {tutorProvider:provider}=aiResearchRoutes(await read(aiConfigPath),env);
+      const next={version:config.version+1,connected:input.connected,model,provider,
         limit:tutorInt(input.limit,1,10),maxTokens:tutorInt(input.maxTokens,100,4000),
         timeoutMs:tutorInt(input.timeoutMs,3000,30000),dailyCalls:tutorInt(input.dailyCalls,1,100),
         dailyMicros:tutorInt(input.dailyMicros,0,10000000),inputRate:tutorPrice(input.inputRate),

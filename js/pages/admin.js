@@ -1,6 +1,6 @@
 import { listAnnouncements, publishAnnouncement, deleteAnnouncement } from '../admin/announcements.js';
 import { renderVactAdmin } from '../admin/vact.js?v=vact-format-2';
-import { renderVactAiAdmin } from '../admin/vact-ai.js?v=bank-active-provider';
+import { renderVactAiAdmin } from '../admin/vact-ai.js?v=research-routes';
 import { requireAdmin, getCurrentUser, getAccountAccess, OWNER_UID } from '../cloud.js';
 import { navigate, currentRoute } from '../router.js';
 import { escapeHtml as esc } from '../utils.js';
@@ -54,7 +54,7 @@ export async function renderAdmin(root, params = {}) {
   else if (tab === 'vact-ai') renderVactAiAdmin(view, alive);
   else if (tab === 'tutor') {
     try {
-      const {renderTutorAdmin}=await import('../admin/tutor.js?v=vact-tutor-5');
+      const {renderTutorAdmin}=await import('../admin/tutor.js?v=research-routes');
       if(alive())renderTutorAdmin(view,alive,user.uid===OWNER_UID);
     } catch {
       if(alive())view.textContent='Chưa tải được quản trị AI Tutor.';
@@ -62,7 +62,7 @@ export async function renderAdmin(root, params = {}) {
   }
   else if (tab === 'research') {
     try {
-      const {mountResearch} = await import('../research/page.js?v=bank-active-provider');
+      const {mountResearch} = await import('../research/page.js?v=research-routes');
       if (alive()) mountResearch(view, alive);
     } catch {
       if (alive()) view.textContent = 'Chưa tải được kho Nghiên Cứu. Hãy tải lại trang.';

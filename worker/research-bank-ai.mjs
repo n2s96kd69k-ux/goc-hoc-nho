@@ -204,13 +204,14 @@ export async function handleResearchBankAi(request,env,path,reply) {
     const pages = scanning ? bankAiScanPages(input) : [];
     if (!scanning && (query.length < 4 || query.length > 300)) throw Error('invalid-request');
     const provider = scanning ? routes.scanProvider : routes.searchProvider;
+    if (scanning && provider === null) throw Error('bank-ai-disabled');
     if (scanning && (input.provider ?? 'openai') !== provider) throw Error('bank-ai-provider-changed');
     if (!scanning) {
       if (input.provider !== undefined && input.provider !== provider) throw Error('bank-ai-search-provider-changed');
       if (!provider) throw Error('bank-ai-search-inactive');
       if (!routes.searchSupported) throw Error('bank-ai-search-unsupported');
     }
-    const credential = await aiResearchCredential(env,provider,config,{preferSaved:!scanning});
+    const credential = await aiResearchCredential(env,provider,config,{preferSaved:true});
     if (!credential) throw Error('bank-ai-disabled');
     await bankAiReserve(env);
     const result = scanning ? await bankAiScan(credential,pages,input.through) : {sources:await bankAiSearch(credential,query)};
@@ -219,7 +220,7 @@ export async function handleResearchBankAi(request,env,path,reply) {
     const code = error.code || error.message;
     const known = Object.hasOwn(bankAiErrors,code);
     const {upstreamStatus,requestId} = error;
-    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v3',
+    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v4',
       ...(upstreamStatus && {upstreamStatus}),...(requestId && {requestId})},known?bankAiErrors[code]:502);
   }
 }

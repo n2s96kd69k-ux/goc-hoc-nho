@@ -13,6 +13,7 @@ const errors = {
   'ai-exercise-incomplete': 'AI chưa trả đủ lời giải. Hãy khoanh từng câu để thử lại.',
   'ai-vision-required': 'Hãy chọn nhà cung cấp đọc ảnh trong Quản lý để giải hoặc kiểm tra bài.',
   'ai-invalid-model': 'Chọn một model TeamSoclo trong danh sách.',
+  'ai-invalid-research-rates': 'Nhập cả giá đầu vào và giá đầu ra cho TeamSoclo ở Bước 2.',
   'ai-model-image': 'TeamSoclo từ chối yêu cầu ảnh của model này. Hãy thử lưu khóa với model khác.',
   'ai-invalid-key': 'Khóa API không hợp lệ. Hãy kiểm tra khoảng trắng và độ dài.',
   'ai-key-missing': 'Hãy lưu khóa của nhà cung cấp này trong Quản lý → API AI trước.',

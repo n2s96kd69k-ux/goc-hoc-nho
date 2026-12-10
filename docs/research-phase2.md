@@ -15,12 +15,14 @@ Quản trị viên có thể vào mục **Nghiên Cứu** hoặc **Quản lý �
 
 - Firestore bổ sung đường dẫn `research/phase2`, gồm `tasks`, `groups`, `knowledge`, `methods`, `experiments` và `logs`. Lịch sử nằm trong `versions`. Firestore kiểm tra quyền quản trị, nguồn Research, phiên bản, trạng thái nhiệm vụ và tham chiếu của hàng đợi.
 - Worker quản lý `provider_cache` và `service` ở cùng đường dẫn. Hai collection này chỉ truy cập từ máy chủ. Worker kiểm tra quản trị, nguồn, trạng thái và ngân sách trước mỗi lần gọi.
-- Yêu cầu API chỉ gửi khi quản trị viên bấm chạy và xác nhận ngân sách. Một phiên Claude được phép chạy tại một thời điểm. Worker không tự động gọi lại nhà cung cấp. Nếu timeout và chưa nhận số liệu, khoản dự phòng được giữ trong ngân sách. Nhật ký phân biệt phí dự phòng, phí từ token thực tế và kết quả lấy từ cache.
-- Phiên Claude API hiện gửi dữ kiện văn bản, công thức và định danh tệp. Ảnh tải riêng trong chế độ thủ công. Ước tính token trên giao diện là dự phòng, chi phí thực tế dựa trên số token do nhà cung cấp trả về và bảng giá đã cấu hình.
+- Yêu cầu API chỉ gửi khi quản trị viên bấm chạy và xác nhận ngân sách. Mỗi thời điểm có tối đa một phiên gọi AI. Nếu timeout và chưa nhận số liệu, khoản dự phòng được giữ trong ngân sách. Nhật ký phân biệt phí dự phòng, phí từ token thực tế và kết quả lấy từ cache.
+- Phiên API gửi dữ kiện văn bản, công thức và định danh tệp. Ảnh tải riêng trong chế độ thủ công. Ước tính token trên giao diện là dự phòng, chi phí thực tế dựa trên số token do nhà cung cấp trả về và bảng giá đã cấu hình.
 
 ## Cấu hình Worker
 
 Chạy `npm run build:worker` để tạo `worker/worker.js`. Phát hành Worker hiện có và cập nhật Firestore Rules của đúng dự án. Các biến Firebase hiện có tiếp tục được dùng.
+
+Chọn API của Bước 2 trong **Quản lý → API AI → API dùng trong Nghiên Cứu**. Với TeamSoclo, nhập giá theo model đã lưu. Các biến dưới đây hỗ trợ cấu hình Claude cũ và giới hạn chung.
 
 | Biến | Nội dung |
 | --- | --- |
@@ -32,7 +34,7 @@ Chạy `npm run build:worker` để tạo `worker/worker.js`. Phát hành Worker
 | `RESEARCH_MAX_TOKENS` | Tùy chọn, mặc định 1.800, tối đa 4.000 |
 | `RESEARCH_TIMEOUT_MS` | Tùy chọn, mặc định 18.000, tối đa 25.000 |
 
-Thiếu cấu hình hợp lệ thì dùng chế độ thủ công. Adapter Claude có kiểm thử bằng phản hồi giả và Mock Provider. Việc chạy Claude thật cần kiểm tra riêng sau khi có quyền truy cập và ngân sách.
+Thiếu cấu hình hợp lệ thì dùng chế độ thủ công. Đường gọi API được kiểm thử với phản hồi giả từ nhà cung cấp.
 
 ## Chuẩn bị Bước 3
 

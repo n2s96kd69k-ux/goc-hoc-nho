@@ -158,19 +158,30 @@ async function aiStrokeText(credentials, strokes) {
 }
 
 const aiScanProviders = ['openai','teamsoclo'];
+const aiResearchOptions = {
+  searchProvider:aiScanProviders,scanProvider:aiScanProviders,
+  phase2Provider:['claude','openai','teamsoclo'],tutorProvider:['openai','claude','grok','teamsoclo'],
+};
 const openAiWorkerKey = env => typeof env.VACT_OPENAI_API_KEY === 'string' ? env.VACT_OPENAI_API_KEY.trim() : '';
 const claudeWorkerKey = env => typeof env.RESEARCH_CLAUDE_KEY === 'string' ? env.RESEARCH_CLAUDE_KEY.trim() : '';
 
 export function aiResearchRoutes(config,env) {
-  const scanProvider = aiScanProviders.includes(config?.scanProvider) ? config.scanProvider : 'openai';
   const workerOpenAi = Boolean(openAiWorkerKey(env));
-  const configured = provider => Boolean(config?.keys?.[provider] || (provider === 'openai' && workerOpenAi));
+  const configured = provider => Boolean(provider && (config?.keys?.[provider] ||
+    (provider === 'openai' && workerOpenAi) || (provider === 'claude' && claudeWorkerKey(env))));
   const legacyProvider = !Object.hasOwn(config ?? {},'active') && workerOpenAi ? 'openai' : null;
-  const searchProvider = Object.hasOwn(aiProviders,config?.active) ? config.active : legacyProvider;
+  const active = Object.hasOwn(aiProviders,config?.active) ? config.active : null;
+  const select = (field,fallback) => config?.[field] === null || aiResearchOptions[field].includes(config?.[field]) ? config[field] : fallback;
+  const searchProvider = select('searchProvider',active ?? legacyProvider);
+  const scanProvider = select('scanProvider','openai');
+  const phase2Provider = select('phase2Provider','claude');
+  const tutorProvider = select('tutorProvider',workerOpenAi ? 'openai' : active);
   const searchSupported = aiScanProviders.includes(searchProvider);
-  return {searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
-    scanProvider,scanConfigured:configured(scanProvider),
-    claudeConfigured:Boolean(config?.keys?.claude || claudeWorkerKey(env))};
+  return {routingVersion:1,searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
+    scanProvider,scanConfigured:aiScanProviders.includes(scanProvider) && configured(scanProvider),
+    phase2Provider,phase2Configured:aiResearchOptions.phase2Provider.includes(phase2Provider) && configured(phase2Provider),
+    tutorProvider,tutorConfigured:aiResearchOptions.tutorProvider.includes(tutorProvider) && configured(tutorProvider),
+    claudeConfigured:configured('claude'),phase2Rates:config?.phase2Rates ?? null};
 }
 
 export async function aiResearchCredential(env,provider,config,{preferSaved=false}={}) {
@@ -190,6 +201,22 @@ export async function aiResearchCredential(env,provider,config,{preferSaved=fals
   return {provider,key,model,url:provider === 'openai' ? 'https://api.openai.com/v1/responses' : aiProviders[provider].url};
 }
 
+export function aiTextRequest(provider,key,model,maxTokens,system,prompt) {
+  const headers = {'Content-Type':'application/json'};
+  let body;
+  if (provider === 'claude') {
+    Object.assign(headers,{'x-api-key':key,'anthropic-version':'2023-06-01'});
+    body = {model,max_tokens:maxTokens,system,messages:[{role:'user',content:prompt}]};
+  } else {
+    headers.Authorization = 'Bearer ' + key;
+    body = provider === 'teamsoclo'
+      ? {model,store:false,max_output_tokens:maxTokens,instructions:system,input:prompt}
+      : {model,...(provider === 'openai' ? {max_completion_tokens:maxTokens} : {max_tokens:maxTokens}),
+        messages:[{role:'system',content:system},{role:'user',content:prompt}]};
+  }
+  return {url:aiProviders[provider].url,headers,body:JSON.stringify(body)};
+}
+
 function aiConfigSummary(config, ready, env = {}) {
   const direct = Boolean(openAiWorkerKey(env));
   const configured = Object.fromEntries(Object.keys(aiProviders).map(id => [id, Boolean(config?.keys?.[id])]));
@@ -197,18 +224,36 @@ function aiConfigSummary(config, ready, env = {}) {
   return {ready, active, configured, limits:aiQuota, recognitionManagedByWorker:direct, research:aiResearchRoutes(config,env)};
 }
 
+async function aiSettingsSummary(config,master,env) {
+  const summary = aiConfigSummary(config,Boolean(master),env);
+  if (master && config?.keys?.teamsoclo) {
+    const model = await aiOpen(master,'teamsoclo',config.keys.teamsoclo).then(secret=>JSON.parse(secret)?.[1]).catch(()=>null);
+    if (teamModels.includes(model)) summary.research.teamModel = model;
+  }
+  return summary;
+}
+
 async function aiSettings(request, env, master) {
   if (request.method === 'GET') {
     return {
-      ...aiConfigSummary(await readDocument(env, aiConfigPath), Boolean(master),env),
+      ...await aiSettingsSummary(await readDocument(env, aiConfigPath),master,env),
       keyStatus: openAiWorkerKey(env) ? 'direct-openai' : master ? 'ready' : env.VACT_AI_CONFIG_KEY ? 'invalid' : 'missing',
     };
   }
   if (!master) throw Error('ai-config-key');
   if (request.headers.get('Content-Type') !== 'application/json') throw Error('invalid-request');
-  const {action, provider, apiKey, hmacKey, model} = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
-  if (!['save-key', 'remove-key', 'activate', 'research-scan-provider'].includes(action)) throw Error('invalid-request');
-  if (!Object.hasOwn(aiProviders, provider) && !(action === 'activate' && provider === null)) throw Error('invalid-request');
+  const command = JSON.parse(new TextDecoder().decode(await aiBody(request, 2048)));
+  const {action, provider, apiKey, hmacKey, model, phase2Rates} = command;
+  const routes = action === 'research-routes';
+  if (!['save-key', 'remove-key', 'activate', 'research-scan-provider','research-routes'].includes(action)) throw Error('invalid-request');
+  if (!routes && !Object.hasOwn(aiProviders, provider) && !(action === 'activate' && provider === null)) throw Error('invalid-request');
+  if (routes && Object.entries(aiResearchOptions).some(([field,allowed])=>command[field] !== null && !allowed.includes(command[field]))) {
+    throw Error('invalid-request');
+  }
+  if (routes && phase2Rates !== undefined && (command.phase2Provider !== 'teamsoclo' || !phase2Rates ||
+    ![phase2Rates.inputRate,phase2Rates.outputRate].every(rate=>Number.isFinite(rate) && rate>0 && rate<=1000))) {
+    throw Error('ai-invalid-research-rates');
+  }
   if (action === 'research-scan-provider' && !aiScanProviders.includes(provider)) throw Error('invalid-request');
   const validKey = key => typeof key === 'string' && /^[!-~]{12,512}$/.test(key);
   if (action === 'save-key' && (!validKey(apiKey) || (provider === 'myscript' && !validKey(hmacKey)))) throw Error('ai-invalid-key');
@@ -221,6 +266,17 @@ async function aiSettings(request, env, master) {
   return db.runTransaction(async tx => {
     const config = (await tx.get(ref)).data() || {};
     const keys = {...config.keys};
+    if (routes) {
+      const updated = {...config,...Object.fromEntries(Object.keys(aiResearchOptions).map(field=>[field,command[field]]))};
+      if (phase2Rates !== undefined) {
+        if (!keys.teamsoclo) throw Error('ai-key-missing');
+        const [,model] = JSON.parse(await aiOpen(master,'teamsoclo',keys.teamsoclo));
+        if (!teamModels.includes(model)) throw Error('ai-invalid-model');
+        updated.phase2Rates = {model,inputRate:phase2Rates.inputRate,outputRate:phase2Rates.outputRate};
+      }
+      tx.set(ref,updated);
+      return aiSettingsSummary(updated,master,env);
+    }
     let active = config.active || null;
     let scanProvider = config.scanProvider;
     if (action === 'save-key') keys[provider] = sealed;
@@ -242,7 +298,7 @@ async function aiSettings(request, env, master) {
     }
     const updated = {...config,keys,active,...(scanProvider ? {scanProvider} : {})};
     tx.set(ref, updated);
-    return aiConfigSummary(updated,true,env);
+    return aiSettingsSummary(updated,master,env);
   });
 }
 
@@ -446,6 +502,7 @@ function aiReadText(raw) {
 }
 
 const aiErrors = {
+  'ai-invalid-research-rates':400,
   'invalid-request': 400, 'ai-invalid-key': 400, 'ai-key-missing': 400,
   'unauthenticated': 401, 'access-denied': 403, 'owner-required': 403,
   'ai-vision-required': 409, 'ai-exercise-incomplete': 502, 'ai-exercise-format': 502, 'ai-invalid-model': 400, 'ai-model-image': 502, 'ai-invalid-strokes': 400, 'ai-input-changed': 409, 'request-too-large': 413, 'ai-invalid-image': 415, 'ai-account-limit': 429, 'ai-site-limit': 429,

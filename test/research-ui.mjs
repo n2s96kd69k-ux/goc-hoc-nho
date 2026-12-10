@@ -26,7 +26,7 @@ const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web
 const bankKey='test-openai-key-for-ui';
 const teamKey='test-teamsoclo-key-for-ui';
 const claudeKey='test-claude-key-for-ui';
-const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[];
+const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[], phase2TeamCalls=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
   const uri=new URL(url);
@@ -68,6 +68,11 @@ globalThis.fetch=async (url,options={})=>{
           {type:'url_citation',url:'https://exam.example/team-vact.pdf',title:'Đề từ TeamSoclo'},
         ],
       }]}]});
+    }
+    if (team && typeof input.input === 'string') {
+      phase2TeamCalls.push(input);
+      return Response.json({status:'completed',output_text:JSON.stringify({analysis:'Phân tích từ TeamSoclo',knowledge:[],methods:[]}),
+        usage:{input_tokens:100,output_tokens:60}});
     }
     if (input.input==='đề thi thử lỗi cấu hình') {
       return Response.json({error:{code:'invalid_value',param:'input',message:'Private provider diagnostic'}},
@@ -513,9 +518,14 @@ try {
   await activeForm.getByLabel('AI đang dùng').selectOption('openai');
   await click('Áp dụng',activeForm);
   await ownerPage.getByText('Đã áp dụng ChatGPT / OpenAI.',{exact:true}).waitFor();
-  await ownerPage.getByRole('combobox',{name:'Nhà cung cấp quét PDF',exact:true}).selectOption('teamsoclo');
-  await click('Lưu nhà cung cấp quét PDF',ownerPage);
-  await ownerPage.getByText('Đã chọn TeamSoclo / GPT để quét PDF.',{exact:true}).waitFor();
+  const routesForm=ownerPage.locator('[data-ai-routes]');
+  await routesForm.getByLabel('Quét PDF · Bước 1',{exact:true}).selectOption('teamsoclo');
+  await routesForm.getByLabel('Nghiên cứu, giải và phản biện · Bước 2',{exact:true}).selectOption('teamsoclo');
+  await routesForm.getByLabel('AI Tutor có kết nối · Bước 5',{exact:true}).selectOption('claude');
+  await routesForm.getByLabel('Giá đầu vào (USD / triệu token)',{exact:true}).fill('2');
+  await routesForm.getByLabel('Giá đầu ra (USD / triệu token)',{exact:true}).fill('6');
+  await click('Lưu cấu hình Nghiên Cứu',routesForm);
+  await ownerPage.getByText('Đã lưu cấu hình Nghiên Cứu.',{exact:true}).waitFor();
   const staleConsent=await worker.fetch(new Request('https://worker/api/research/bank-ai/scan',{
     method:'POST',headers:{Authorization:'Bearer research-ui-admin','Content-Type':'application/json'},
     body:JSON.stringify({authorized:true,pages:[{number:1,jpeg:'/9j/AA=='}],through:1}),
@@ -553,10 +563,10 @@ try {
 
   await click('Tìm đề bằng GPT');
   await search.getByText(/Tìm nguồn công khai qua ChatGPT \/ OpenAI/).waitFor();
-  await activeForm.getByLabel('AI đang dùng').selectOption('teamsoclo');
-  await click('Áp dụng',activeForm);
-  await ownerPage.getByText('Đã áp dụng TeamSoclo / GPT.',{exact:true}).waitFor();
-  await ownerPage.getByText(/Tìm đề web dùng TeamSoclo \/ GPT/).waitFor();
+  await routesForm.getByLabel('Tìm đề web · Bước 1',{exact:true}).selectOption('teamsoclo');
+  await click('Lưu cấu hình Nghiên Cứu',routesForm);
+  await ownerPage.getByText('Đã lưu cấu hình Nghiên Cứu.',{exact:true}).waitFor();
+  assert.equal(await activeForm.getByLabel('AI đang dùng').inputValue(),'openai');
   await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử TeamSoclo');
   await click('Tìm nguồn đề',search);
   await search.getByText(/Worker 409 · bank-ai-search-provider-changed/).waitFor();
@@ -615,31 +625,32 @@ try {
     Authorization:'Bearer research-ui-member',
   }}),workerEnv);
   assert.equal(blocked.status,403);
-  console.log('PASS: API AI saves keys, OpenAI finds cited sources and TeamSoclo scans selected PDF questions');
+  console.log('PASS: independent research routes switch web search and scan PDF with the keys saved in API AI');
 
   await click('Bước 2 — Nghiên cứu AI');
   await click('Nhiệm vụ nghiên cứu');
   await click('Tạo nhiệm vụ');
   const apiTask=page.getByRole('dialog',{name:'Tạo nhiệm vụ nghiên cứu'});
-  await apiTask.getByLabel('Tên nhiệm vụ').fill('Ca Claude từ API AI');
+  await apiTask.getByLabel('Tên nhiệm vụ').fill('Ca TeamSoclo từ API AI');
   await apiTask.getByLabel('Mã câu từ một hoặc nhiều bộ đề').fill(sourceId);
   await apiTask.getByLabel('Mục tiêu').fill('Xác nhận kết nối qua kho khóa chung');
   await apiTask.getByLabel('Cách chạy').selectOption('claude');
   await apiTask.getByLabel('Tổng ngân sách USD').fill('0.5');
   await click('Xem trước dữ liệu',apiTask);
   await apiTask.locator('[data-preview]').getByText(/Ước tính riêng vai trò đầu/).waitFor();
-  assert.equal(await apiTask.getByLabel('Mô hình từ API AI').inputValue(),'claude-sonnet-4-6');
+  assert.equal(await apiTask.getByLabel('Mô hình từ API AI').inputValue(),'teamsoclo/gpt-5.6-luna');
   await click('Tạo nhiệm vụ',apiTask);
-  await click('Mở',page.locator('[data-phase2-rows] li').filter({hasText:'Ca Claude từ API AI'}));
-  const apiMission=page.getByRole('dialog',{name:'Ca Claude từ API AI'});
+  await click('Mở',page.locator('[data-phase2-rows] li').filter({hasText:'Ca TeamSoclo từ API AI'}));
+  const apiMission=page.getByRole('dialog',{name:'Ca TeamSoclo từ API AI'});
   await click('Đưa vào hàng đợi',apiMission);
   await click('Bắt đầu nghiên cứu',apiMission);
   page.once('dialog',dialog=>dialog.accept());
-  await click('Chạy Claude nghiên cứu',apiMission);
-  await apiMission.locator('summary').filter({hasText:'Claude nghiên cứu'}).waitFor();
-  assert.equal(claudeCalls.length,1);
+  await click('Chạy AI nghiên cứu',apiMission);
+  await apiMission.locator('summary').filter({hasText:'AI nghiên cứu'}).waitFor();
+  assert.equal(phase2TeamCalls.length,1);
+  assert.equal(claudeCalls.length,0);
   await click('Đóng',apiMission);
-  console.log('PASS: phase 2 loads its model and sends a paid request using the Claude key saved in API AI');
+  console.log('PASS: phase 2 uses the assigned TeamSoclo key, model, and pricing from API AI');
   const member=await open('member');
   await member.waitForURL(address+'/#/');
   assert.equal(await member.locator('.research-shell').count(),0);

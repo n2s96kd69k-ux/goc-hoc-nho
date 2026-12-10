@@ -40,10 +40,10 @@ Khoanh toàn bộ đề trên bảng hoặc trên một trang tài liệu đã n
 
 ### API AI trong Nghiên Cứu
 
-Triển khai Worker đã build theo hướng dẫn đầu trang. Chủ hệ thống thêm hoặc cập nhật khóa trong **Quản lý → API AI**.
+Triển khai Worker đã build theo hướng dẫn đầu trang. Lưu khóa trong **Quản lý → API AI**, rồi chọn nhà cung cấp riêng cho từng tác vụ ở **API dùng trong Nghiên Cứu**.
 
-- **Tìm đề bằng GPT** dùng nhà cung cấp ở **AI đang dùng** sau khi bấm **Áp dụng**. Chọn **TeamSoclo / GPT** hoặc **ChatGPT / OpenAI**. TeamSoclo dùng model và khóa đã lưu, với công cụ tìm kiếm web nếu gói API và model hỗ trợ. Website chỉ hiện nguồn từ trích dẫn do công cụ trả về.
-- **Quét PDF bằng GPT** dùng OpenAI mặc định. Chọn **TeamSoclo / GPT** ở mục **Nhà cung cấp quét PDF** nếu muốn dùng khóa và model TeamSoclo đã lưu. Giao diện báo nơi nhận ảnh trước khi quét. Tìm đề và quét PDF dùng chung 25 lượt mỗi ngày theo giờ Việt Nam.
-- **Nghiên cứu AI** đọc khóa Claude từ cùng mục **API AI**. Mô hình mặc định là Claude Sonnet 4.6 với giá ước tính 3 USD đầu vào và 15 USD đầu ra mỗi triệu token. Thiết lập tương thích `RESEARCH_CLAUDE_KEY` vẫn được dùng khi chưa lưu khóa qua giao diện. Khi đặt `RESEARCH_CLAUDE_MODEL` khác mặc định, thiết lập cả `RESEARCH_INPUT_USD_PER_MTOK` và `RESEARCH_OUTPUT_USD_PER_MTOK` trên Worker.
+- **Tìm đề bằng GPT** và **Quét PDF bằng GPT** hỗ trợ TeamSoclo và OpenAI. Tìm đề cần model hỗ trợ công cụ tìm kiếm web. Giao diện quét PDF báo nơi nhận ảnh trước khi gửi. Hai tác vụ dùng chung 25 lượt mỗi ngày theo giờ Việt Nam.
+- **Nghiên cứu AI ở Bước 2** hỗ trợ Claude, OpenAI và TeamSoclo cho cả ba vai trò. Với TeamSoclo, nhập giá đầu vào và đầu ra của model đã lưu để hệ thống tính ngân sách trước khi gọi. Claude dùng `RESEARCH_CLAUDE_KEY` khi chưa lưu khóa qua giao diện. Khi đặt `RESEARCH_CLAUDE_MODEL` khác mặc định, thiết lập cả `RESEARCH_INPUT_USD_PER_MTOK` và `RESEARCH_OUTPUT_USD_PER_MTOK` trên Worker.
+- **AI Tutor có kết nối** dùng nhà cung cấp được chọn ở đây. Lưu mô hình và ngân sách tương ứng trong **Quản lý → AI Tutor** khi đổi sang nhà cung cấp khác.
 
 Bước 3 chạy Python cục bộ. Bước 4 ghi bằng chứng, phản biện thủ công và quyết định của quản trị viên.

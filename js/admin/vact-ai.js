@@ -1,15 +1,21 @@
 import {confirmDialog} from '../components/modal.js';
-import {requestVactAi} from '../vact-ai-api.js?v=central-ai';
+import {requestVactAi} from '../vact-ai-api.js?v=research-routes';
 
 const teamModels = ['gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-luna', 'gpt-6.2-sol'];
 const providers = {openai: 'ChatGPT / OpenAI', claude: 'Claude / Anthropic', grok: 'Grok / xAI', myscript: 'MyScript / Nét bút', teamsoclo: 'TeamSoclo / GPT'};
 const options = Object.entries(providers).map(([id, label]) => `<option value="${id}">${label}</option>`).join('');
+const researchFields = {
+  searchProvider:{label:'Tìm đề web · Bước 1',choices:['teamsoclo','openai']},
+  scanProvider:{label:'Quét PDF · Bước 1',choices:['teamsoclo','openai']},
+  phase2Provider:{label:'Nghiên cứu, giải và phản biện · Bước 2',choices:['teamsoclo','openai','claude']},
+  tutorProvider:{label:'AI Tutor có kết nối · Bước 5',choices:['teamsoclo','openai','claude','grok']},
+};
 
 export function renderVactAiAdmin(view, alive) {
   view.innerHTML = `
     <section class="admin-panel admin-form-panel">
       <h2>Nhà cung cấp AI</h2>
-      <p class="admin-caption">Chọn nhà cung cấp cho bảng nháp V-ACT và tìm đề web trong Nghiên Cứu.</p>
+      <p class="admin-caption">Chọn nhà cung cấp cho bảng nháp V-ACT.</p>
       <form class="admin-form" data-ai-active>
         <label>AI đang dùng<select name="provider"><option value="">Tắt AI</option>${options}</select></label>
         <button class="admin-button" type="submit">Áp dụng</button>
@@ -35,21 +41,36 @@ export function renderVactAiAdmin(view, alive) {
     <section class="admin-panel admin-form-panel">
       <h2>API dùng trong Nghiên Cứu</h2>
       <p class="admin-caption" data-ai-research></p>
-      <form class="admin-form" data-ai-scan hidden>
-        <label><span id="ai-scan-provider-label">Nhà cung cấp quét PDF</span><select name="provider" aria-labelledby="ai-scan-provider-label"><option value="openai">ChatGPT / OpenAI</option><option value="teamsoclo">TeamSoclo / GPT</option></select></label>
-        <button class="admin-button" type="submit">Lưu nhà cung cấp quét PDF</button>
+      <form class="admin-form" data-ai-routes hidden>
+        ${Object.entries(researchFields).map(([id,{label,choices}])=>`
+          <label><span id="ai-route-${id}">${label}</span><select name="${id}" aria-labelledby="ai-route-${id}"><option value="">Tắt kết nối</option>
+            ${choices.map(provider=>`<option value="${provider}">${providers[provider]}</option>`).join('')}
+          </select></label>`).join('')}
+        <fieldset data-phase2-pricing hidden>
+          <legend>Giá TeamSoclo cho Bước 2</legend>
+          <p class="admin-caption" data-phase2-model></p>
+          <label>Giá đầu vào (USD / triệu token)<input name="inputRate" type="number" min="0.000001" max="1000" step="any"></label>
+          <label>Giá đầu ra (USD / triệu token)<input name="outputRate" type="number" min="0.000001" max="1000" step="any"></label>
+        </fieldset>
+        <p class="admin-caption">Cấu hình mô hình, ngân sách và quyền gọi AI ở <a href="#/admin?tab=tutor">AI Tutor</a>.</p>
+        <button class="admin-button" type="submit">Lưu cấu hình Nghiên Cứu</button>
       </form>
     </section>
     <p class="admin-caption" role="status" data-ai-status>Đang tải cấu hình AI…</p>`;
   const activeForm = view.querySelector('[data-ai-active]');
   const keyForm = view.querySelector('[data-ai-key]');
-  const scanForm = view.querySelector('[data-ai-scan]');
-  const scanSelector = scanForm.elements.provider;
+  const researchForm = view.querySelector('[data-ai-routes]');
+  const pricing = researchForm.querySelector('[data-phase2-pricing]');
   const teamCheck = view.querySelector('[data-ai-team-check]');
   const remove = view.querySelector('[data-ai-remove]');
   const status = view.querySelector('[data-ai-status]');
   const selector = activeForm.elements.provider;
   let state, pending = true;
+  function showResearchPricing() {
+    const needsPrices = researchForm.elements.phase2Provider.value === 'teamsoclo';
+    pricing.hidden = !needsPrices;
+    for (const control of pricing.querySelectorAll('input')) control.disabled = !needsPrices || pending || !state?.ready;
+  }
 
   function paint() {
     const disabled = pending || !state?.ready;
@@ -73,22 +94,28 @@ export function renderVactAiAdmin(view, alive) {
     }
     if (state) {
       const research = state.research;
-      scanForm.hidden = !research;
+      researchForm.hidden = research?.routingVersion !== 1;
       const researchStatus = view.querySelector('[data-ai-research]');
-      if (research) {
-        const searchStatus = !Object.hasOwn(research,'searchProvider')
-          ? 'Cập nhật Worker để mục Tìm đề web dùng nhà cung cấp ở AI đang dùng.'
-          : research.searchSupported
-            ? 'Tìm đề web dùng ' + providers[research.searchProvider] + (research.searchConfigured ? '.' : ' (chưa có khóa).')
-            : 'Áp dụng TeamSoclo / GPT hoặc ChatGPT / OpenAI ở AI đang dùng để tìm đề web.';
-        researchStatus.textContent = searchStatus + ' Nhiệm vụ Claude ở Bước 2 dùng khóa Claude (' +
-          (research.claudeConfigured ? 'đã có khóa' : 'chưa có khóa') + ').';
-        const credentials = {openai:state.configured.openai || state.recognitionManagedByWorker,teamsoclo:state.configured.teamsoclo};
-        for (const option of scanSelector.options) option.disabled = !credentials[option.value];
-        for (const control of scanForm.elements) control.disabled = disabled || !Object.values(credentials).some(Boolean);
-        scanSelector.value = research.scanProvider;
+      if (!researchForm.hidden) {
+        researchStatus.textContent = 'Mỗi tác vụ dùng khóa đã lưu của nhà cung cấp được chọn bên dưới.';
+        const credentials = {...state.configured,openai:state.configured.openai || state.recognitionManagedByWorker,claude:research.claudeConfigured};
+        for (const [id,{choices}] of Object.entries(researchFields)) {
+          const select = researchForm.elements[id];
+          select.value = choices.includes(research[id]) ? research[id] : '';
+          for (const option of [...select.options].slice(1)) {
+            option.textContent = providers[option.value] + (credentials[option.value] ? ' · Có khóa' : ' · Chưa có khóa');
+          }
+        }
+        for (const control of researchForm.elements) control.disabled = disabled;
+        const model = research.teamModel;
+        const rates = model && research.phase2Rates?.model===model ? research.phase2Rates : null;
+        researchForm.elements.inputRate.value = rates?.inputRate ?? '';
+        researchForm.elements.outputRate.value = rates?.outputRate ?? '';
+        researchForm.querySelector('[data-phase2-model]').textContent = model
+          ? `Nhập giá của ${model} để Worker dự toán ngân sách trước khi gọi.` : 'Lưu khóa và model TeamSoclo để thiết lập giá.';
+        showResearchPricing();
       } else {
-        researchStatus.textContent = 'Lưu khóa OpenAI hoặc Claude ở trên. Cập nhật Worker để chọn nhà cung cấp quét PDF và xem trạng thái kết nối nghiên cứu.';
+        researchStatus.textContent = 'Cập nhật Cloudflare Worker để quản lý kết nối cho từng tác vụ Nghiên Cứu.';
       }
       selector.value = state.active || '';
       const {account, owner, site} = state.limits;
@@ -123,10 +150,15 @@ export function renderVactAiAdmin(view, alive) {
     const provider = selector.value || null;
     update({action: 'activate', provider}, provider ? 'Đã áp dụng ' + providers[provider] + '.' : 'Đã tắt AI.');
   };
-  scanForm.onsubmit = event => {
+  researchForm.elements.phase2Provider.onchange = showResearchPricing;
+  researchForm.onsubmit = event => {
     event.preventDefault();
-    const provider = scanSelector.value;
-    update({action:'research-scan-provider',provider},'Đã chọn ' + providers[provider] + ' để quét PDF.');
+    const fields = new FormData(researchForm);
+    const routes = Object.fromEntries(Object.keys(researchFields).map(id=>[id,fields.get(id)||null]));
+    const input = fields.get('inputRate'), output = fields.get('outputRate');
+    const rates = routes.phase2Provider === 'teamsoclo' && (input || output)
+      ? {phase2Rates:{inputRate:Number(input),outputRate:Number(output)}} : {};
+    update({action:'research-routes',...routes,...rates},'Đã lưu cấu hình Nghiên Cứu.');
   };
   keyForm.onsubmit = event => {
     event.preventDefault();
