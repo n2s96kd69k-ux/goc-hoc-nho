@@ -146,7 +146,7 @@ async function aiStrokeText(credentials, strokes) {
   const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8.encode(body)));
   const hmac = Array.from(signature, byte => byte.toString(16).padStart(2, '0')).join('');
   const response = await fetch(aiProviders.myscript.url, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(14000),
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(14000),
     headers: {applicationKey, hmac, 'Content-Type': 'application/json', Accept: 'application/vnd.myscript.jiix'},
     body,
   }).catch(() => { throw Error('ai-unavailable'); });
@@ -362,7 +362,7 @@ async function aiTranscribe(provider, key, image, mode) {
   let response;
   try {
     response = await fetch(url, {method: 'POST', headers, body: JSON.stringify(body),
-      redirect: 'error', signal: AbortSignal.timeout(exercise ? 45000 : 14000)});
+      redirect: 'manual', signal: AbortSignal.timeout(exercise ? 45000 : 14000)});
   } catch {
     throw Error('ai-unavailable');
   }

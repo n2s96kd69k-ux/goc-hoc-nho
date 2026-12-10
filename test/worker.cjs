@@ -123,6 +123,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
     assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
     assert.deepEqual(body.tools,[{type:'web_search'}]);
     assert.equal(body.tool_choice,'required');
+    assert.equal(options.redirect,'manual','Use a redirect mode supported by older Workers compatibility dates');
     teamSearches.push(body.model);
     if (body.input === 'TeamSoclo mất kết nối') throw new TypeError('private team network detail');
     if (body.input === 'TeamSoclo DNS lỗi') throw new TypeError('private team DNS detail',{cause:{code:'EAI_AGAIN'}});
@@ -165,7 +166,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   calls++;
   const claude = provider === 'claude';
   assert.equal(claude ? options.headers['x-api-key'] : options.headers.Authorization,claude ? keys.claude : 'Bearer '+keys[provider]);
-  assert.equal(options.redirect,'error');
+  assert.equal(options.redirect,'manual');
   assert.ok(body.messages.at(-1).content.length === 1);
   const input = body.messages.at(-1).content[0];
   assert.equal(claude ? input.source.data : input.image_url.url,(claude ? '' : 'data:image/png;base64,') + image.toString('base64'));

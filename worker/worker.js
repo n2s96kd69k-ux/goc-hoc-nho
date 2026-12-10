@@ -717,7 +717,7 @@ async function aiStrokeText(credentials, strokes) {
   const signature = new Uint8Array(await crypto.subtle.sign('HMAC', key, utf8.encode(body)));
   const hmac = Array.from(signature, byte => byte.toString(16).padStart(2, '0')).join('');
   const response = await fetch(aiProviders.myscript.url, {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(14000),
+    method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(14000),
     headers: {applicationKey, hmac, 'Content-Type': 'application/json', Accept: 'application/vnd.myscript.jiix'},
     body,
   }).catch(() => { throw Error('ai-unavailable'); });
@@ -933,7 +933,7 @@ async function aiTranscribe(provider, key, image, mode) {
   let response;
   try {
     response = await fetch(url, {method: 'POST', headers, body: JSON.stringify(body),
-      redirect: 'error', signal: AbortSignal.timeout(exercise ? 45000 : 14000)});
+      redirect: 'manual', signal: AbortSignal.timeout(exercise ? 45000 : 14000)});
   } catch {
     throw Error('ai-unavailable');
   }
@@ -1422,7 +1422,7 @@ function researchTextProvider(config,key,fetcher=fetch) {
     try {
       const {url,headers,body:payload}=aiTextRequest(config.provider,key,config.model,maxTokens,prompt.system,prompt.text);
       const response=await fetcher(url,{
-        method:'POST',redirect:'error',signal:controller.signal,headers,body:payload,
+        method:'POST',redirect:'manual',signal:controller.signal,headers,body:payload,
       });
       if(!response.ok)throw researchError('provider-error');
       const body=await researchBody(response,120000);
@@ -4097,7 +4097,7 @@ async function tutorConnectedProvider(connection,packet) {
   let data;
   try {
     const response=await fetch(url,{method:'POST',headers,body,
-      redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
+      redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
     if(!response.ok)tutorFail('tutor-provider-unavailable',503);
     data=await response.json();
   } catch {

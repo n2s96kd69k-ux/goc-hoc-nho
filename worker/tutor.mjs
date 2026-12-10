@@ -88,7 +88,7 @@ export async function tutorConnectedProvider(connection,packet) {
   let data;
   try {
     const response=await fetch(url,{method:'POST',headers,body,
-      redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
+      redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});
     if(!response.ok)tutorFail('tutor-provider-unavailable',503);
     data=await response.json();
   } catch {

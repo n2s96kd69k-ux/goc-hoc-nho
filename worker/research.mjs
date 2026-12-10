@@ -47,7 +47,7 @@ export function researchTextProvider(config,key,fetcher=fetch) {
     try {
       const {url,headers,body:payload}=aiTextRequest(config.provider,key,config.model,maxTokens,prompt.system,prompt.text);
       const response=await fetcher(url,{
-        method:'POST',redirect:'error',signal:controller.signal,headers,body:payload,
+        method:'POST',redirect:'manual',signal:controller.signal,headers,body:payload,
       });
       if(!response.ok)throw researchError('provider-error');
       const body=await researchBody(response,120000);
