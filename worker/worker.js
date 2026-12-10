@@ -748,7 +748,7 @@ function aiResearchRoutes(config,env) {
   const phase2Provider = select('phase2Provider','claude');
   const tutorProvider = select('tutorProvider',workerOpenAi ? 'openai' : active);
   const searchSupported = aiScanProviders.includes(searchProvider);
-  return {routingVersion:1,searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
+  return {routingVersion:1,connectionCheck:true,searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
     scanProvider,scanConfigured:aiScanProviders.includes(scanProvider) && configured(scanProvider),
     phase2Provider,phase2Configured:aiResearchOptions.phase2Provider.includes(phase2Provider) && configured(phase2Provider),
     tutorProvider,tutorConfigured:aiResearchOptions.tutorProvider.includes(tutorProvider) && configured(tutorProvider),
@@ -968,11 +968,67 @@ async function aiTeamModels(env, master) {
 }
 
 function aiTeamConnectionError(error, timeout) {
-  if (timeout.aborted) return Error('ai-team-timeout');
-  const message = String(error?.message || '');
-  if (/\b(?:dns|enotfound|eai_again)\b/i.test(message)) return Error('ai-team-dns');
-  if (/\b(?:tls|ssl|certificate)\b/i.test(message)) return Error('ai-team-tls');
-  return Error('ai-team-connection');
+  const kind = aiProviderNetworkKind(error,timeout);
+  return Error(['timeout','dns','tls'].includes(kind) ? 'ai-team-' + kind : 'ai-team-connection');
+}
+
+function aiProviderNetworkKind(error,signal) {
+  if (signal.aborted || error?.name === 'TimeoutError') return 'timeout';
+  const detail = [error?.code,error?.message,error?.cause?.code,error?.cause?.message].join(' ');
+  if (/dns|\b(?:ENOTFOUND|EAI_AGAIN|ENODATA)\b/i.test(detail)) return 'dns';
+  if (/tls|ssl|certificate|\bCERT_[A-Z_]+\b/i.test(detail)) return 'tls';
+  if (/bytestring|invalid.{0,14}header|ERR_INVALID_HTTP_TOKEN/i.test(detail)) return 'header';
+  if (/connection (?:reset|lost|closed)|socket hang up|\b(?:ECONNRESET|EPIPE|UND_ERR_SOCKET)\b/i.test(detail)) return 'reset';
+  if (/\b(?:ECONNREFUSED|ENETUNREACH|EHOSTUNREACH)\b/i.test(detail)) return 'unreachable';
+  return 'connection';
+}
+
+async function aiCheckResearchProvider(env,config,provider,preferSaved) {
+  let credential;
+  try { credential = await aiResearchCredential(env,provider,config,{preferSaved}); }
+  catch { return {status:'key-unreadable'}; }
+  if (!credential) return {status:'missing-key'};
+  const url = new URL('/v1/models',credential.url);
+  const signal = AbortSignal.timeout(10000);
+  const headers = provider === 'claude' ? {'x-api-key':credential.key,'anthropic-version':'2023-06-01'}
+    : {Authorization:'Bearer '+credential.key};
+  let response;
+  try { response = await fetch(url,{method:'GET',redirect:'manual',headers,signal}); }
+  catch (error) { return {status:aiProviderNetworkKind(error,signal)}; }
+  const httpStatus = response.status;
+  if (!response.ok) {
+    await response.body?.cancel().catch(()=>{});
+    const status = httpStatus>=300&&httpStatus<400 ? 'redirect'
+      : [401,403].includes(httpStatus) ? 'key-denied' : httpStatus===429 ? 'rate-limit' : 'upstream';
+    return {status,httpStatus};
+  }
+  try {
+    const result = JSON.parse(new TextDecoder().decode(await aiBody(response,512*1024)));
+    if (Array.isArray(result?.data)) {
+      return {status:'ok',httpStatus,...(provider==='teamsoclo' && {listed:result.data.some(row=>row?.id===credential.model)})};
+    }
+    return {status:'invalid-response',httpStatus};
+  } catch (error) {
+    return {status:signal.aborted?'timeout':'invalid-response',httpStatus};
+  }
+}
+
+async function aiResearchConnectionCheck(env) {
+  const config = await readDocument(env,aiConfigPath);
+  const routes = aiResearchRoutes(config,env);
+  const probes = new Map();
+  const checks = await Promise.all(Object.entries(aiResearchOptions).map(async ([route,allowed])=>{
+    const provider = routes[route];
+    if (!provider) return {route,provider:null,status:'disabled'};
+    if (!allowed.includes(provider)) return {route,provider,status:'unsupported'};
+    const preferSaved = route!=='tutorProvider' || Object.hasOwn(config??{},'tutorProvider');
+    const usesDirectKey = provider==='openai' && Boolean(openAiWorkerKey(env)) && !(preferSaved && config?.keys?.openai);
+    const source = usesDirectKey ? 'worker-openai' : provider;
+    if (!probes.has(source)) probes.set(source,aiCheckResearchProvider(env,config,provider,preferSaved));
+    const {listed,...result} = await probes.get(source);
+    return {route,provider,...result,...(listed!==undefined && route!=='tutorProvider' && {listed})};
+  }));
+  return {checks};
 }
 
 async function aiTeamText(credentials, image, mode) {
@@ -1086,17 +1142,19 @@ const aiErrors = {
 
 async function handleVactAi(request, env, path, reply) {
   const teamCheck = path === '/api/vact/team-check';
-  const settings = path === '/api/vact/ai-settings' || teamCheck;
-  if (teamCheck && request.method !== 'GET') return reply({error:'not-found'},404);
+  const researchCheck = path === '/api/vact/research-check';
+  const settings = path === '/api/vact/ai-settings' || teamCheck || researchCheck;
+  if ((teamCheck || researchCheck) && request.method !== 'GET') return reply({error:'not-found'},404);
   if (request.method !== 'POST' && request.method !== 'GET') return reply({error: 'not-found'}, 404);
   try {
     const uid = await verifiedUid(request, env);
     if (settings && uid !== OWNER_UID) throw Error('owner-required');
     const directKey = openAiWorkerKey(env);
-    const master = (settings || !directKey) ? await aiMasterKey(env) : null;
+    const master = !researchCheck && (settings || !directKey) ? await aiMasterKey(env) : null;
     if (settings) {
       const account = await readDocument(env, 'users/' + uid);
       if (!account || account.status === 'banned') throw Error('access-denied');
+      if (researchCheck) return reply({ok:true,result:await aiResearchConnectionCheck(env)});
       if (teamCheck) return reply({ok:true,result:await aiTeamModels(env,master)});
       return reply({ok: true, result: await aiSettings(request, env, master)});
     }
@@ -1594,11 +1652,23 @@ function bankAiUpstreamError(response,detail={}) {
 }
 
 async function bankAiPost(credential,body,timeout) {
-  const response = await fetch(credential.url,{
-    method:'POST',redirect:'error',signal:timeout,
-    headers:{Authorization:'Bearer '+credential.key,'Content-Type':'application/json'},
-    body:JSON.stringify({model:credential.model,store:false,...body}),
-  }).catch(()=>{ throw Error(timeout.aborted ? 'bank-ai-timeout' : 'bank-ai-connect'); });
+  const endpoint = credential.url.endsWith('/responses') ? 'responses' : 'chat-completions';
+  let response;
+  try {
+    response = await fetch(credential.url,{
+      method:'POST',redirect:'manual',signal:timeout,
+      headers:{Authorization:'Bearer '+credential.key,'Content-Type':'application/json'},
+      body:JSON.stringify({model:credential.model,store:false,...body}),
+    });
+  } catch (error) {
+    const network = aiProviderNetworkKind(error,timeout);
+    const code = network==='timeout' ? 'bank-ai-timeout' : network==='header' ? 'bank-ai-key' : 'bank-ai-connect';
+    throw Object.assign(Error(code),{network,endpoint});
+  }
+  if (response.status>=300 && response.status<400) {
+    await response.body?.cancel().catch(()=>{});
+    throw Object.assign(bankAiResponseError(response,'bank-ai-redirect'),{endpoint});
+  }
   const result = await researchBody(response,response.ok ? 850000 : 16000).catch(()=>null);
   if (timeout.aborted) throw Error('bank-ai-timeout');
   if (!response.ok) throw bankAiUpstreamError(response,result?.error);
@@ -1704,10 +1774,12 @@ const bankAiErrors = {
   'bank-ai-provider-changed':409,'bank-ai-limit':429,'bank-ai-quota':429,'bank-ai-credits':429,
   'bank-ai-region':502,'bank-ai-model':502,'bank-ai-upstream-request':502,'bank-ai-key':502,'bank-ai-provider':502,
   'bank-ai-connect':502,'bank-ai-response-format':502,'bank-ai-incomplete':502,'bank-ai-timeout':504,
+  'bank-ai-redirect':502,
 };
 
 async function handleResearchBankAi(request,env,path,reply) {
   if (request.method !== 'GET' && request.method !== 'POST') return reply({error:'not-found'},404);
+  let provider;
   try {
     const uid = await verifiedUid(request,env);
     const account = await readDocument(env,'users/'+uid);
@@ -1730,7 +1802,7 @@ async function handleResearchBankAi(request,env,path,reply) {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     const pages = scanning ? bankAiScanPages(input) : [];
     if (!scanning && (query.length < 4 || query.length > 300)) throw Error('invalid-request');
-    const provider = scanning ? routes.scanProvider : routes.searchProvider;
+    provider = scanning ? routes.scanProvider : routes.searchProvider;
     if (scanning && provider === null) throw Error('bank-ai-disabled');
     if (scanning && (input.provider ?? 'openai') !== provider) throw Error('bank-ai-provider-changed');
     if (!scanning) {
@@ -1746,8 +1818,9 @@ async function handleResearchBankAi(request,env,path,reply) {
   } catch (error) {
     const code = error.code || error.message;
     const known = Object.hasOwn(bankAiErrors,code);
-    const {upstreamStatus,requestId} = error;
-    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v4',
+    const {upstreamStatus,requestId,network,endpoint} = error;
+    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v5',
+      ...(provider && {provider}),...(network && {network}),...(endpoint && {endpoint}),
       ...(upstreamStatus && {upstreamStatus}),...(requestId && {requestId})},known?bankAiErrors[code]:502);
   }
 }
@@ -4417,7 +4490,7 @@ export default {async fetch(request,env){
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const path=new URL(request.url).pathname;
   if(path==='/health'&&request.method==='GET')return reply({ok:true,service:'goc-hoc-nho-api',configured:!!(env.FIREBASE_PROJECT_ID&&env.FIREBASE_SERVICE_ACCOUNT&&env.FIREBASE_WEB_API_KEY),walletMigrationEnabled:false});
-  if(path==='/api/vact/ai-settings'||path==='/api/vact/team-check'||path==='/api/vact/recognize')return handleVactAi(request,env,path,reply);
+  if(path==='/api/vact/ai-settings'||path==='/api/vact/team-check'||path==='/api/vact/research-check'||path==='/api/vact/recognize')return handleVactAi(request,env,path,reply);
   if(path==='/api/research/validation')return handleValidation(request,env,reply);
   if(path==='/api/vact/tutor')return handleTutor(request,env,reply);
   if(path==='/api/research/bank-ai'||path.startsWith('/api/research/bank-ai/'))return handleResearchBankAi(request,env,path,reply);

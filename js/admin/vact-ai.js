@@ -10,6 +10,15 @@ const researchFields = {
   phase2Provider:{label:'Nghiên cứu, giải và phản biện · Bước 2',choices:['teamsoclo','openai','claude']},
   tutorProvider:{label:'AI Tutor có kết nối · Bước 5',choices:['teamsoclo','openai','claude','grok']},
 };
+const researchCheckMessages = {
+  disabled:'Đã tắt kết nối', unsupported:'Tác vụ này cần nhà cung cấp khác',
+  'missing-key':'Chưa có khóa API', 'key-unreadable':'Worker chưa mở được khóa đã lưu',
+  'key-denied':'Nhà cung cấp từ chối khóa hoặc quyền truy cập', 'rate-limit':'Nhà cung cấp đang giới hạn lượt gọi',
+  dns:'Worker gặp lỗi phân giải tên miền', tls:'Worker gặp lỗi kết nối HTTPS', header:'Khóa có ký tự sai định dạng',
+  reset:'Kết nối bị ngắt', unreachable:'Worker chưa tới được nhà cung cấp', connection:'Worker chưa kết nối được',
+  timeout:'Hết thời gian chờ kết nối', redirect:'Nhà cung cấp trả về chuyển hướng',
+  upstream:'Máy chủ nhà cung cấp trả lỗi', 'invalid-response':'Phản hồi danh sách model sai định dạng',
+};
 
 export function renderVactAiAdmin(view, alive) {
   view.innerHTML = `
@@ -53,7 +62,12 @@ export function renderVactAiAdmin(view, alive) {
           <label>Giá đầu ra (USD / triệu token)<input name="outputRate" type="number" min="0.000001" max="1000" step="any"></label>
         </fieldset>
         <p class="admin-caption">Cấu hình mô hình, ngân sách và quyền gọi AI ở <a href="#/admin?tab=tutor">AI Tutor</a>.</p>
-        <button class="admin-button" type="submit">Lưu cấu hình Nghiên Cứu</button>
+        <div class="admin-toolbar">
+          <button class="admin-button" type="submit">Lưu cấu hình Nghiên Cứu</button>
+          <button class="admin-button secondary" type="button" data-check-research hidden>Kiểm tra kết nối đã lưu</button>
+        </div>
+        <div class="admin-caption" data-research-check-status role="status"></div>
+        <ul class="admin-caption" data-research-check-results hidden></ul>
       </form>
     </section>
     <p class="admin-caption" role="status" data-ai-status>Đang tải cấu hình AI…</p>`;
@@ -61,11 +75,21 @@ export function renderVactAiAdmin(view, alive) {
   const keyForm = view.querySelector('[data-ai-key]');
   const researchForm = view.querySelector('[data-ai-routes]');
   const pricing = researchForm.querySelector('[data-phase2-pricing]');
+  const researchCheck = researchForm.querySelector('[data-check-research]');
+  const checkStatus = researchForm.querySelector('[data-research-check-status]');
+  const checkResults = researchForm.querySelector('[data-research-check-results]');
   const teamCheck = view.querySelector('[data-ai-team-check]');
   const remove = view.querySelector('[data-ai-remove]');
   const status = view.querySelector('[data-ai-status]');
   const selector = activeForm.elements.provider;
   let state, pending = true;
+  let checking = false, checkRun = 0;
+  function clearResearchCheck() {
+    checkRun++;
+    checkStatus.textContent = '';
+    checkResults.replaceChildren();
+    checkResults.hidden = true;
+  }
   function showResearchPricing() {
     const needsPrices = researchForm.elements.phase2Provider.value === 'teamsoclo';
     pricing.hidden = !needsPrices;
@@ -107,6 +131,8 @@ export function renderVactAiAdmin(view, alive) {
           }
         }
         for (const control of researchForm.elements) control.disabled = disabled;
+        researchCheck.hidden = !research.connectionCheck;
+        researchCheck.disabled = pending || checking;
         const model = research.teamModel;
         const rates = model && research.phase2Rates?.model===model ? research.phase2Rates : null;
         researchForm.elements.inputRate.value = rates?.inputRate ?? '';
@@ -131,6 +157,7 @@ export function renderVactAiAdmin(view, alive) {
 
   async function update(command, success) {
     if (pending || !state?.ready) return;
+    clearResearchCheck();
     pending = true;
     paint();
     report('Đang lưu…');
@@ -159,6 +186,34 @@ export function renderVactAiAdmin(view, alive) {
     const rates = routes.phase2Provider === 'teamsoclo' && (input || output)
       ? {phase2Rates:{inputRate:Number(input),outputRate:Number(output)}} : {};
     update({action:'research-routes',...routes,...rates},'Đã lưu cấu hình Nghiên Cứu.');
+  };
+  researchCheck.onclick = async () => {
+    if (checking || pending) return;
+    clearResearchCheck();
+    const run = checkRun;
+    checking = researchCheck.disabled = true;
+    checkStatus.textContent = 'Worker đang kiểm tra quyền đọc danh sách model…';
+    try {
+      const {checks} = await requestVactAi('research-check');
+      if (!alive() || run!==checkRun) return;
+      checkStatus.textContent = 'Kết quả kiểm tra danh sách model của cấu hình đã lưu.';
+      for (const row of checks) {
+        if (!Object.hasOwn(researchFields,row.route)) continue;
+        const li = document.createElement('li');
+        const label = researchFields[row.route].label;
+        const provider = Object.hasOwn(providers,row.provider) ? ' · ' + providers[row.provider] : '';
+        const message = row.status==='ok' ? (row.listed===false ? 'Đọc được danh sách nhưng thiếu model đã lưu' : 'Đọc được danh sách model')
+          : researchCheckMessages[row.status] || 'Worker chưa xác định được kết quả';
+        li.textContent = label + provider + ' · ' + message + (Number.isInteger(row.httpStatus) ? ' (HTTP ' + row.httpStatus + ')' : '');
+        checkResults.append(li);
+      }
+      checkResults.hidden = false;
+    } catch (error) {
+      if (alive() && run===checkRun) checkStatus.textContent = error.message;
+    } finally {
+      checking = false;
+      if (alive()) researchCheck.disabled = pending;
+    }
   };
   keyForm.onsubmit = event => {
     event.preventDefault();

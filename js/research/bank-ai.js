@@ -6,6 +6,7 @@ import {button,dialog,field,saveButton,status,submit} from './ui.js';
 
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
 const searchProviderLabels = {openai:'ChatGPT / OpenAI',teamsoclo:'TeamSoclo / GPT'};
+const networkDetails = {dns:'lỗi DNS',tls:'lỗi HTTPS',header:'định dạng khóa',reset:'kết nối bị ngắt',unreachable:'máy chủ không tới được'};
 const errors = {
   'not-found':'Cập nhật Cloudflare Worker để sử dụng GPT ở Bước 1.',
   'bank-ai-disabled':'Chưa có khóa cho tác vụ này. Chủ hệ thống có thể thêm ở Quản lý → API AI.',
@@ -22,6 +23,7 @@ const errors = {
   'bank-ai-upstream-request':'Nhà cung cấp từ chối cấu hình yêu cầu. Mã bên dưới giúp đối chiếu trong nhật ký.',
   'bank-ai-provider':'Máy chủ GPT chưa trả được kết quả.',
   'bank-ai-connect':'Worker chưa kết nối được với nhà cung cấp AI.',
+  'bank-ai-redirect':'Nhà cung cấp trả về chuyển hướng. Worker dừng yêu cầu để bảo vệ khóa API.',
   'bank-ai-response-format':'Nhà cung cấp AI trả dữ liệu sai định dạng.',
   'request-too-large':'Dữ liệu gửi để xử lý vượt quá giới hạn.',
   'database-error':'Worker gặp lỗi khi đọc hoặc cập nhật dữ liệu của tác vụ.',
@@ -54,12 +56,15 @@ async function bankRequest(action='', payload, signal) {
     const code = Object.hasOwn(errors,data?.error) ? data.error
       : response.status === 404 ? 'not-found' : 'bank-ai-provider';
     const details = [];
+    if (Object.hasOwn(searchProviderLabels,data?.provider)) details.push(searchProviderLabels[data.provider]);
+    if (['responses','chat-completions'].includes(data?.endpoint)) details.push(data.endpoint);
+    if (Object.hasOwn(networkDetails,data?.network)) details.push(networkDetails[data.network]);
     if (Number.isSafeInteger(data?.upstreamStatus) && data.upstreamStatus >= 100 && data.upstreamStatus <= 599) {
       details.push('HTTP ' + data.upstreamStatus);
     }
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
     details.push('Worker ' + response.status,code);
-    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
+    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
     throw Error(errors[code] + ' (' + details.join(' · ') + ')');
   }
   return data.result;

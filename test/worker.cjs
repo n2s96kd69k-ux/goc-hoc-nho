@@ -52,6 +52,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
  let calls = 0, readable = true, providerFailure = false;
  const searchModels = [];
  const teamSearches = [];
+ const modelChecks = [];
  let openAiChatCalls = 0;
  const recoverySignals = [];
  const original = global.fetch;
@@ -71,6 +72,12 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    if (pathname.endsWith(':rollback')) return Response.json({});
    const stored = docs.get(decodeURIComponent(pathname.slice('/v1/'.length)));
    return stored ? Response.json({fields:encode(stored).mapValue.fields}) : new Response(null,{status:404});
+  }
+  if (hostname === 'api.openai.com' && pathname === '/v1/models') {
+   assert.equal(options.method,'GET');
+   assert.equal(options.headers.Authorization,'Bearer '+keys.openai);
+   modelChecks.push(hostname);
+   return Response.json({error:{message:'private upstream detail'}},{status:403});
   }
   if (hostname === 'api.openai.com' && pathname === '/v1/responses') {
    assert.equal(options.headers.Authorization,'Bearer '+keys.openai);
@@ -95,7 +102,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   if (hostname === 'api.openai.com' && pathname === '/v1/chat/completions' && body.web_search_options) {
    openAiChatCalls++;
    assert.equal(options.headers.Authorization,'Bearer '+keys.openai);
-   assert.equal(options.redirect,'error');
+   assert.equal(options.redirect,'manual');
    assert.equal(options.signal,recoverySignals.at(-1));
    assert.equal(body.model,'gpt-5-search-api');
    assert.equal(body.store,false);
@@ -118,6 +125,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
     assert.equal(body.tool_choice,'required');
     teamSearches.push(body.model);
     if (body.input === 'TeamSoclo mất kết nối') throw new TypeError('private team network detail');
+    if (body.input === 'TeamSoclo DNS lỗi') throw new TypeError('private team DNS detail',{cause:{code:'EAI_AGAIN'}});
+    if (body.input === 'TeamSoclo chuyển hướng') {
+     return new Response(null,{status:307,headers:{Location:'https://unapproved.example/path'}});
+    }
     return Response.json({status:'completed',output_text:'Nguồn đề',output:[{type:'message',role:'assistant',content:[
      {type:'output_text',text:'Nguồn đề',annotations:[{type:'url_citation',url:'https://exam.example/team.pdf',title:'Đề từ TeamSoclo'}]},
     ]}]});
@@ -125,6 +136,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    assert.equal(options.redirect,'manual');
    if (pathname === '/v1/models') {
     assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
+    modelChecks.push(hostname);
     return Response.json({data:[{id:'gpt-5.6-luna'}]});
    }
    calls++;
@@ -222,7 +234,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   const bill = await bankSearch('kiểm tra số dư');
   assert.equal(bill.status,429);
   const billText = await bill.text();
-  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v4',upstreamStatus:429,requestId:'req_abc123'});
+  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v5',provider:'openai',upstreamStatus:429,requestId:'req_abc123'});
   assert.ok(!billText.includes(keys.openai));
   const badParams = await bankSearch('kiểm tra cấu hình');
   assert.equal(badParams.status,502);
@@ -238,10 +250,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(docs.get(usage).count,usageBefore+1,'Recovery consumes one application search slot');
   const unreachable = await bankSearch('kiểm tra kết nối');
   assert.equal(unreachable.status,502);
-  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v4'});
+  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v5',provider:'openai',network:'connection',endpoint:'chat-completions'});
   const unreadable = await bankSearch('kiểm tra phản hồi');
   assert.equal(unreadable.status,502);
-  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v4',
+  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v5',provider:'openai',
    upstreamStatus:200,requestId:'req_abc123'});
   assert.equal((await settings({action:'activate',provider:'grok'})).status,200);
   readable = false;
@@ -323,6 +335,12 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.deepEqual(teamSearches,['gpt-5.6-luna','gpt-5.6-luna']);
   assert.equal(searchModels.length,beforeOpenAiSearches,'TeamSoclo errors must not send the query to OpenAI');
   assert.equal(openAiChatCalls,beforeOpenAiChatCalls);
+  const dns = await bankSearch('TeamSoclo DNS lỗi','teamsoclo');
+  assert.equal(dns.status,502);
+  assert.deepEqual(await dns.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v5',network:'dns',provider:'teamsoclo',endpoint:'responses'});
+  const redirect = await bankSearch('TeamSoclo chuyển hướng','teamsoclo');
+  assert.equal(redirect.status,502);
+  assert.deepEqual(await redirect.json(),{ok:false,error:'bank-ai-redirect',diagnostics:'v5',upstreamStatus:307,provider:'teamsoclo',endpoint:'responses'});
   assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'image');
   assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Tiếng Việt');
   assert.equal(calls,13);
@@ -390,6 +408,19 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(phase2.model,'gpt-5.6-luna');
   assert.equal(phase2.inputRate,2);
   assert.equal(phase2.outputRate,6);
+  const checksBefore = modelChecks.length;
+  assert.equal((await request('research-check','member')).status,403);
+  const check = await request('research-check',OWNER_UID);
+  assert.equal(check.status,200);
+  const checkText = await check.text();
+  assert.doesNotMatch(checkText,/teamsoclo-test-key|openai-test-key-secret|private upstream detail/);
+  assert.deepEqual(JSON.parse(checkText).result.checks,[
+   {route:'searchProvider',provider:'teamsoclo',status:'ok',httpStatus:200,listed:true},
+   {route:'scanProvider',provider:'openai',status:'key-denied',httpStatus:403},
+   {route:'phase2Provider',provider:'teamsoclo',status:'ok',httpStatus:200,listed:true},
+   {route:'tutorProvider',provider:'grok',status:'missing-key'},
+  ]);
+  assert.deepEqual(modelChecks.slice(checksBefore).sort(),['api.openai.com','gpt.teamsoclo.site']);
  } finally {
   global.fetch = original;
  }

@@ -33,6 +33,21 @@ globalThis.fetch=async (url,options={})=>{
   if(uri.hostname===host&&uri.port===port)return originalFetch(url,options);
   if(uri.hostname==='identitytoolkit.googleapis.com')return Response.json({users:[{localId:JSON.parse(options.body).idToken}]});
   if(uri.hostname==='oauth2.googleapis.com')return Response.json({access_token:'test-oauth',expires_in:3600});
+  if(uri.pathname==='/v1/models') {
+    assert.equal(options.method,'GET');
+    assert.equal(options.redirect,'manual');
+    if(uri.hostname==='gpt.teamsoclo.site') {
+      assert.equal(options.headers.Authorization,'Bearer '+teamKey);
+      return Response.json({data:[{id:'gpt-5.6-luna'}]});
+    }
+    if(uri.hostname==='api.anthropic.com') {
+      assert.equal(options.headers['x-api-key'],claudeKey);
+      return Response.json({data:[{id:'claude-sonnet-4-6'}]});
+    }
+    assert.equal(uri.hostname,'api.openai.com');
+    assert.equal(options.headers.Authorization,'Bearer '+bankKey);
+    throw new TypeError('Simulated TLS issue');
+  }
   if (uri.href==='https://api.anthropic.com/v1/messages') {
     assert.equal(options.headers['x-api-key'],claudeKey);
     const input=JSON.parse(options.body);
@@ -61,6 +76,7 @@ globalThis.fetch=async (url,options={})=>{
     if (team && input.tools) {
       assert.deepEqual(input.tools,[{type:'web_search'}]);
       assert.equal(input.tool_choice,'required');
+      if (input.input==='đề thi thử lỗi HTTPS') throw new TypeError('Simulated TLS handshake error');
       assert.equal(input.input,'đề thi thử TeamSoclo');
       bankCalls.push({...input,team});
       return Response.json({status:'completed',output_text:'Đề từ TeamSoclo',output:[{type:'message',role:'assistant',content:[{
@@ -171,7 +187,7 @@ async function open(role) {
   page.setDefaultTimeout(15000);
   await page.route('**/js/cloud.js',route=>route.fulfill({contentType:'text/javascript',body:fixture(role)}));
   await page.route('**/js/studyPresence.js',route=>route.fulfill({contentType:'text/javascript',body:'export const startStudyPresence=()=>()=>{};'}));
-  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|config|run)|vact\/ai-settings)$/,async route=>{
+  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|config|run)|vact\/(?:ai-settings|research-check))$/,async route=>{
     const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
       'Access-Control-Allow-Methods':'GET, POST, OPTIONS'};
     const method=route.request().method();
@@ -526,6 +542,9 @@ try {
   await routesForm.getByLabel('Giá đầu ra (USD / triệu token)',{exact:true}).fill('6');
   await click('Lưu cấu hình Nghiên Cứu',routesForm);
   await ownerPage.getByText('Đã lưu cấu hình Nghiên Cứu.',{exact:true}).waitFor();
+  await click('Kiểm tra kết nối đã lưu',routesForm);
+  await routesForm.getByText(/Tìm đề web · Bước 1 · ChatGPT \/ OpenAI · Worker gặp lỗi kết nối HTTPS/).waitFor();
+  await routesForm.getByText(/Quét PDF · Bước 1 · TeamSoclo \/ GPT · Đọc được danh sách model \(HTTP 200\)/).waitFor();
   const staleConsent=await worker.fetch(new Request('https://worker/api/research/bank-ai/scan',{
     method:'POST',headers:{Authorization:'Bearer research-ui-admin','Content-Type':'application/json'},
     body:JSON.stringify({authorized:true,pages:[{number:1,jpeg:'/9j/AA=='}],through:1}),
@@ -575,6 +594,9 @@ try {
 
   await click('Tìm đề bằng GPT');
   await search.getByText(/Tìm nguồn công khai qua TeamSoclo \/ GPT/).waitFor();
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử lỗi HTTPS');
+  await click('Tìm nguồn đề',search);
+  await search.getByText(/TeamSoclo \/ GPT · responses · lỗi HTTPS · Worker 502 · bank-ai-connect/).waitFor();
   await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử TeamSoclo');
   await click('Tìm nguồn đề',search);
   await foundLink.waitFor();

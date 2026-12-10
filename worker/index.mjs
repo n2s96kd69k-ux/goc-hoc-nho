@@ -17,7 +17,7 @@ export default {async fetch(request,env){
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const path=new URL(request.url).pathname;
   if(path==='/health'&&request.method==='GET')return reply({ok:true,service:'goc-hoc-nho-api',configured:!!(env.FIREBASE_PROJECT_ID&&env.FIREBASE_SERVICE_ACCOUNT&&env.FIREBASE_WEB_API_KEY),walletMigrationEnabled:false});
-  if(path==='/api/vact/ai-settings'||path==='/api/vact/team-check'||path==='/api/vact/recognize')return handleVactAi(request,env,path,reply);
+  if(path==='/api/vact/ai-settings'||path==='/api/vact/team-check'||path==='/api/vact/research-check'||path==='/api/vact/recognize')return handleVactAi(request,env,path,reply);
   if(path==='/api/research/validation')return handleValidation(request,env,reply);
   if(path==='/api/vact/tutor')return handleTutor(request,env,reply);
   if(path==='/api/research/bank-ai'||path.startsWith('/api/research/bank-ai/'))return handleResearchBankAi(request,env,path,reply);

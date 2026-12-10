@@ -38,12 +38,12 @@ const PAGES = {
 };
 
 const lazyPages = {
-  '/research': { load: () => import('./research/page.js?v=research-routes').then(({renderResearch, disposeResearch}) => ({render:renderResearch, dispose:disposeResearch})) },
+  '/research': { load: () => import('./research/page.js?v=research-connection-check').then(({renderResearch, disposeResearch}) => ({render:renderResearch, dispose:disposeResearch})) },
   '/practice': { load: () => import('./pages/practice.js?v=vact-tutor-5').then(({renderPractice, disposePractice}) => ({render:renderPractice, dispose:disposePractice})) },
   '/room': { load: () => import('./pages/room.js').then(({renderRoom, disposeRoom}) => ({render:renderRoom, dispose:disposeRoom})) },
   '/stats': { load: () => import('./pages/stats.js?v=streak-fire').then(({renderStats}) => ({render:renderStats})) },
   '/goals': { load: () => import('./pages/goals.js').then(({renderGoals}) => ({render:renderGoals})) },
-  '/admin': { load: () => import('./pages/admin.js?v=research-routes').then(({renderAdmin, disposeAdmin}) => ({render:renderAdmin, dispose:disposeAdmin})) },
+  '/admin': { load: () => import('./pages/admin.js?v=research-connection-check').then(({renderAdmin, disposeAdmin}) => ({render:renderAdmin, dispose:disposeAdmin})) },
 };
 
 let pendingRoute;

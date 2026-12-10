@@ -42,6 +42,8 @@ Khoanh toàn bộ đề trên bảng hoặc trên một trang tài liệu đã n
 
 Triển khai Worker đã build theo hướng dẫn đầu trang. Lưu khóa trong **Quản lý → API AI**, rồi chọn nhà cung cấp riêng cho từng tác vụ ở **API dùng trong Nghiên Cứu**.
 
+**Kiểm tra kết nối đã lưu** dùng chính Worker và khóa của từng tác vụ để đọc danh sách model. Kiểm tra này không gửi đề và không tạo một lượt xử lý AI. Khi tìm đề hoặc quét PDF gặp lỗi kết nối, thông báo ghi tên nhà cung cấp, đường API và loại lỗi Worker nhận được.
+
 - **Tìm đề bằng GPT** và **Quét PDF bằng GPT** hỗ trợ TeamSoclo và OpenAI. Tìm đề cần model hỗ trợ công cụ tìm kiếm web. Giao diện quét PDF báo nơi nhận ảnh trước khi gửi. Hai tác vụ dùng chung 25 lượt mỗi ngày theo giờ Việt Nam.
 - **Nghiên cứu AI ở Bước 2** hỗ trợ Claude, OpenAI và TeamSoclo cho cả ba vai trò. Với TeamSoclo, nhập giá đầu vào và đầu ra của model đã lưu để hệ thống tính ngân sách trước khi gọi. Claude dùng `RESEARCH_CLAUDE_KEY` khi chưa lưu khóa qua giao diện. Khi đặt `RESEARCH_CLAUDE_MODEL` khác mặc định, thiết lập cả `RESEARCH_INPUT_USD_PER_MTOK` và `RESEARCH_OUTPUT_USD_PER_MTOK` trên Worker.
 - **AI Tutor có kết nối** dùng nhà cung cấp được chọn ở đây. Lưu mô hình và ngân sách tương ứng trong **Quản lý → AI Tutor** khi đổi sang nhà cung cấp khác.

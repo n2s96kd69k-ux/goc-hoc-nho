@@ -2,7 +2,7 @@ import {verifiedUid,firestore,readDocument} from './transport.mjs';
 import {OWNER_UID} from './economy.mjs';
 import {studyDate} from './study-rewards.mjs';
 import {researchBody} from './research.mjs';
-import {aiConfigPath,aiResearchRoutes,aiResearchCredential} from './vact-ai.mjs';
+import {aiConfigPath,aiResearchRoutes,aiResearchCredential,aiProviderNetworkKind} from './vact-ai.mjs';
 const bankAiDailyLimit = 25;
 const bankAiString = {type:'string'};
 const bankAiRow = {
@@ -67,11 +67,23 @@ function bankAiUpstreamError(response,detail={}) {
 }
 
 async function bankAiPost(credential,body,timeout) {
-  const response = await fetch(credential.url,{
-    method:'POST',redirect:'error',signal:timeout,
-    headers:{Authorization:'Bearer '+credential.key,'Content-Type':'application/json'},
-    body:JSON.stringify({model:credential.model,store:false,...body}),
-  }).catch(()=>{ throw Error(timeout.aborted ? 'bank-ai-timeout' : 'bank-ai-connect'); });
+  const endpoint = credential.url.endsWith('/responses') ? 'responses' : 'chat-completions';
+  let response;
+  try {
+    response = await fetch(credential.url,{
+      method:'POST',redirect:'manual',signal:timeout,
+      headers:{Authorization:'Bearer '+credential.key,'Content-Type':'application/json'},
+      body:JSON.stringify({model:credential.model,store:false,...body}),
+    });
+  } catch (error) {
+    const network = aiProviderNetworkKind(error,timeout);
+    const code = network==='timeout' ? 'bank-ai-timeout' : network==='header' ? 'bank-ai-key' : 'bank-ai-connect';
+    throw Object.assign(Error(code),{network,endpoint});
+  }
+  if (response.status>=300 && response.status<400) {
+    await response.body?.cancel().catch(()=>{});
+    throw Object.assign(bankAiResponseError(response,'bank-ai-redirect'),{endpoint});
+  }
   const result = await researchBody(response,response.ok ? 850000 : 16000).catch(()=>null);
   if (timeout.aborted) throw Error('bank-ai-timeout');
   if (!response.ok) throw bankAiUpstreamError(response,result?.error);
@@ -177,10 +189,12 @@ const bankAiErrors = {
   'bank-ai-provider-changed':409,'bank-ai-limit':429,'bank-ai-quota':429,'bank-ai-credits':429,
   'bank-ai-region':502,'bank-ai-model':502,'bank-ai-upstream-request':502,'bank-ai-key':502,'bank-ai-provider':502,
   'bank-ai-connect':502,'bank-ai-response-format':502,'bank-ai-incomplete':502,'bank-ai-timeout':504,
+  'bank-ai-redirect':502,
 };
 
 export async function handleResearchBankAi(request,env,path,reply) {
   if (request.method !== 'GET' && request.method !== 'POST') return reply({error:'not-found'},404);
+  let provider;
   try {
     const uid = await verifiedUid(request,env);
     const account = await readDocument(env,'users/'+uid);
@@ -203,7 +217,7 @@ export async function handleResearchBankAi(request,env,path,reply) {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     const pages = scanning ? bankAiScanPages(input) : [];
     if (!scanning && (query.length < 4 || query.length > 300)) throw Error('invalid-request');
-    const provider = scanning ? routes.scanProvider : routes.searchProvider;
+    provider = scanning ? routes.scanProvider : routes.searchProvider;
     if (scanning && provider === null) throw Error('bank-ai-disabled');
     if (scanning && (input.provider ?? 'openai') !== provider) throw Error('bank-ai-provider-changed');
     if (!scanning) {
@@ -219,8 +233,9 @@ export async function handleResearchBankAi(request,env,path,reply) {
   } catch (error) {
     const code = error.code || error.message;
     const known = Object.hasOwn(bankAiErrors,code);
-    const {upstreamStatus,requestId} = error;
-    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v4',
+    const {upstreamStatus,requestId,network,endpoint} = error;
+    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v5',
+      ...(provider && {provider}),...(network && {network}),...(endpoint && {endpoint}),
       ...(upstreamStatus && {upstreamStatus}),...(requestId && {requestId})},known?bankAiErrors[code]:502);
   }
 }

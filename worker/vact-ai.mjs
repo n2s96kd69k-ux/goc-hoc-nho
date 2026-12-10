@@ -177,7 +177,7 @@ export function aiResearchRoutes(config,env) {
   const phase2Provider = select('phase2Provider','claude');
   const tutorProvider = select('tutorProvider',workerOpenAi ? 'openai' : active);
   const searchSupported = aiScanProviders.includes(searchProvider);
-  return {routingVersion:1,searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
+  return {routingVersion:1,connectionCheck:true,searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
     scanProvider,scanConfigured:aiScanProviders.includes(scanProvider) && configured(scanProvider),
     phase2Provider,phase2Configured:aiResearchOptions.phase2Provider.includes(phase2Provider) && configured(phase2Provider),
     tutorProvider,tutorConfigured:aiResearchOptions.tutorProvider.includes(tutorProvider) && configured(tutorProvider),
@@ -397,11 +397,67 @@ async function aiTeamModels(env, master) {
 }
 
 function aiTeamConnectionError(error, timeout) {
-  if (timeout.aborted) return Error('ai-team-timeout');
-  const message = String(error?.message || '');
-  if (/\b(?:dns|enotfound|eai_again)\b/i.test(message)) return Error('ai-team-dns');
-  if (/\b(?:tls|ssl|certificate)\b/i.test(message)) return Error('ai-team-tls');
-  return Error('ai-team-connection');
+  const kind = aiProviderNetworkKind(error,timeout);
+  return Error(['timeout','dns','tls'].includes(kind) ? 'ai-team-' + kind : 'ai-team-connection');
+}
+
+export function aiProviderNetworkKind(error,signal) {
+  if (signal.aborted || error?.name === 'TimeoutError') return 'timeout';
+  const detail = [error?.code,error?.message,error?.cause?.code,error?.cause?.message].join(' ');
+  if (/dns|\b(?:ENOTFOUND|EAI_AGAIN|ENODATA)\b/i.test(detail)) return 'dns';
+  if (/tls|ssl|certificate|\bCERT_[A-Z_]+\b/i.test(detail)) return 'tls';
+  if (/bytestring|invalid.{0,14}header|ERR_INVALID_HTTP_TOKEN/i.test(detail)) return 'header';
+  if (/connection (?:reset|lost|closed)|socket hang up|\b(?:ECONNRESET|EPIPE|UND_ERR_SOCKET)\b/i.test(detail)) return 'reset';
+  if (/\b(?:ECONNREFUSED|ENETUNREACH|EHOSTUNREACH)\b/i.test(detail)) return 'unreachable';
+  return 'connection';
+}
+
+async function aiCheckResearchProvider(env,config,provider,preferSaved) {
+  let credential;
+  try { credential = await aiResearchCredential(env,provider,config,{preferSaved}); }
+  catch { return {status:'key-unreadable'}; }
+  if (!credential) return {status:'missing-key'};
+  const url = new URL('/v1/models',credential.url);
+  const signal = AbortSignal.timeout(10000);
+  const headers = provider === 'claude' ? {'x-api-key':credential.key,'anthropic-version':'2023-06-01'}
+    : {Authorization:'Bearer '+credential.key};
+  let response;
+  try { response = await fetch(url,{method:'GET',redirect:'manual',headers,signal}); }
+  catch (error) { return {status:aiProviderNetworkKind(error,signal)}; }
+  const httpStatus = response.status;
+  if (!response.ok) {
+    await response.body?.cancel().catch(()=>{});
+    const status = httpStatus>=300&&httpStatus<400 ? 'redirect'
+      : [401,403].includes(httpStatus) ? 'key-denied' : httpStatus===429 ? 'rate-limit' : 'upstream';
+    return {status,httpStatus};
+  }
+  try {
+    const result = JSON.parse(new TextDecoder().decode(await aiBody(response,512*1024)));
+    if (Array.isArray(result?.data)) {
+      return {status:'ok',httpStatus,...(provider==='teamsoclo' && {listed:result.data.some(row=>row?.id===credential.model)})};
+    }
+    return {status:'invalid-response',httpStatus};
+  } catch (error) {
+    return {status:signal.aborted?'timeout':'invalid-response',httpStatus};
+  }
+}
+
+async function aiResearchConnectionCheck(env) {
+  const config = await readDocument(env,aiConfigPath);
+  const routes = aiResearchRoutes(config,env);
+  const probes = new Map();
+  const checks = await Promise.all(Object.entries(aiResearchOptions).map(async ([route,allowed])=>{
+    const provider = routes[route];
+    if (!provider) return {route,provider:null,status:'disabled'};
+    if (!allowed.includes(provider)) return {route,provider,status:'unsupported'};
+    const preferSaved = route!=='tutorProvider' || Object.hasOwn(config??{},'tutorProvider');
+    const usesDirectKey = provider==='openai' && Boolean(openAiWorkerKey(env)) && !(preferSaved && config?.keys?.openai);
+    const source = usesDirectKey ? 'worker-openai' : provider;
+    if (!probes.has(source)) probes.set(source,aiCheckResearchProvider(env,config,provider,preferSaved));
+    const {listed,...result} = await probes.get(source);
+    return {route,provider,...result,...(listed!==undefined && route!=='tutorProvider' && {listed})};
+  }));
+  return {checks};
 }
 
 async function aiTeamText(credentials, image, mode) {
@@ -515,17 +571,19 @@ const aiErrors = {
 
 export async function handleVactAi(request, env, path, reply) {
   const teamCheck = path === '/api/vact/team-check';
-  const settings = path === '/api/vact/ai-settings' || teamCheck;
-  if (teamCheck && request.method !== 'GET') return reply({error:'not-found'},404);
+  const researchCheck = path === '/api/vact/research-check';
+  const settings = path === '/api/vact/ai-settings' || teamCheck || researchCheck;
+  if ((teamCheck || researchCheck) && request.method !== 'GET') return reply({error:'not-found'},404);
   if (request.method !== 'POST' && request.method !== 'GET') return reply({error: 'not-found'}, 404);
   try {
     const uid = await verifiedUid(request, env);
     if (settings && uid !== OWNER_UID) throw Error('owner-required');
     const directKey = openAiWorkerKey(env);
-    const master = (settings || !directKey) ? await aiMasterKey(env) : null;
+    const master = !researchCheck && (settings || !directKey) ? await aiMasterKey(env) : null;
     if (settings) {
       const account = await readDocument(env, 'users/' + uid);
       if (!account || account.status === 'banned') throw Error('access-denied');
+      if (researchCheck) return reply({ok:true,result:await aiResearchConnectionCheck(env)});
       if (teamCheck) return reply({ok:true,result:await aiTeamModels(env,master)});
       return reply({ok: true, result: await aiSettings(request, env, master)});
     }
