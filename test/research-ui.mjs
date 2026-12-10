@@ -58,7 +58,17 @@ globalThis.fetch=async (url,options={})=>{
     assert.equal(options.headers.Authorization,'Bearer '+(team?teamKey:bankKey));
     assert.equal(input.store,false);
     assert.equal(input.model,team?'gpt-5.6-luna':'gpt-4.1-mini');
-    if (team) assert.equal(input.tools,undefined);
+    if (team && input.tools) {
+      assert.deepEqual(input.tools,[{type:'web_search'}]);
+      assert.equal(input.tool_choice,'required');
+      assert.equal(input.input,'đề thi thử TeamSoclo');
+      bankCalls.push({...input,team});
+      return Response.json({status:'completed',output_text:'Đề từ TeamSoclo',output:[{type:'message',role:'assistant',content:[{
+        type:'output_text',text:'Đề từ TeamSoclo',annotations:[
+          {type:'url_citation',url:'https://exam.example/team-vact.pdf',title:'Đề từ TeamSoclo'},
+        ],
+      }]}]});
+    }
     if (input.input==='đề thi thử lỗi cấu hình') {
       return Response.json({error:{code:'invalid_value',param:'input',message:'Private provider diagnostic'}},
         {status:400,headers:{'x-request-id':'req_research_2027'}});
@@ -499,6 +509,10 @@ try {
     assert.equal(result.status(),200);
     assert.ok(!(await result.text()).includes(key));
   }
+  const activeForm=ownerPage.locator('[data-ai-active]');
+  await activeForm.getByLabel('AI đang dùng').selectOption('openai');
+  await click('Áp dụng',activeForm);
+  await ownerPage.getByText('Đã áp dụng ChatGPT / OpenAI.',{exact:true}).waitFor();
   await ownerPage.getByRole('combobox',{name:'Nhà cung cấp quét PDF',exact:true}).selectOption('teamsoclo');
   await click('Lưu nhà cung cấp quét PDF',ownerPage);
   await ownerPage.getByText('Đã chọn TeamSoclo / GPT để quét PDF.',{exact:true}).waitFor();
@@ -537,6 +551,28 @@ try {
   assert.equal(await found.getByLabel('Đường dẫn nguồn').inputValue(),'https://exam.example/de-vact.pdf');
   await click('Đóng',found);
 
+  await click('Tìm đề bằng GPT');
+  await search.getByText(/Tìm nguồn công khai qua ChatGPT \/ OpenAI/).waitFor();
+  await activeForm.getByLabel('AI đang dùng').selectOption('teamsoclo');
+  await click('Áp dụng',activeForm);
+  await ownerPage.getByText('Đã áp dụng TeamSoclo / GPT.',{exact:true}).waitFor();
+  await ownerPage.getByText(/Tìm đề web dùng TeamSoclo \/ GPT/).waitFor();
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử TeamSoclo');
+  await click('Tìm nguồn đề',search);
+  await search.getByText(/Worker 409 · bank-ai-search-provider-changed/).waitFor();
+  assert.equal(bankCalls.length,1);
+  await click('Đóng',search);
+
+  await click('Tìm đề bằng GPT');
+  await search.getByText(/Tìm nguồn công khai qua TeamSoclo \/ GPT/).waitFor();
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử TeamSoclo');
+  await click('Tìm nguồn đề',search);
+  await foundLink.waitFor();
+  assert.equal(await foundLink.getAttribute('href'),'https://exam.example/team-vact.pdf');
+  assert.equal(bankCalls[1].team,true);
+  assert.equal(bankRecoveryCalls.length,1);
+  await click('Đóng',search);
+
   const allExams=page.getByRole('button',{name:'Xem mọi bộ đề',exact:true});
   if(await allExams.count())await allExams.click();
   await click('Quét PDF bằng GPT');
@@ -547,10 +583,11 @@ try {
   await gpt.getByText('3 câu để duyệt',{exact:true}).waitFor();
   assert.equal(await gpt.getByRole('checkbox',{name:/Câu 10/}).count(),1);
   assert.equal(await gpt.getByRole('checkbox',{name:/Câu 9/}).isChecked(),false);
-  assert.equal(bankCalls[0].team,false);
-  assert.ok(bankCalls[1].team && bankCalls[2].team);
-  assert.match(bankCalls[1].input[0].content[2].image_url,/^data:image\/jpeg;base64,/);
-  assert.equal(bankCalls[2].input[0].content[1].text,'Trang PDF 3');
+  const scans=bankCalls.filter(call=>!call.tools);
+  assert.equal(scans.length,2);
+  assert.ok(scans.every(call=>call.team));
+  assert.match(scans[0].input[0].content[2].image_url,/^data:image\/jpeg;base64,/);
+  assert.equal(scans[1].input[0].content[1].text,'Trang PDF 3');
   await env.withSecurityRulesDisabled(async ctx=>{
     const before=await getDocs(collection(ctx.firestore(),'research','phase1','questions'));
     assert.ok(!before.docs.some(row=>row.data().question_number==='8'));

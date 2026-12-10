@@ -163,15 +163,21 @@ const claudeWorkerKey = env => typeof env.RESEARCH_CLAUDE_KEY === 'string' ? env
 
 export function aiResearchRoutes(config,env) {
   const scanProvider = aiScanProviders.includes(config?.scanProvider) ? config.scanProvider : 'openai';
-  const searchConfigured = Boolean(openAiWorkerKey(env) || config?.keys?.openai);
-  return {scanProvider,searchConfigured,
-    scanConfigured:scanProvider === 'openai' ? searchConfigured : Boolean(config?.keys?.teamsoclo),
+  const workerOpenAi = Boolean(openAiWorkerKey(env));
+  const configured = provider => Boolean(config?.keys?.[provider] || (provider === 'openai' && workerOpenAi));
+  const legacyProvider = !Object.hasOwn(config ?? {},'active') && workerOpenAi ? 'openai' : null;
+  const searchProvider = Object.hasOwn(aiProviders,config?.active) ? config.active : legacyProvider;
+  const searchSupported = aiScanProviders.includes(searchProvider);
+  return {searchProvider,searchSupported,searchConfigured:searchSupported && configured(searchProvider),
+    scanProvider,scanConfigured:configured(scanProvider),
     claudeConfigured:Boolean(config?.keys?.claude || claudeWorkerKey(env))};
 }
 
-export async function aiResearchCredential(env,provider,config) {
+export async function aiResearchCredential(env,provider,config,{preferSaved=false}={}) {
   const direct = provider === 'openai' && openAiWorkerKey(env);
-  if (direct) return {provider,key:direct,model:aiProviders.openai.model,url:'https://api.openai.com/v1/responses'};
+  if (direct && !(preferSaved && config?.keys?.openai)) {
+    return {provider,key:direct,model:aiProviders.openai.model,url:'https://api.openai.com/v1/responses'};
+  }
   const saved = config === undefined ? await readDocument(env,aiConfigPath) : config;
   const sealed = saved?.keys?.[provider];
   const fallback = provider === 'claude' ? claudeWorkerKey(env) : '';

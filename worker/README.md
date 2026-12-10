@@ -42,7 +42,7 @@ Khoanh toàn bộ đề trên bảng hoặc trên một trang tài liệu đã n
 
 Triển khai Worker đã build theo hướng dẫn đầu trang. Chủ hệ thống thêm hoặc cập nhật khóa trong **Quản lý → API AI**.
 
-- **Tìm đề bằng GPT** dùng OpenAI để tìm nguồn web có trích dẫn. Worker ưu tiên Secret `VACT_OPENAI_API_KEY` nếu đã cấu hình.
+- **Tìm đề bằng GPT** dùng nhà cung cấp ở **AI đang dùng** sau khi bấm **Áp dụng**. Chọn **TeamSoclo / GPT** hoặc **ChatGPT / OpenAI**. TeamSoclo dùng model và khóa đã lưu, với công cụ tìm kiếm web nếu gói API và model hỗ trợ. Website chỉ hiện nguồn từ trích dẫn do công cụ trả về.
 - **Quét PDF bằng GPT** dùng OpenAI mặc định. Chọn **TeamSoclo / GPT** ở mục **Nhà cung cấp quét PDF** nếu muốn dùng khóa và model TeamSoclo đã lưu. Giao diện báo nơi nhận ảnh trước khi quét. Tìm đề và quét PDF dùng chung 25 lượt mỗi ngày theo giờ Việt Nam.
 - **Nghiên cứu AI** đọc khóa Claude từ cùng mục **API AI**. Mô hình mặc định là Claude Sonnet 4.6 với giá ước tính 3 USD đầu vào và 15 USD đầu ra mỗi triệu token. Thiết lập tương thích `RESEARCH_CLAUDE_KEY` vẫn được dùng khi chưa lưu khóa qua giao diện. Khi đặt `RESEARCH_CLAUDE_MODEL` khác mặc định, thiết lập cả `RESEARCH_INPUT_USD_PER_MTOK` và `RESEARCH_OUTPUT_USD_PER_MTOK` trên Worker.
 

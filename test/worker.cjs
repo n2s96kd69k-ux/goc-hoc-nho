@@ -51,6 +51,8 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
  let teamText = '{"readable":true,"text":"Tiếng Việt"}';
  let calls = 0, readable = true, providerFailure = false;
  const searchModels = [];
+ const teamSearches = [];
+ let openAiChatCalls = 0;
  const recoverySignals = [];
  const original = global.fetch;
  global.fetch = async (url, options = {}) => {
@@ -91,6 +93,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    ]}]});
   }
   if (hostname === 'api.openai.com' && pathname === '/v1/chat/completions' && body.web_search_options) {
+   openAiChatCalls++;
    assert.equal(options.headers.Authorization,'Bearer '+keys.openai);
    assert.equal(options.redirect,'error');
    assert.equal(options.signal,recoverySignals.at(-1));
@@ -108,6 +111,17 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    }}]});
   }
   if (hostname === 'gpt.teamsoclo.site') {
+   if (body?.tools) {
+    assert.equal(pathname,'/v1/responses');
+    assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
+    assert.deepEqual(body.tools,[{type:'web_search'}]);
+    assert.equal(body.tool_choice,'required');
+    teamSearches.push(body.model);
+    if (body.input === 'TeamSoclo mất kết nối') throw new TypeError('private team network detail');
+    return Response.json({status:'completed',output_text:'Nguồn đề',output:[{type:'message',role:'assistant',content:[
+     {type:'output_text',text:'Nguồn đề',annotations:[{type:'url_citation',url:'https://exam.example/team.pdf',title:'Đề từ TeamSoclo'}]},
+    ]}]});
+   }
    assert.equal(options.redirect,'manual');
    if (pathname === '/v1/models') {
     assert.equal(options.headers.Authorization,'Bearer teamsoclo-test-key');
@@ -194,9 +208,13 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(JSON.parse(researchBody).result.configured,true,'Bước 2 uses Claude saved in API AI');
   assert.equal(JSON.parse(researchBody).result.model,'claude-sonnet-4-6');
   assert.ok(!researchBody.includes(keys.claude));
-  const bankSearch = query => worker.fetch(new Request('https://worker/api/research/bank-ai/search',{
-   method:'POST',headers:{Authorization:'Bearer '+OWNER_UID,'Content-Type':'application/json'},body:JSON.stringify({query}),
-  }),env);
+  const bankSearch = (query,provider,environment=env) => worker.fetch(new Request('https://worker/api/research/bank-ai/search',{
+   method:'POST',headers:{Authorization:'Bearer '+OWNER_UID,'Content-Type':'application/json'},body:JSON.stringify({query,provider}),
+  }),environment);
+  const bankStatus = (environment=env) => worker.fetch(new Request('https://worker/api/research/bank-ai',{
+   headers:{Authorization:'Bearer '+OWNER_UID},
+  }),environment);
+  assert.equal((await settings({action:'activate',provider:'openai'})).status,200);
   const compatibleSearch = await bankSearch('đề thi thử 2027');
   assert.equal(compatibleSearch.status,200,'Search retries a known model incompatibility');
   assert.equal((await compatibleSearch.json()).result.sources[0].url,'https://exam.example/exam.pdf');
@@ -204,7 +222,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   const bill = await bankSearch('kiểm tra số dư');
   assert.equal(bill.status,429);
   const billText = await bill.text();
-  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v2',upstreamStatus:429,requestId:'req_abc123'});
+  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v3',upstreamStatus:429,requestId:'req_abc123'});
   assert.ok(!billText.includes(keys.openai));
   const badParams = await bankSearch('kiểm tra cấu hình');
   assert.equal(badParams.status,502);
@@ -220,13 +238,12 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(docs.get(usage).count,usageBefore+1,'Recovery consumes one application search slot');
   const unreachable = await bankSearch('kiểm tra kết nối');
   assert.equal(unreachable.status,502);
-  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v2'});
+  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v3'});
   const unreadable = await bankSearch('kiểm tra phản hồi');
   assert.equal(unreadable.status,502);
-  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v2',
+  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v3',
    upstreamStatus:200,requestId:'req_abc123'});
-
-
+  assert.equal((await settings({action:'activate',provider:'grok'})).status,200);
   readable = false;
   assert.equal((await (await recognize()).json()).result.text,'');
   providerFailure = true;
@@ -281,7 +298,31 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(docs.get(document('vactAi/config')).scanProvider,'teamsoclo');
   assert.equal(gatewaySave.status,200);
   assert.ok(!(await gatewaySave.text()).includes(gateway.apiKey));
-  assert.equal((await settings({action:'activate',provider:'teamsoclo'})).status,200);
+  const unsupported = await bankSearch('đề thi thử 2027');
+  assert.equal(unsupported.status,422,'MyScript cannot search the web');
+  assert.equal((await unsupported.json()).error,'bank-ai-search-unsupported');
+  const applyTeam = await settings({action:'activate',provider:'teamsoclo'});
+  assert.equal(applyTeam.status,200);
+  assert.equal((await applyTeam.json()).result.research.searchProvider,'teamsoclo');
+  const beforeOpenAiSearches = searchModels.length;
+  const beforeOpenAiChatCalls = openAiChatCalls;
+  const competingOpenAiEnv = {...env,VACT_OPENAI_API_KEY:'unrelated-cloudflare-openai-key'};
+  const bankSettings = (await (await bankStatus(competingOpenAiEnv)).json()).result;
+  assert.equal(bankSettings.searchProvider,'teamsoclo','An applied selection wins over an unrelated Cloudflare OpenAI key');
+  assert.equal(bankSettings.searchConfigured,true);
+  const stale = await bankSearch('đề thi thử 2027','openai');
+  assert.equal(stale.status,409);
+  const fromTeam = await bankSearch('đề thi thử 2027','teamsoclo',competingOpenAiEnv);
+  assert.equal(fromTeam.status,200);
+  assert.deepEqual((await fromTeam.json()).result.sources,[{
+   url:'https://exam.example/team.pdf',title:'Đề từ TeamSoclo',host:'exam.example',
+  }]);
+  assert.deepEqual(teamSearches,['gpt-5.6-luna']);
+  const teamUnreachable = await bankSearch('TeamSoclo mất kết nối','teamsoclo');
+  assert.equal((await teamUnreachable.json()).error,'bank-ai-connect');
+  assert.deepEqual(teamSearches,['gpt-5.6-luna','gpt-5.6-luna']);
+  assert.equal(searchModels.length,beforeOpenAiSearches,'TeamSoclo errors must not send the query to OpenAI');
+  assert.equal(openAiChatCalls,beforeOpenAiChatCalls);
   assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'image');
   assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Tiếng Việt');
   assert.equal(calls,13);
@@ -323,6 +364,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   const callsBeforeLimit = calls;
   assert.equal((await (await recognize(OWNER_UID)).json()).error,'ai-account-limit');
   assert.equal(calls,callsBeforeLimit);
+  assert.equal((await settings({action:'activate',provider:null})).status,200);
+  const inactive = await bankSearch('đề thi thử 2027',undefined,competingOpenAiEnv);
+  assert.equal(inactive.status,503);
+  assert.equal((await inactive.json()).error,'bank-ai-search-inactive');
  } finally {
   global.fetch = original;
  }

@@ -1,6 +1,6 @@
 import { listAnnouncements, publishAnnouncement, deleteAnnouncement } from '../admin/announcements.js';
 import { renderVactAdmin } from '../admin/vact.js?v=vact-format-2';
-import { renderVactAiAdmin } from '../admin/vact-ai.js?v=central-ai';
+import { renderVactAiAdmin } from '../admin/vact-ai.js?v=bank-active-provider';
 import { requireAdmin, getCurrentUser, getAccountAccess, OWNER_UID } from '../cloud.js';
 import { navigate, currentRoute } from '../router.js';
 import { escapeHtml as esc } from '../utils.js';
@@ -62,7 +62,7 @@ export async function renderAdmin(root, params = {}) {
   }
   else if (tab === 'research') {
     try {
-      const {mountResearch} = await import('../research/page.js?v=bank-diagnostics');
+      const {mountResearch} = await import('../research/page.js?v=bank-active-provider');
       if (alive()) mountResearch(view, alive);
     } catch {
       if (alive()) view.textContent = 'Chưa tải được kho Nghiên Cứu. Hãy tải lại trang.';

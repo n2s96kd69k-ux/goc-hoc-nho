@@ -87,7 +87,7 @@ const fixtureService=`
     assert.equal(await keyField.inputValue(),'');
     await page.getByLabel('AI đang dùng').selectOption('openai');
     await page.getByRole('button',{name:'Áp dụng',exact:true}).click();
-    await page.getByRole('status').filter({hasText:'Đã bật nhận dạng bằng ChatGPT'}).waitFor();
+    await page.getByRole('status').filter({hasText:'Đã áp dụng ChatGPT'}).waitFor();
     await page.getByRole('button',{name:'Xóa khóa',exact:true}).click();
     await page.locator('.modal [data-act="ok"]').click();
     await page.getByRole('status').filter({hasText:'Đã xóa khóa API.'}).waitFor();

@@ -8,10 +8,10 @@ const options = Object.entries(providers).map(([id, label]) => `<option value="$
 export function renderVactAiAdmin(view, alive) {
   view.innerHTML = `
     <section class="admin-panel admin-form-panel">
-      <h2>AI cho bảng nháp V-ACT</h2>
-      <p class="admin-caption">Chọn nhà cung cấp nhận dạng nét bút, giải bài và kiểm tra bài trên bảng nháp.</p>
+      <h2>Nhà cung cấp AI</h2>
+      <p class="admin-caption">Chọn nhà cung cấp cho bảng nháp V-ACT và tìm đề web trong Nghiên Cứu.</p>
       <form class="admin-form" data-ai-active>
-        <label>AI đang dùng<select name="provider"><option value="">Tắt nhận dạng AI</option>${options}</select></label>
+        <label>AI đang dùng<select name="provider"><option value="">Tắt AI</option>${options}</select></label>
         <button class="admin-button" type="submit">Áp dụng</button>
       </form>
       <p class="admin-caption" data-ai-limit></p>
@@ -76,9 +76,14 @@ export function renderVactAiAdmin(view, alive) {
       scanForm.hidden = !research;
       const researchStatus = view.querySelector('[data-ai-research]');
       if (research) {
-        researchStatus.textContent = 'Tìm đề web dùng OpenAI (' + (research.searchConfigured ? 'đã có khóa' : 'chưa có khóa') +
-          '). Nhiệm vụ Claude ở Bước 2 dùng khóa Claude (' + (research.claudeConfigured ? 'đã có khóa' : 'chưa có khóa') + ').';
-        const credentials = {openai:research.searchConfigured,teamsoclo:state.configured.teamsoclo};
+        const searchStatus = !Object.hasOwn(research,'searchProvider')
+          ? 'Cập nhật Worker để mục Tìm đề web dùng nhà cung cấp ở AI đang dùng.'
+          : research.searchSupported
+            ? 'Tìm đề web dùng ' + providers[research.searchProvider] + (research.searchConfigured ? '.' : ' (chưa có khóa).')
+            : 'Áp dụng TeamSoclo / GPT hoặc ChatGPT / OpenAI ở AI đang dùng để tìm đề web.';
+        researchStatus.textContent = searchStatus + ' Nhiệm vụ Claude ở Bước 2 dùng khóa Claude (' +
+          (research.claudeConfigured ? 'đã có khóa' : 'chưa có khóa') + ').';
+        const credentials = {openai:state.configured.openai || state.recognitionManagedByWorker,teamsoclo:state.configured.teamsoclo};
         for (const option of scanSelector.options) option.disabled = !credentials[option.value];
         for (const control of scanForm.elements) control.disabled = disabled || !Object.values(credentials).some(Boolean);
         scanSelector.value = research.scanProvider;
@@ -116,7 +121,7 @@ export function renderVactAiAdmin(view, alive) {
   activeForm.onsubmit = event => {
     event.preventDefault();
     const provider = selector.value || null;
-    update({action: 'activate', provider}, provider ? 'Đã bật nhận dạng bằng ' + providers[provider] + '.' : 'Đã tắt nhận dạng AI.');
+    update({action: 'activate', provider}, provider ? 'Đã áp dụng ' + providers[provider] + '.' : 'Đã tắt AI.');
   };
   scanForm.onsubmit = event => {
     event.preventDefault();

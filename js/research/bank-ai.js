@@ -5,10 +5,14 @@ import {openPdf,captureRegion} from './pdf.js';
 import {button,dialog,field,saveButton,status,submit} from './ui.js';
 
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
+const searchProviderLabels = {openai:'ChatGPT / OpenAI',teamsoclo:'TeamSoclo / GPT'};
 const errors = {
   'not-found':'Cập nhật Cloudflare Worker để sử dụng GPT ở Bước 1.',
   'bank-ai-disabled':'Chưa có khóa cho tác vụ này. Chủ hệ thống có thể thêm ở Quản lý → API AI.',
   'bank-ai-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp quét PDF để kiểm tra và xác nhận nơi nhận ảnh.',
+  'bank-ai-search-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp tìm đề để xem cấu hình mới.',
+  'bank-ai-search-inactive':'Chọn và áp dụng nhà cung cấp ở Quản lý → API AI để tìm đề.',
+  'bank-ai-search-unsupported':'Chọn TeamSoclo / GPT hoặc ChatGPT / OpenAI ở Quản lý → API AI để tìm đề web.',
   'ai-config-key':'Worker chưa mở được khóa API đã lưu.',
   'bank-ai-key':'Nhà cung cấp từ chối khóa hoặc quyền dùng mô hình.',
   'bank-ai-quota':'Nhà cung cấp đang giới hạn lượt gọi. Thử lại sau.',
@@ -55,7 +59,7 @@ async function bankRequest(action='', payload, signal) {
     }
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
     details.push('Worker ' + response.status,code);
-    if (data?.error === 'bank-ai-provider' && data.diagnostics !== 'v2') details.push('chưa có chẩn đoán v2');
+    if (data?.error === 'bank-ai-provider' && !['v2','v3'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
     throw Error(errors[code] + ' (' + details.join(' · ') + ')');
   }
   return data.result;
@@ -63,17 +67,40 @@ async function bankRequest(action='', payload, signal) {
 
 export function bankAiSearch(root, openExam) {
   const request = new AbortController();
+  let provider;
   const node = dialog(root,'Tìm đề bằng GPT','<form class="research-form">' +
     field('query','Kỳ thi, năm hoặc chủ đề','',{type:'search',required:true,max:300}) +
     '<div>' + saveButton('Tìm nguồn đề') + '</div></form>' +
-    '<p>Tìm nguồn công khai bằng OpenAI. Mở nguồn để kiểm tra hoặc lưu link vào một bộ đề mới.</p>' +
+    '<p data-search-provider>Đang tải nhà cung cấp từ Quản lý → API AI…</p>' +
     '<div class="research-actions" data-web-fallback hidden>' +
       '<a class="btn btn-soft btn-sm" target="_blank" rel="noopener noreferrer">Tìm bằng Google</a></div>' +
     '<ul class="research-list" data-sources></ul>',()=>request.abort());
   const list = node.querySelector('[data-sources]'), notice = node.querySelector('.research-status');
   const fallback = node.querySelector('[data-web-fallback]');
   const queryField = node.querySelector('[name="query"]');
-  queryField.addEventListener('input',()=>{fallback.hidden = true; status(notice,'');});
+  const searchButton = node.querySelector('[type="submit"]');
+  const providerNotice = node.querySelector('[data-search-provider]');
+  searchButton.disabled = true;
+  void bankRequest('',undefined,request.signal).then(config=>{
+    if (!node.open) return;
+    if (!Object.hasOwn(config,'searchProvider')) throw Error('Cập nhật Cloudflare Worker để tìm đề bằng cấu hình API AI.');
+    if (!config.searchProvider) throw Error(errors['bank-ai-search-inactive']);
+    if (!Object.hasOwn(searchProviderLabels,config.searchProvider)) throw Error(errors['bank-ai-search-unsupported']);
+    if (!config.searchConfigured) throw Error(errors['bank-ai-disabled']);
+    provider = config.searchProvider;
+    providerNotice.textContent = 'Tìm nguồn công khai qua ' + searchProviderLabels[provider] + '. Mở nguồn để kiểm tra hoặc tạo bộ đề.';
+    fallback.hidden = true;
+    searchButton.disabled = false;
+  }).catch(error=>{
+    if (!node.open) return;
+    providerNotice.textContent = error.message;
+    if (queryField.value.trim()) showFallback(queryField.value);
+  });
+  queryField.addEventListener('input',()=>{
+    if (!provider && queryField.value.trim()) showFallback(queryField.value);
+    else fallback.hidden = true;
+    status(notice,'');
+  });
   const sameQuery = query => node.open && queryField.value === query;
   function showFallback(query) {
     const url = new URL('https://www.google.com/search');
@@ -82,12 +109,13 @@ export function bankAiSearch(root, openExam) {
     fallback.hidden = false;
   }
   submit(node,async ({query})=>{
+    if (!provider) return;
     list.replaceChildren();
     fallback.hidden = true;
     status(notice,'GPT đang tìm nguồn đề…');
     let sources;
     try {
-      ({sources} = await bankRequest('search',{query},request.signal));
+      ({sources} = await bankRequest('search',{query,provider},request.signal));
     } catch (error) {
       if (!sameQuery(query)) return;
       showFallback(query);
