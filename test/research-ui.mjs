@@ -148,6 +148,11 @@ async function open(role) {
       'Access-Control-Allow-Methods':'GET, POST, OPTIONS'};
     const method=route.request().method();
     if(method==='OPTIONS')return route.fulfill({status:204,headers});
+    if (route.request().url().endsWith('/bank-ai/search') && route.request().postDataJSON()?.query==='Đề thi thử với Worker cũ') {
+      return route.fulfill({status:502,contentType:'application/json',headers,
+        body:JSON.stringify({ok:false,error:'bank-ai-provider'})});
+    }
+
     const response=await worker.fetch(new Request(route.request().url(),{
       method,headers:{Authorization:'Bearer '+testUid(role),Origin:'https://gochocnho.id.vn','Content-Type':'application/json'},
       body:route.request().postData() || undefined,
@@ -495,12 +500,15 @@ try {
 
   await click('Tìm đề bằng GPT');
   const search=page.getByRole('dialog',{name:'Tìm đề bằng GPT'});
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('Đề thi thử với Worker cũ');
+  await click('Tìm nguồn đề',search);
+  await search.getByText(/Worker 502 · bank-ai-provider · chưa có chẩn đoán v2/).waitFor();
   await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử 2027');
   await click('Tìm nguồn đề',search);
   const google=search.getByRole('link',{name:'Tìm bằng Google',exact:true});
   await google.waitFor();
   assert.equal(new URL(await google.getAttribute('href')).searchParams.get('q'),'đề thi thử 2027');
-  await search.getByText(/HTTP 400 · Mã req_research_2027/).waitFor();
+  await search.getByText(/HTTP 400 · Mã req_research_2027 · Worker 502 · bank-ai-upstream-request/).waitFor();
   assert.equal(await search.getByText(/Private provider diagnostic/).count(),0);
   await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('Đề thi thử V-ACT có đáp án');
   await click('Tìm nguồn đề',search);

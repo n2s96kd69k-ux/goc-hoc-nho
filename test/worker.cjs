@@ -78,6 +78,8 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    if (body.input === 'đề thi thử 2027' && body.model === 'gpt-4.1-mini') {
     return Response.json({error:{code:'model_not_found',param:'model',message:keys.openai}},{status:404,headers});
    }
+   if (body.input === 'kiểm tra kết nối') throw new TypeError('private network detail');
+   if (body.input === 'kiểm tra phản hồi') return new Response('private provider content',{status:200,headers});
    if (body.input === 'kiểm tra số dư') return Response.json({error:{code:'credit_balance_exhausted',message:keys.openai}},{status:429,headers});
    if (body.input === 'kiểm tra cấu hình') return Response.json({error:{code:'invalid_value',param:'input',message:keys.openai}},{status:400,headers});
    return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[
@@ -181,12 +183,20 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   const bill = await bankSearch('kiểm tra số dư');
   assert.equal(bill.status,429);
   const billText = await bill.text();
-  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',upstreamStatus:429,requestId:'req_abc123'});
+  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v2',upstreamStatus:429,requestId:'req_abc123'});
   assert.ok(!billText.includes(keys.openai));
   const badParams = await bankSearch('kiểm tra cấu hình');
   assert.equal(badParams.status,502);
   assert.equal((await badParams.json()).error,'bank-ai-upstream-request');
   assert.equal(searchModels.length,4,'Do not retry billing errors or arbitrary request rejections');
+  const unreachable = await bankSearch('kiểm tra kết nối');
+  assert.equal(unreachable.status,502);
+  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v2'});
+  const unreadable = await bankSearch('kiểm tra phản hồi');
+  assert.equal(unreadable.status,502);
+  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v2',
+   upstreamStatus:200,requestId:'req_abc123'});
+
 
   readable = false;
   assert.equal((await (await recognize()).json()).result.text,'');

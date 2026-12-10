@@ -16,7 +16,10 @@ const errors = {
   'bank-ai-model':'Nhà cung cấp từ chối mô hình hoặc công cụ tìm kiếm web. Kiểm tra quyền truy cập của dự án API.',
   'bank-ai-region':'Nhà cung cấp không phục vụ khu vực mà Worker gửi yêu cầu.',
   'bank-ai-upstream-request':'Nhà cung cấp từ chối cấu hình yêu cầu. Mã bên dưới giúp đối chiếu trong nhật ký.',
-  'bank-ai-provider':'Máy chủ GPT chưa trả được kết quả. Hãy thử lại sau.',
+  'bank-ai-provider':'Máy chủ GPT chưa trả được kết quả.',
+  'bank-ai-connect':'Worker chưa kết nối được với nhà cung cấp AI.',
+  'bank-ai-response-format':'Nhà cung cấp AI trả dữ liệu sai định dạng.',
+  'request-too-large':'Dữ liệu gửi để xử lý vượt quá giới hạn.',
   'database-error':'Worker gặp lỗi khi đọc hoặc cập nhật dữ liệu của tác vụ.',
   'service-auth-failed':'Worker chưa kết nối được với Firebase.',
   'configuration-error':'Worker thiếu cấu hình máy chủ.',
@@ -44,13 +47,16 @@ async function bankRequest(action='', payload, signal) {
   const data = await response.json().catch(()=>null);
   if (getCurrentUser() !== user) throw Error('Tài khoản đã thay đổi.');
   if (!response.ok || !data?.ok) {
-    const message = errors[data?.error] || errors[response.status === 404 ? 'not-found' : ''] || errors['bank-ai-provider'];
+    const code = Object.hasOwn(errors,data?.error) ? data.error
+      : response.status === 404 ? 'not-found' : 'bank-ai-provider';
     const details = [];
     if (Number.isSafeInteger(data?.upstreamStatus) && data.upstreamStatus >= 100 && data.upstreamStatus <= 599) {
       details.push('HTTP ' + data.upstreamStatus);
     }
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
-    throw Error(message + (details.length ? ' (' + details.join(' · ') + ')' : ''));
+    details.push('Worker ' + response.status,code);
+    if (data?.error === 'bank-ai-provider' && data.diagnostics !== 'v2') details.push('chưa có chẩn đoán v2');
+    throw Error(errors[code] + ' (' + details.join(' · ') + ')');
   }
   return data.result;
 }

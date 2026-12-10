@@ -1482,11 +1482,16 @@ function bankAiScanPages(input) {
   return pages;
 }
 
+function bankAiResponseError(response,reason) {
+  const requestId = response.headers.get('x-request-id') || '';
+  return Object.assign(Error(reason),{upstreamStatus:response.status,
+    ...(/^[A-Za-z0-9_-]{6,100}$/.test(requestId) ? {requestId} : {})});
+}
+
 function bankAiUpstreamError(response,detail={}) {
   const status = response.status;
   const code = detail?.code;
   const param = detail?.param;
-  const requestId = response.headers.get('x-request-id') || '';
   let reason = 'bank-ai-provider';
   if (status === 402 || [
     'credit_balance_exhausted','insufficient_quota','billing_hard_limit_reached',
@@ -1501,8 +1506,7 @@ function bankAiUpstreamError(response,detail={}) {
   else if (status === 429) reason = 'bank-ai-quota';
   else if ([408,504].includes(status)) reason = 'bank-ai-timeout';
   else if ([400,404,422].includes(status)) reason = 'bank-ai-upstream-request';
-  return Object.assign(Error(reason),{upstreamStatus:status,
-    ...(/^[A-Za-z0-9_-]{6,100}$/.test(requestId) ? {requestId} : {})});
+  return bankAiResponseError(response,reason);
 }
 
 async function bankAiResponses(credential,body,timeout=AbortSignal.timeout(85000)) {
@@ -1511,20 +1515,21 @@ async function bankAiResponses(credential,body,timeout=AbortSignal.timeout(85000
       method:'POST',redirect:'error',signal:timeout,
       headers:{Authorization:'Bearer '+credential.key,'Content-Type':'application/json'},
       body:JSON.stringify({model:credential.model,store:false,...body}),
-    });
+    }).catch(()=>{ throw Error('bank-ai-connect'); });
     if (!response.ok) {
       const failure = await researchBody(response,16000).catch(()=>null);
       throw bankAiUpstreamError(response,failure?.error);
     }
-    const result = await researchBody(response,850000);
-    if (result.status === 'incomplete') throw Error('bank-ai-incomplete');
+    const result = await researchBody(response,850000).catch(()=>null);
+    if (!result || typeof result !== 'object') throw bankAiResponseError(response,'bank-ai-response-format');
+    if (result.status === 'incomplete') throw bankAiResponseError(response,'bank-ai-incomplete');
     if (result.error) throw bankAiUpstreamError(response,result.error);
     const team = credential.provider === 'teamsoclo';
-    if (result.status !== 'completed' && !(team && !result.status)) throw Error('bank-ai-provider');
+    if (result.status !== 'completed' && !(team && !result.status)) throw bankAiResponseError(response,'bank-ai-provider');
     if (team && typeof result.output_text === 'string' && result.output_text.trim()) return [{text:result.output_text}];
-    if (!Array.isArray(result.output)) throw Error('bank-ai-provider');
-    return result.output.filter(item => item.type === 'message' && (item.role === 'assistant' || (team && !item.role)))
-      .flatMap(item => Array.isArray(item.content) ? item.content : []).filter(part => part.type === 'output_text');
+    if (!Array.isArray(result.output)) throw bankAiResponseError(response,'bank-ai-response-format');
+    return result.output.filter(item => item?.type === 'message' && (item.role === 'assistant' || (team && !item.role)))
+      .flatMap(item => Array.isArray(item.content) ? item.content : []).filter(part => part?.type === 'output_text');
   } catch (error) {
     if (timeout.aborted) throw Error('bank-ai-timeout');
     if (error.message?.startsWith('bank-ai-')) throw error;
@@ -1592,7 +1597,8 @@ const bankAiErrors = {
   unauthenticated:401,'admin-required':403,'invalid-request':400,'request-too-large':413,
   'ai-config-key':503,'bank-ai-disabled':503,'configuration-error':503,'database-error':503,'service-auth-failed':503,
   'bank-ai-provider-changed':409,'bank-ai-limit':429,'bank-ai-quota':429,'bank-ai-credits':429,
-  'bank-ai-region':502,'bank-ai-model':502,'bank-ai-upstream-request':502,'bank-ai-key':502,'bank-ai-provider':502,'bank-ai-incomplete':502,'bank-ai-timeout':504,
+  'bank-ai-region':502,'bank-ai-model':502,'bank-ai-upstream-request':502,'bank-ai-key':502,'bank-ai-provider':502,
+  'bank-ai-connect':502,'bank-ai-response-format':502,'bank-ai-incomplete':502,'bank-ai-timeout':504,
 };
 
 async function handleResearchBankAi(request,env,path,reply) {
@@ -1630,7 +1636,7 @@ async function handleResearchBankAi(request,env,path,reply) {
     const code = error.code || error.message;
     const known = Object.hasOwn(bankAiErrors,code);
     const {upstreamStatus,requestId} = error;
-    return reply({ok:false,error:known?code:'bank-ai-provider',
+    return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v2',
       ...(upstreamStatus && {upstreamStatus}),...(requestId && {requestId})},known?bankAiErrors[code]:502);
   }
 }
