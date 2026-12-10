@@ -51,6 +51,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
  let teamText = '{"readable":true,"text":"Tiếng Việt"}';
  let calls = 0, readable = true, providerFailure = false;
  const searchModels = [];
+ const recoverySignals = [];
  const original = global.fetch;
  global.fetch = async (url, options = {}) => {
   const {hostname,pathname} = new URL(url);
@@ -78,13 +79,33 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
    if (body.input === 'đề thi thử 2027' && body.model === 'gpt-4.1-mini') {
     return Response.json({error:{code:'model_not_found',param:'model',message:keys.openai}},{status:404,headers});
    }
-   if (body.input === 'kiểm tra kết nối') throw new TypeError('private network detail');
+   if (['kiểm tra phục hồi', 'kiểm tra kết nối'].includes(body.input)) {
+    recoverySignals.push(options.signal);
+    throw new TypeError('private network detail');
+   }
    if (body.input === 'kiểm tra phản hồi') return new Response('private provider content',{status:200,headers});
    if (body.input === 'kiểm tra số dư') return Response.json({error:{code:'credit_balance_exhausted',message:keys.openai}},{status:429,headers});
    if (body.input === 'kiểm tra cấu hình') return Response.json({error:{code:'invalid_value',param:'input',message:keys.openai}},{status:400,headers});
    return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[
     {type:'output_text',annotations:[{type:'url_citation',url:'https://exam.example/exam.pdf',title:'Đề thi thử'}]},
    ]}]});
+  }
+  if (hostname === 'api.openai.com' && pathname === '/v1/chat/completions' && body.web_search_options) {
+   assert.equal(options.headers.Authorization,'Bearer '+keys.openai);
+   assert.equal(options.redirect,'error');
+   assert.equal(options.signal,recoverySignals.at(-1));
+   assert.equal(body.model,'gpt-5-search-api');
+   assert.equal(body.store,false);
+   const prompt = body.messages.at(-1).content;
+   if (prompt.endsWith('kiểm tra kết nối')) throw new TypeError('private chat network detail');
+   assert.ok(prompt.endsWith('kiểm tra phục hồi'));
+   const url = 'https://exam.example/recovered.pdf';
+   return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',
+    content:'https://should-not-be-imported.example',
+    annotations:[{type:'url_citation',url_citation:{url,title:'Đề phục hồi'}},
+     {type:'url_citation',url_citation:{url,title:'Trùng'}},
+     {type:'url_citation',url_citation:{url:'javascript:alert(1)',title:'Sai giao thức'}}],
+   }}]});
   }
   if (hostname === 'gpt.teamsoclo.site') {
    assert.equal(options.redirect,'manual');
@@ -189,6 +210,14 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(badParams.status,502);
   assert.equal((await badParams.json()).error,'bank-ai-upstream-request');
   assert.equal(searchModels.length,4,'Do not retry billing errors or arbitrary request rejections');
+  const usage = Array.from(docs).find(([path])=>path.includes('/research/phase1/gptUsage/'))[0];
+  const usageBefore = docs.get(usage).count;
+  const recovered = await bankSearch('kiểm tra phục hồi');
+  assert.equal(recovered.status,200,'Search recovers through Chat Completions when Responses fetch rejects');
+  assert.deepEqual((await recovered.json()).result.sources,[{
+   url:'https://exam.example/recovered.pdf',title:'Đề phục hồi',host:'exam.example',
+  }]);
+  assert.equal(docs.get(usage).count,usageBefore+1,'Recovery consumes one application search slot');
   const unreachable = await bankSearch('kiểm tra kết nối');
   assert.equal(unreachable.status,502);
   assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v2'});

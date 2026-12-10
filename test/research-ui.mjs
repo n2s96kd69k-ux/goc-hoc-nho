@@ -26,7 +26,7 @@ const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web
 const bankKey='test-openai-key-for-ui';
 const teamKey='test-teamsoclo-key-for-ui';
 const claudeKey='test-claude-key-for-ui';
-const bankCalls=[], claudeCalls=[];
+const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
   const uri=new URL(url);
@@ -41,17 +41,30 @@ globalThis.fetch=async (url,options={})=>{
     return Response.json({content:[{type:'text',text:JSON.stringify({analysis:'Phân tích trả về từ Claude',knowledge:[],methods:[]})}],
       usage:{input_tokens:100,output_tokens:60}});
   }
+  if (uri.href==='https://api.openai.com/v1/chat/completions') {
+    const input=JSON.parse(options.body);
+    assert.equal(options.headers.Authorization,'Bearer '+bankKey);
+    assert.equal(input.model,'gpt-5-search-api');
+    assert.deepEqual(input.web_search_options,{});
+    assert.match(input.messages[0].content,/đề thi thử 2027$/);
+    bankRecoveryCalls.push(input);
+    return Response.json({choices:[{finish_reason:'stop',message:{role:'assistant',content:'Đề V-ACT mẫu',annotations:[
+      {type:'url_citation',url_citation:{url:'https://exam.example/de-vact.pdf',title:'Đề V-ACT mẫu'}},
+      {type:'url_citation',url_citation:{url:'https://exam.example/de-vact.pdf',title:'Bản trùng'}},
+    ]}}]});
+  }
   if (['https://api.openai.com/v1/responses','https://gpt.teamsoclo.site/v1/responses'].includes(uri.href)) {
     const input=JSON.parse(options.body), team=uri.hostname==='gpt.teamsoclo.site';
     assert.equal(options.headers.Authorization,'Bearer '+(team?teamKey:bankKey));
     assert.equal(input.store,false);
     assert.equal(input.model,team?'gpt-5.6-luna':'gpt-4.1-mini');
     if (team) assert.equal(input.tools,undefined);
-    if (input.input==='đề thi thử 2027') {
+    if (input.input==='đề thi thử lỗi cấu hình') {
       return Response.json({error:{code:'invalid_value',param:'input',message:'Private provider diagnostic'}},
         {status:400,headers:{'x-request-id':'req_research_2027'}});
     }
     bankCalls.push({...input,team});
+    if (input.input==='đề thi thử 2027') throw new TypeError('Simulated OpenAI Responses connection failure');
     const firstPage=Number(input.input?.[0]?.content?.[1]?.text?.split(' ').at(-1));
     const payload=input.tools ? {
       text:'Nguồn đề thật trong fixture',
@@ -503,20 +516,22 @@ try {
   await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('Đề thi thử với Worker cũ');
   await click('Tìm nguồn đề',search);
   await search.getByText(/Worker 502 · bank-ai-provider · chưa có chẩn đoán v2/).waitFor();
-  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử 2027');
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử lỗi cấu hình');
   await click('Tìm nguồn đề',search);
   const google=search.getByRole('link',{name:'Tìm bằng Google',exact:true});
   await google.waitFor();
-  assert.equal(new URL(await google.getAttribute('href')).searchParams.get('q'),'đề thi thử 2027');
+  assert.equal(new URL(await google.getAttribute('href')).searchParams.get('q'),'đề thi thử lỗi cấu hình');
   await search.getByText(/HTTP 400 · Mã req_research_2027 · Worker 502 · bank-ai-upstream-request/).waitFor();
   assert.equal(await search.getByText(/Private provider diagnostic/).count(),0);
-  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('Đề thi thử V-ACT có đáp án');
+  assert.equal(bankRecoveryCalls.length,0);
+  await search.getByLabel('Kỳ thi, năm hoặc chủ đề').fill('đề thi thử 2027');
   await click('Tìm nguồn đề',search);
   const foundLink=search.getByRole('link',{name:'Mở nguồn'});
   await foundLink.waitFor();
   assert.equal(await foundLink.count(),1);
   assert.equal(await foundLink.getAttribute('href'),'https://exam.example/de-vact.pdf');
   assert.equal(bankCalls[0].tools[0].type,'web_search');
+  assert.equal(bankRecoveryCalls.length,1);
   await click('Tạo bộ đề từ nguồn này',search);
   const found=page.getByRole('dialog',{name:'Tạo bộ đề'});
   assert.equal(await found.getByLabel('Đường dẫn nguồn').inputValue(),'https://exam.example/de-vact.pdf');
