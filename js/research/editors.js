@@ -17,7 +17,10 @@ export async function showAssets(store, target, ids, access = 'download') {
   if (!ids.length) return;
   target.textContent = 'Đang tải tệp…';
   try {
-    const files = await Promise.all(ids.map(key => access === 'inline' ? store.loadAsset(key) : store.get('attachments',key)));
+    const files = await Promise.all(ids.map(async key=>{
+      const metadata = await store.get('attachments',key);
+      return access === 'inline' && metadata?.mime?.startsWith('image/') ? store.loadAsset(key) : metadata;
+    }));
     if (!target.isConnected) return;
     target.replaceChildren();
     for (const file of files) {
@@ -25,7 +28,7 @@ export async function showAssets(store, target, ids, access = 'download') {
       const blob = file.base64 ? assetBlob(file) : null;
       if (access === 'inline' && file.mime.startsWith('image/')) {
         const url = URL.createObjectURL(blob);
-        const image = Object.assign(document.createElement('img'), {alt:file.name});
+        const image = Object.assign(document.createElement('img'), {alt:file.name,className:'research-source-page'});
         image.onload = image.onerror = () => URL.revokeObjectURL(url);
         image.src = url;
         target.append(image);
@@ -193,7 +196,7 @@ export async function viewQuestion(root, store, row) {
   const node = dialog(root,'Câu hỏi ' + row.question_number,
     (shared ? '<section class="research-shared"><h3>' + esc(shared.title) + '</h3>' + block('Dữ kiện chung',shared.shared_context) +
       tableBlock(shared.table_text) + '<div class="research-math" data-group-math></div>' + links('Tệp dữ kiện','shared') + '</section>' : '') +
-    block('Nội dung',row.question_text) + '<div class="research-math" data-math></div>' +
+    links('Tệp câu hỏi','question') + block('Nội dung',row.question_text) + '<div class="research-math" data-math></div>' +
     block('Dữ kiện riêng',row.shared_context) + tableBlock(row.table_text) +
     Object.entries(row.options).map(([key,value]) => block(key,value)).join('') +
     block('Đáp án',row.correct_answer) + block('Lời giải tham khảo',row.reference_solution) +
@@ -201,7 +204,7 @@ export async function viewQuestion(root, store, row) {
     (/^https?:[/][/]/i.test(row.source_url) ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(row.source_url) + '">Mở trang nguồn</a>' : '') +
     block('Nguồn đáp án',row.answer_source) + block('Xác minh',verification[row.verification_status]) +
     block('Người xác minh',row.verified_by) + block('Ghi chú',row.verification_notes) +
-    links('Tệp câu hỏi','question') + '<p>Phiên bản ' + row.version + hiddenId(row) + '</p>');
+    '<p>Phiên bản ' + row.version + hiddenId(row) + '</p>');
   renderMath(node.querySelector('[data-math]'),row.question_latex);
   renderMath(node.querySelector('[data-group-math]'),shared?.question_latex);
   showAssets(store,node.querySelector('[data-assets="shared"]'),shared?.attachments || [],'inline');

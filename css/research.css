@@ -595,3 +595,18 @@ pre.research-text { max-height: 480px; overflow: auto; background: var(--researc
 @media (prefers-reduced-motion: reduce) {
   :is(.research-shell,.research-dialog) .btn { transition: none; }
 }
+
+[data-scan-section] { margin-block: 14px; }
+[data-scan-section] h4 { margin-block: 0 6px; }
+[data-scan-row] {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--research-line);
+}
+.research-dialog [data-scan-subject] { width: auto; max-width: 100%; }
+.research-dialog [data-scan-photos] { margin-block: 6px; }
+.research-source-page {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin-block: 8px;
+}

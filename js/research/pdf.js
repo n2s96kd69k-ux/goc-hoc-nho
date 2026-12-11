@@ -22,14 +22,15 @@ export async function openPdf(file) {
             .map(item => item.str + (item.hasEOL ? '\n' : '')).join('');
         } finally { page.cleanup(); }
       },
-      async render(number, canvas) {
+      async render(number, canvas, {maxDimension=1500, readText=true} = {}) {
         const page = await document.getPage(number);
         try {
           const {width,height} = page.getViewport({scale:1});
-          const viewport = page.getViewport({scale:Math.min(1500/Math.max(width,height),2)});
+          const viewport = page.getViewport({scale:Math.min(maxDimension/Math.max(width,height),readText ? 2 : 4)});
           canvas.width = Math.ceil(viewport.width);
           canvas.height = Math.ceil(viewport.height);
           await page.render({canvas, viewport, background:'#fff', annotationMode:0}).promise;
+          if (!readText) return [];
           const {items} = await page.getTextContent();
           return items.filter(item => item.str).map(item => {
             const m = pdf.Util.transform(viewport.transform, item.transform);
@@ -59,6 +60,23 @@ export async function captureRegion(canvas, rect, page) {
   const image = await new Promise(resolve => cropped.toBlob(resolve,'image/jpeg',0.9));
   if (!image) throw Error('Không thể lưu ảnh của vùng đã chọn.');
   return makeAsset('Vùng chọn trang ' + page + '.jpg',image.type,new Uint8Array(await image.arrayBuffer()));
+}
+
+export async function captureSourcePage(canvas, number) {
+  // Keep the original layout and stay within the existing Firestore image limit.
+  const encode = quality => new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+  let image = await encode(0.94);
+  if (image?.size > 1024*1024) image = await encode(0.82);
+  if (image?.size > 1024*1024) {
+    const smaller = document.createElement('canvas');
+    const scale = Math.sqrt(800000/image.size);
+    smaller.width = Math.max(1,Math.floor(canvas.width*scale));
+    smaller.height = Math.max(1,Math.floor(canvas.height*scale));
+    smaller.getContext('2d').drawImage(canvas,0,0,smaller.width,smaller.height);
+    image = await new Promise(resolve=>smaller.toBlob(resolve,'image/jpeg',0.78));
+  }
+  if (!image) throw Error('Không thể lưu ảnh đề gốc ở trang ' + number + '.');
+  return makeAsset('Trang đề gốc ' + number + '.jpg',image.type,new Uint8Array(await image.arrayBuffer()));
 }
 
 export function dragRegion(canvas, marker, onSelect) {

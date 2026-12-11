@@ -8,7 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {resolve, extname} from 'node:path';
 import {chromium} from 'playwright';
 import {initializeTestEnvironment} from '@firebase/rules-unit-testing';
-import {setDoc, doc, getDocs, collection} from 'firebase/firestore';
+import {setDoc, doc, getDoc, getDocs, collection} from 'firebase/firestore';
 import {createPackage, envelope, REPORT} from '../js/research/phase3/protocol.mjs';
 import {settings, reportFor} from './research-phase3-fixture.mjs';
 import worker from '../worker/worker.js';
@@ -647,10 +647,12 @@ try {
     assert.equal(question.verification_status,'reference');
     assert.equal(question.source_page,'1');
     assert.match(question.answer_source,/TeamSoclo/);
-    assert.equal(question.attachments.length,1);
+    assert.ok(question.attachments.length > 1);
     assert.ok(!questions.docs.some(row=>row.data().question_number==='9'));
     const exams=await getDocs(collection(db,'research','phase1','exam_sets'));
-    assert.deepEqual(exams.docs.find(row=>row.id===question.exam_id).data().attachments,question.attachments);
+    assert.deepEqual(exams.docs.find(row=>row.id===question.exam_id).data().attachments,[question.attachments.at(-1)]);
+    const photo=await getDoc(doc(db,'research','phase1','attachments',question.attachments[0]));
+    assert.equal(photo.data().mime,'image/jpeg');
   });
   await click('Quét PDF / Word bằng GPT');
   const word=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
@@ -683,17 +685,58 @@ try {
   await click('Quét PDF / Word bằng GPT');
   const textScan=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
   await textScan.locator('input[type=file]').setInputFiles({name:'de-co-bia.pdf',mimeType:'application/pdf',
-    buffer:pdfFixture(2,0,['BT /F1 18 Tf 40 270 Td (Trang bia) Tj ET',
-      'BT /F1 18 Tf 40 270 Td (Cau 42. Tinh 5 + 7) Tj ET'])});
+    buffer:pdfFixture(6,0,[
+      'BT /F1 18 Tf 40 270 Td (Trang bia) Tj ET',
+      'BT /F1 18 Tf 24 TL 40 270 Td (Phan 2. Toan hoc) Tj T* (Cau 42. Tinh 5 + 7) Tj T* (A. 10 B. 11 C. 12 D. 13) Tj ET',
+      '30 50 m 240 50 l 120 210 l h S BT /F1 18 Tf 40 270 Td (Hinh minh hoa cua cau tren) Tj ET',
+      'BT /F1 18 Tf 24 TL 40 270 Td (Tieng Viet) Tj T* (Cau 1. Chon tu dung) Tj ET',
+      'BT /F1 18 Tf 24 TL 40 270 Td (Tieng Anh) Tj T* (Question 31. Choose the answer) Tj ET',
+      'BT /F1 18 Tf 24 TL 40 270 Td (Tu duy khoa hoc) Tj T* (Cau 91. Doc so lieu) Tj ET',
+    ])});
   await textScan.getByRole('checkbox',{name:/TeamSoclo/}).check();
   await click('Quét các trang đã chọn',textScan);
   await textScan.getByText(/Đã tạo bản nháp từ lớp chữ PDF/).waitFor();
   const draft = textScan.getByRole('checkbox',{name:/Câu 42 · Trang 2/});
+  const selectAll = textScan.getByRole('checkbox',{name:'Chọn tất cả',exact:true});
   assert.equal(await draft.isChecked(),false);
-  await draft.check();
+  await selectAll.check();
+  assert.equal(await textScan.locator('[data-scan-pick]:checked').count(),4);
+  await selectAll.uncheck();
+  const math = textScan.getByRole('checkbox',{name:'Chọn phần Toán học',exact:true});
+  await math.check();
+  assert.equal(await textScan.locator('[data-scan-pick]:checked').count(),1);
+  assert.equal(await draft.isChecked(),true);
+  assert.equal(await selectAll.evaluate(input=>input.indeterminate),true);
+  const english = textScan.getByRole('checkbox',{name:'Chọn phần Tiếng Anh',exact:true});
+  await english.check();
+  await textScan.getByRole('checkbox',{name:/Câu 31 · Trang 5/}).uncheck();
+  assert.equal(await english.isChecked(),false);
+  await textScan.getByRole('checkbox',{name:'Chọn phần Tiếng Việt',exact:true}).waitFor();
+  await textScan.getByRole('checkbox',{name:'Chọn phần Tư duy khoa học',exact:true}).waitFor();
+  const subject = textScan.getByRole('combobox',{name:'Phần thi của câu 42',exact:true});
+  await subject.selectOption('Tư duy khoa học');
+  assert.equal(await textScan.getByRole('checkbox',{name:'Chọn phần Toán học',exact:true}).count(),0);
+  await subject.selectOption('Toán học');
+  const photoRow = textScan.locator('[data-scan-row]').filter({has:page.getByRole('checkbox',{name:/Câu 42 · Trang 2/})});
+  await photoRow.getByText('Xem ảnh đề gốc',{exact:true}).click();
+  const continuation = photoRow.getByRole('img',{name:'Trang đề gốc 3.jpg',exact:true});
+  await continuation.waitFor();
+  await page.waitForFunction(()=>document.querySelector('dialog[open] img[alt="Trang đề gốc 3.jpg"]')?.naturalWidth>1000);
   await click('Nhập các câu đã chọn',textScan);
   await notice('Đã nhập 1 câu từ PDF.');
-  await notice('Câu 42 · Tinh 5 + 7');
+  const question42 = page.locator('.research-question-list li').filter({hasText:'Câu 42 · Tinh 5 + 7'});
+  await click('Xem câu',question42);
+  const savedQuestion = page.getByRole('dialog',{name:'Câu hỏi 42',exact:true});
+  await savedQuestion.getByRole('img',{name:'Trang đề gốc 3.jpg',exact:true}).waitFor();
+  await savedQuestion.getByText('12',{exact:true}).waitFor();
+  await click('Đóng',savedQuestion);
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    const saved=(await getDocs(collection(db,'research','phase1','questions'))).docs.find(row=>row.data().question_number==='42').data();
+    assert.equal(saved.subject,'Toán học');
+    assert.equal(saved.attachments.length,3);
+    assert.equal(saved.options.C,'12');
+  });
   failEveryScan = false;
   const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{
     Authorization:'Bearer research-ui-member',
