@@ -1,6 +1,6 @@
 import {getCurrentUser} from '../cloud.js';
 import {escapeHtml as esc} from '../utils.js';
-import {duplicates} from './model.mjs';
+import {duplicates,limits} from './model.mjs';
 import {openPdf,captureRegion} from './pdf.js?v=research-documents';
 import {fileAsset} from './store-core.mjs?v=research-documents';
 import {openWord} from '../vact/document-render.js?v=research-documents';
@@ -178,7 +178,7 @@ export function bankAiPdf(root,store,exam,after) {
     '<label><span>Từ trang</span><input name="start" type="number" min="1" value="1" required></label>' +
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
     '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét tài liệu…</span></label>' +
-    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. Mỗi lần chọn tối đa 30 trang. Mỗi nhóm trang dùng một lượt GPT.</p>' +
+    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc theo từng nhóm tối đa 3 trang. Mỗi nhóm dùng một lượt.</p>' +
     '<div class="research-actions">' + saveButton('Quét các trang đã chọn') + button('Nhập các câu đã chọn','import','disabled') +
     '</div></div></form><p data-original></p><div data-preview></div>',()=>{
       request.abort();
@@ -252,28 +252,39 @@ export function bankAiPdf(root,store,exam,after) {
       }
       const end = data.end ? Number(data.end) : opened.pages;
       if (end > opened.pages || start > opened.pages) throw Error('Tài liệu chỉ có ' + opened.pages + ' trang.');
-      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<1 || end<start || end-start>=30) {
-        throw Error('Chọn tối đa 30 trang liên tiếp.');
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<1 || end<start) {
+        throw Error('Nhập khoảng trang hợp lệ.');
       }
       const canvas = document.createElement('canvas'), warnings = [], questions = [];
-      let previousPage;
+      let previousPage, resumePage, interruption;
       for (let first=start; first<=end;) {
         const last = Math.min(first+2,end), through = last < end ? last-1 : last;
-        const pages = previousPage ? [previousPage] : [];
-        for (let number=first+pages.length; number<=last; number++) {
-          await opened.render(number,canvas);
+        try {
+          const pages = previousPage ? [previousPage] : [];
+          for (let number=first+pages.length; number<=last; number++) {
+            await opened.render(number,canvas);
+            if (!node.open) return;
+            const {base64:jpeg} = await captureRegion(canvas,{x:0,y:0,width:canvas.width,height:canvas.height},number);
+            pages.push({number,jpeg});
+          }
+          status(notice,'GPT đang đọc trang ' + first + '–' + last + ' / ' + end + '…');
+          const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider},request.signal);
           if (!node.open) return;
-          const {base64:jpeg} = await captureRegion(canvas,{x:0,y:0,width:canvas.width,height:canvas.height},number);
-          pages.push({number,jpeg});
+          if (questions.length + result.questions.length > limits.questions) {
+            throw Error('Đã chạm giới hạn ' + limits.questions + ' câu cho một lần duyệt.');
+          }
+          warnings.push(...result.warnings);
+          questions.push(...result.questions);
+          if (last === end) break;
+          previousPage = pages.at(-1);
+          first = last;
+        } catch (error) {
+          if (!node.open) return;
+          if (!questions.length) throw error;
+          resumePage = first;
+          interruption = error.message;
+          break;
         }
-        status(notice,'GPT đang đọc trang ' + first + '–' + last + ' / ' + end + '…');
-        const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider},request.signal);
-        if (!node.open) return;
-        warnings.push(...result.warnings);
-        questions.push(...result.questions);
-        if (last === end) break;
-        previousPage = pages.at(-1);
-        first = last;
       }
       const original = opened.original, draftId = 'gpt-pdf-import', title = data.title?.trim();
       const payload = {
@@ -286,7 +297,7 @@ export function bankAiPdf(root,store,exam,after) {
       };
       const resultRows = await store.prepareImport(payload,exam?.id,true,[original]);
       if (!node.open) return;
-      prepared = {...resultRows,operationId:crypto.randomUUID()};
+      prepared = {...resultRows,resumePage,operationId:crypto.randomUUID()};
       preview.innerHTML = '<h3>' + prepared.rows.length + ' câu để duyệt</h3><div class="research-list">' +
         prepared.rows.map(({line,value,match})=>'<div><label class="research-check"><input type="checkbox" value="' + line +
           '"' + (match || value.verification_notes ? '' : ' checked') + '> <strong>Câu ' +
@@ -297,7 +308,9 @@ export function bankAiPdf(root,store,exam,after) {
             value.verification_notes,duplicates[match]].filter(Boolean).join('\n')) + '</div></div>').join('') + '</div>' +
         '<ul>' + [...new Set(warnings),...prepared.invalid.map(row=>'Câu ' + row.line + ' · ' + row.message)]
           .map(warning=>'<li>'+esc(warning)+'</li>').join('') + '</ul>';
-      status(notice,prepared.rows.length ? 'Chọn những câu đã kiểm tra để nhập.' : 'Chưa có câu hỏi hợp lệ trong các trang đã quét.');
+      const reviewMessage = prepared.rows.length ? 'Chọn những câu đã kiểm tra để nhập.' : 'Chưa có câu hỏi hợp lệ trong các trang đã quét.';
+      status(notice,resumePage ? 'Đã đọc đến trang ' + (resumePage-1) + '. ' + interruption +
+        ' ' + reviewMessage + ' Quét tiếp từ trang ' + resumePage + '.' : reviewMessage,Boolean(resumePage));
     } finally {
       setLocked(false);
     }
@@ -323,7 +336,8 @@ export function bankAiPdf(root,store,exam,after) {
         status(notice,'Đã lưu ' + count + '/' + total + ' câu…');
       });
       node.close();
-      await after(exam?.id || prepared.exams[0].id,'Đã nhập ' + rows.length + ' câu từ ' + (/\.docx$/i.test(original.name) ? 'Word.' : 'PDF.'));
+      await after(exam?.id || prepared.exams[0].id,'Đã nhập ' + rows.length + ' câu từ ' + (/\.docx$/i.test(original.name) ? 'Word.' : 'PDF.') +
+        (prepared.resumePage ? ' Mở lại quét tài liệu trong bộ đề này và bắt đầu từ trang ' + prepared.resumePage + '.' : ''));
     } catch (error) { status(notice,error.message,true); }
     finally { setLocked(false); }
   };

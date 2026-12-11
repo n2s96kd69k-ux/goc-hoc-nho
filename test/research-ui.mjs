@@ -26,6 +26,7 @@ const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web
 const bankKey='test-openai-key-for-ui';
 const teamKey='test-teamsoclo-key-for-ui';
 const claudeKey='test-claude-key-for-ui';
+let interruptScan = false;
 const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[], phase2TeamCalls=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
@@ -99,6 +100,7 @@ globalThis.fetch=async (url,options={})=>{
     const pages=Array.isArray(input.input) ? input.input[0].content
       .filter(item=>item.text?.startsWith('Trang PDF ')).map(item=>Number(item.text.split(' ').at(-1))) : [];
     const firstPage=pages[0];
+    if (interruptScan && firstPage === 3) return Response.json({error:{code:'insufficient_quota'}},{status:429});
     const payload=input.tools ? {
       text:'Nguồn đề thật trong fixture',
       annotations:[{type:'url_citation',url:'https://exam.example/de-vact.pdf',title:'Đề V-ACT mẫu'},
@@ -658,6 +660,16 @@ try {
   await word.getByText(/câu để duyệt/).waitFor();
   await word.getByRole('link',{name:/Mở tệp gốc/}).waitFor();
   await click('Đóng',word);
+  interruptScan = true;
+  await click('Quét PDF / Word bằng GPT');
+  const longScan=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
+  await longScan.locator('input[type=file]').setInputFiles({name:'de-dai.pdf',mimeType:'application/pdf',buffer:pdfFixture(31)});
+  await longScan.getByRole('checkbox',{name:/TeamSoclo/}).check();
+  await click('Quét các trang đã chọn',longScan);
+  await longScan.getByText('2 câu để duyệt',{exact:true}).waitFor();
+  await longScan.getByText(/Quét tiếp từ trang 3/).waitFor();
+  await click('Đóng',longScan);
+  interruptScan = false;
   const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{
     Authorization:'Bearer research-ui-member',
   }}),workerEnv);
