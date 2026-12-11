@@ -5,7 +5,7 @@ import {duplicates, filters, levels, splits, taxonomy, verification} from './mod
 import {researchStore} from './store.js?v=research-documents';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-documents';
 import {jsonImport, pdfImport} from './import-ui.js?v=research-documents';
-import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-scan-range';
+import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-scan-retry';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 import {researchIcon,researchMetrics} from './layouts.js';
 

@@ -52,7 +52,7 @@ const errors = {
   'configuration-error':'Worker thiếu cấu hình máy chủ.',
   'unauthenticated':'Phiên đăng nhập đã hết hạn.',
   'bank-ai-limit':'Đã dùng hết lượt GPT hôm nay. Hạn mức làm mới lúc 0 giờ Việt Nam.',
-  'bank-ai-incomplete':'GPT chưa trả đủ nội dung. Hãy thử lại với ít trang hoặc từ khóa cụ thể hơn.',
+  'bank-ai-incomplete':'GPT trả kết quả thiếu hoặc sai định dạng.',
   'bank-ai-timeout':'GPT phản hồi quá lâu. Hãy thử lại với ít trang hơn.',
   'invalid-request':'Dữ liệu tìm kiếm hoặc các trang PDF chưa hợp lệ.',
   'admin-required':'Cần quyền quản trị viên.',
@@ -86,7 +86,7 @@ async function bankRequest(action='', payload, signal) {
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
     details.push('Worker ' + response.status,code);
     if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
-    throw Error(errors[code] + ' (' + details.join(' · ') + ')');
+    throw Object.assign(Error(errors[code] + ' (' + details.join(' · ') + ')'),{code});
   }
   return data.result;
 }
@@ -178,7 +178,7 @@ export function bankAiPdf(root,store,exam,after) {
     '<label><span>Từ trang</span><input name="start" type="number" min="1" value="1" required></label>' +
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
     '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét tài liệu…</span></label>' +
-    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc theo từng nhóm tối đa 3 trang. Mỗi nhóm dùng một lượt.</p>' +
+    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc tối đa 3 trang mỗi lượt và tự thử nhóm nhỏ hơn khi kết quả bị thiếu.</p>' +
     '<div class="research-actions">' + saveButton('Quét các trang đã chọn') + button('Nhập các câu đã chọn','import','disabled') +
     '</div></div></form><p data-original></p><div data-preview></div>',()=>{
       request.abort();
@@ -256,16 +256,21 @@ export function bankAiPdf(root,store,exam,after) {
         throw Error('Nhập khoảng trang hợp lệ.');
       }
       const canvas = document.createElement('canvas'), warnings = [], questions = [];
-      let previousPage, resumePage, interruption;
+      const rendered = new Map();
+      let batchSize = 3, resumePage, interruption;
       for (let first=start; first<=end;) {
-        const last = Math.min(first+2,end), through = last < end ? last-1 : last;
+        const last = Math.min(first+batchSize-1,end);
+        const through = last < end && last > first ? last-1 : last;
         try {
-          const pages = previousPage ? [previousPage] : [];
-          for (let number=first+pages.length; number<=last; number++) {
-            await opened.render(number,canvas);
-            if (!node.open) return;
-            const {base64:jpeg} = await captureRegion(canvas,{x:0,y:0,width:canvas.width,height:canvas.height},number);
-            pages.push({number,jpeg});
+          const pages = [];
+          for (let number=first; number<=last; number++) {
+            if (!rendered.has(number)) {
+              await opened.render(number,canvas);
+              if (!node.open) return;
+              const {base64:jpeg} = await captureRegion(canvas,{x:0,y:0,width:canvas.width,height:canvas.height},number);
+              rendered.set(number,{number,jpeg});
+            }
+            pages.push(rendered.get(number));
           }
           status(notice,'GPT đang đọc trang ' + first + '–' + last + ' / ' + end + '…');
           const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider},request.signal);
@@ -276,11 +281,17 @@ export function bankAiPdf(root,store,exam,after) {
           warnings.push(...result.warnings);
           questions.push(...result.questions);
           if (last === end) break;
-          previousPage = pages.at(-1);
-          first = last;
+          for (const number of rendered.keys()) {
+            if (number <= through) rendered.delete(number);
+          }
+          first = through+1;
         } catch (error) {
           if (!node.open) return;
-          if (!questions.length) throw error;
+          if (error.code === 'bank-ai-incomplete' && last > first) {
+            batchSize = last-first;
+            continue;
+          }
+          if (!questions.length) throw Error('Dừng ở trang ' + first + '. ' + error.message);
           resumePage = first;
           interruption = error.message;
           break;

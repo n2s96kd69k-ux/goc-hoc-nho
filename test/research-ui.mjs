@@ -100,6 +100,9 @@ globalThis.fetch=async (url,options={})=>{
     const pages=Array.isArray(input.input) ? input.input[0].content
       .filter(item=>item.text?.startsWith('Trang PDF ')).map(item=>Number(item.text.split(' ').at(-1))) : [];
     const firstPage=pages[0];
+    if (interruptScan && firstPage === 1 && pages.length > 1) {
+      return Response.json({status:'incomplete'});
+    }
     if (interruptScan && firstPage === 3) return Response.json({error:{code:'insufficient_quota'}},{status:429});
     const payload=input.tools ? {
       text:'Nguồn đề thật trong fixture',
@@ -665,8 +668,12 @@ try {
   const longScan=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
   await longScan.locator('input[type=file]').setInputFiles({name:'de-dai.pdf',mimeType:'application/pdf',buffer:pdfFixture(31)});
   await longScan.getByRole('checkbox',{name:/TeamSoclo/}).check();
+  const beforeLongScan = bankCalls.length;
   await click('Quét các trang đã chọn',longScan);
   await longScan.getByText('2 câu để duyệt',{exact:true}).waitFor();
+  assert.deepEqual(bankCalls.slice(beforeLongScan).map(call=>call.input[0].content
+    .filter(item=>item.text?.startsWith('Trang PDF ')).map(item=>item.text)),
+  [['Trang PDF 1','Trang PDF 2','Trang PDF 3'],['Trang PDF 1','Trang PDF 2'],['Trang PDF 1'],['Trang PDF 2'],['Trang PDF 3']]);
   await longScan.getByText(/Quét tiếp từ trang 3/).waitFor();
   await click('Đóng',longScan);
   interruptScan = false;
