@@ -26,7 +26,7 @@ const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web
 const bankKey='test-openai-key-for-ui';
 const teamKey='test-teamsoclo-key-for-ui';
 const claudeKey='test-claude-key-for-ui';
-let interruptScan = false;
+let interruptScan = false, failEveryScan = false;
 const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[], phase2TeamCalls=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
@@ -100,7 +100,7 @@ globalThis.fetch=async (url,options={})=>{
     const pages=Array.isArray(input.input) ? input.input[0].content
       .filter(item=>item.text?.startsWith('Trang PDF ')).map(item=>Number(item.text.split(' ').at(-1))) : [];
     const firstPage=pages[0];
-    if (interruptScan && firstPage === 1 && pages.length > 1) {
+    if ((failEveryScan && pages.length) || (interruptScan && firstPage === 1 && pages.length > 1)) {
       return Response.json({status:'incomplete'});
     }
     if (interruptScan && firstPage === 3) return Response.json({error:{code:'insufficient_quota'}},{status:429});
@@ -166,14 +166,16 @@ function fixture(role) {
     'export const friendlyAuthError=error=>error.message;',
   ].join('\n');
 }
-function pdfFixture(count=1,padding=0) {
+function pdfFixture(count=1,padding=0, pageStreams=[]) {
   const stream='BT /F1 18 Tf 40 270 Td (Tinh 2 + 3) Tj ET'+' '.repeat(padding);
   const kids=Array.from({length:count},(_,index)=>(index+5)+' 0 R');
   const objects=[
     '<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids ['+kids.join(' ')+'] /Count '+count+' >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     '<< /Length '+stream.length+' >>\nstream\n'+stream+'\nendstream',
-    ...kids.map(()=> '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 320] /Resources << /Font << /F1 3 0 R >> >> /Contents 4 0 R >>'),
+    ...kids.map((_,i)=> '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 320] /Resources << /Font << /F1 3 0 R >> >> /Contents ' +
+      (pageStreams.length ? 5+count+i : 4) + ' 0 R >>'),
+    ...pageStreams.map(content=>'<< /Length '+content.length+' >>\nstream\n'+content+'\nendstream'),
   ];
   let source='%PDF-1.4\n';
   const offsets=objects.map((body,index)=>{
@@ -677,6 +679,22 @@ try {
   await longScan.getByText(/Quét tiếp từ trang 3/).waitFor();
   await click('Đóng',longScan);
   interruptScan = false;
+  failEveryScan = true;
+  await click('Quét PDF / Word bằng GPT');
+  const textScan=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
+  await textScan.locator('input[type=file]').setInputFiles({name:'de-co-bia.pdf',mimeType:'application/pdf',
+    buffer:pdfFixture(2,0,['BT /F1 18 Tf 40 270 Td (Trang bia) Tj ET',
+      'BT /F1 18 Tf 40 270 Td (Cau 42. Tinh 5 + 7) Tj ET'])});
+  await textScan.getByRole('checkbox',{name:/TeamSoclo/}).check();
+  await click('Quét các trang đã chọn',textScan);
+  await textScan.getByText(/Đã tạo bản nháp từ lớp chữ PDF/).waitFor();
+  const draft = textScan.getByRole('checkbox',{name:/Câu 42 · Trang 2/});
+  assert.equal(await draft.isChecked(),false);
+  await draft.check();
+  await click('Nhập các câu đã chọn',textScan);
+  await notice('Đã nhập 1 câu từ PDF.');
+  await notice('Câu 42 · Tinh 5 + 7');
+  failEveryScan = false;
   const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{
     Authorization:'Bearer research-ui-member',
   }}),workerEnv);

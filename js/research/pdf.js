@@ -14,6 +14,14 @@ export async function openPdf(file) {
     const document = await task.promise;
     return {
       original, pages:document.numPages, close:() => task.destroy(),
+      async text(number) {
+        const page = await document.getPage(number);
+        try {
+          const {items} = await page.getTextContent();
+          return items.filter(item => 'str' in item)
+            .map(item => item.str + (item.hasEOL ? '\n' : '')).join('');
+        } finally { page.cleanup(); }
+      },
       async render(number, canvas) {
         const page = await document.getPage(number);
         try {
