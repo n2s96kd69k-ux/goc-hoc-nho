@@ -1,4 +1,4 @@
-import {fileAsset, makeAsset} from './store-core.mjs';
+import {fileAsset, makeAsset} from './store-core.mjs?v=research-documents';
 
 const vendor = path => new URL('../vendor/vact-docs/pdf/' + path, import.meta.url).href;
 export async function openPdf(file) {

@@ -1,7 +1,28 @@
 import {getCurrentUser} from '../cloud.js';
 import {escapeHtml as esc} from '../utils.js';
 import {duplicates} from './model.mjs';
-import {openPdf,captureRegion} from './pdf.js';
+import {openPdf,captureRegion} from './pdf.js?v=research-documents';
+import {fileAsset} from './store-core.mjs?v=research-documents';
+import {openWord} from '../vact/document-render.js?v=research-documents';
+
+async function openScanDocument(file, signal) {
+  if (/\.pdf$/i.test(file.name)) return openPdf(file);
+  if (!/\.docx$/i.test(file.name)) throw Error('Chọn PDF hoặc Word (.docx). Với tệp .doc, hãy lưu thành .docx hoặc PDF trong Word.');
+  const original = await fileAsset(file,'word');
+  const doc = await openWord(await file.arrayBuffer(),signal,{maxExpandedBytes:200*1024*1024});
+  return {
+    original,pages:doc.pages,async close(){doc.close();},
+    async render(number,canvas) {
+      const {blob,width,height} = await doc.render(number);
+      const image = await createImageBitmap(blob);
+      try {
+        canvas.width = width;
+        canvas.height = height;
+        canvas.getContext('2d').drawImage(image,0,0);
+      } finally {image.close();}
+    },
+  };
+}
 import {button,dialog,field,saveButton,status,submit} from './ui.js';
 
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
@@ -150,13 +171,13 @@ export function bankAiSearch(root, openExam) {
 export function bankAiPdf(root,store,exam,after) {
   const request = new AbortController();
   let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, locked = false, committing = false;
-  const node = dialog(root,'Quét PDF bằng GPT',
+  const node = dialog(root,'Quét PDF / Word bằng GPT',
     '<form class="research-form">' +
     (!exam ? field('title','Tên bộ đề mới','',{required:true,wide:true}) : '<p class="research-wide">Bộ đề ' + esc(exam.title) + '</p>') +
-    '<label class="research-wide"><span>Tệp PDF (tối đa 5 MB)</span><input type="file" accept="application/pdf,.pdf" required></label>' +
+    '<label class="research-wide"><span>Tệp PDF hoặc Word (.docx), tối đa 100 MB</span><input type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required></label>' +
     '<label><span>Từ trang</span><input name="start" type="number" min="1" value="1" required></label>' +
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
-    '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét PDF…</span></label>' +
+    '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét tài liệu…</span></label>' +
     '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. Mỗi lần chọn tối đa 30 trang. Mỗi nhóm trang dùng một lượt GPT.</p>' +
     '<div class="research-actions">' + saveButton('Quét các trang đã chọn') + button('Nhập các câu đã chọn','import','disabled') +
     '</div></div></form><p data-original></p><div data-preview></div>',()=>{
@@ -171,16 +192,16 @@ export function bankAiPdf(root,store,exam,after) {
   scan.disabled = true;
   void bankRequest('',undefined,request.signal).then(config=>{
     if (!node.open) return;
-    if (config.scanProvider === null) throw Error('Chọn nhà cung cấp quét PDF trong Quản lý → API AI → API dùng trong Nghiên Cứu.');
+    if (config.scanProvider === null) throw Error('Chọn nhà cung cấp quét tài liệu trong Quản lý → API AI → API dùng trong Nghiên Cứu.');
     const provider = config.scanProvider || 'openai';
     providerLabel = provider === 'teamsoclo' ? 'TeamSoclo / GPT' : 'OpenAI';
-    if (!(config.scanConfigured ?? config.configured)) throw Error('Chưa có khóa ' + providerLabel + ' để quét PDF. Thêm khóa trong Quản lý → API AI.');
+    if (!(config.scanConfigured ?? config.configured)) throw Error('Chưa có khóa ' + providerLabel + ' để quét tài liệu. Thêm khóa trong Quản lý → API AI.');
     scanProvider = provider;
     consent.textContent = 'Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến ' + providerLabel + '.';
     rights.disabled = scan.disabled = false;
   }).catch(error=>{
     if (!node.open) return;
-    consent.textContent = 'Cần kết nối API AI để quét PDF.';
+    consent.textContent = 'Cần kết nối API AI để quét tài liệu.';
     status(notice,error.message,true);
   });
 
@@ -197,7 +218,7 @@ export function bankAiPdf(root,store,exam,after) {
     originalUrl = null;
     node.querySelector('[data-original]').replaceChildren();
     if (!exam && file.files[0]) {
-      form.elements.title.value = file.files[0].name.replace(/\.pdf$/i,'').slice(0,160);
+      form.elements.title.value = file.files[0].name.replace(/\.(pdf|docx)$/i,'').slice(0,160);
     }
   };
   function setLocked(value) {
@@ -213,12 +234,12 @@ export function bankAiPdf(root,store,exam,after) {
     if (!selected || !data.rights) throw Error('Chọn tệp và xác nhận quyền sử dụng.');
     setLocked(true);
     try {
-      status(notice,'Đang mở PDF và chuẩn bị ảnh…');
+      status(notice,'Đang mở tài liệu và chuẩn bị ảnh…');
       if (selected !== currentFile) {
         if (opened) await opened.close();
         opened = null;
         currentFile = null;
-        const next = await openPdf(selected);
+        const next = await openScanDocument(selected,request.signal);
         if (!node.open) { await next.close(); return; }
         opened = next;
         currentFile = selected;
@@ -226,13 +247,13 @@ export function bankAiPdf(root,store,exam,after) {
       if (!originalUrl) {
         originalUrl = URL.createObjectURL(selected);
         const link = Object.assign(document.createElement('a'),{href:originalUrl,target:'_blank',
-          rel:'noopener noreferrer',textContent:'Mở PDF gốc · ' + opened.pages + ' trang'});
+          rel:'noopener noreferrer',textContent:'Mở tệp gốc · ' + opened.pages + ' trang'});
         node.querySelector('[data-original]').append(link);
       }
       const end = data.end ? Number(data.end) : opened.pages;
-      if (end > opened.pages || start > opened.pages) throw Error('PDF chỉ có ' + opened.pages + ' trang.');
+      if (end > opened.pages || start > opened.pages) throw Error('Tài liệu chỉ có ' + opened.pages + ' trang.');
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<1 || end<start || end-start>=30) {
-        throw Error('Chọn tối đa 30 trang PDF liên tiếp.');
+        throw Error('Chọn tối đa 30 trang liên tiếp.');
       }
       const canvas = document.createElement('canvas'), warnings = [], questions = [];
       let previousPage;
@@ -256,7 +277,6 @@ export function bankAiPdf(root,store,exam,after) {
       }
       const original = opened.original, draftId = 'gpt-pdf-import', title = data.title?.trim();
       const payload = {
-        attachments:[original],
         ...(exam ? {} : {exam_sets:[{id:draftId,title,source_name:original.name,attachments:[original.id]}]}),
         questions:questions.map(({review_note,...row})=>({...row,exam_id:draftId,source_name:original.name,
           source_url:exam?.source_url || '',attachments:[original.id],
@@ -264,7 +284,7 @@ export function bankAiPdf(root,store,exam,after) {
           verification_status:row.correct_answer.trim() ? 'reference' : 'unanswered',verification_notes:review_note,
           research_status:'research'})),
       };
-      const resultRows = await store.prepareImport(payload,exam?.id);
+      const resultRows = await store.prepareImport(payload,exam?.id,true,[original]);
       if (!node.open) return;
       prepared = {...resultRows,operationId:crypto.randomUUID()};
       preview.innerHTML = '<h3>' + prepared.rows.length + ' câu để duyệt</h3><div class="research-list">' +
@@ -303,7 +323,7 @@ export function bankAiPdf(root,store,exam,after) {
         status(notice,'Đã lưu ' + count + '/' + total + ' câu…');
       });
       node.close();
-      await after(exam?.id || prepared.exams[0].id,'Đã nhập ' + rows.length + ' câu từ PDF.');
+      await after(exam?.id || prepared.exams[0].id,'Đã nhập ' + rows.length + ' câu từ ' + (/\.docx$/i.test(original.name) ? 'Word.' : 'PDF.'));
     } catch (error) { status(notice,error.message,true); }
     finally { setLocked(false); }
   };

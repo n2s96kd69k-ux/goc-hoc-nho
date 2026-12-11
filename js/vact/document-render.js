@@ -97,7 +97,7 @@ async function capturePage(capture,element,width,height,y=0) {
   finally {canvas.width=canvas.height=0;}
 }
 
-async function renderWord(buffer,signal,progress) {
+export async function openWord(buffer,signal,{maxExpandedBytes=90*1024*1024}={}) {
   const [{renderAsync,unzipSync},{default:capture}]=await Promise.all([
     import(fromVendor('docx.mjs')),import(fromVendor('capture.mjs?v=sandbox-frame')),
   ]);
@@ -105,7 +105,7 @@ async function renderWord(buffer,signal,progress) {
   let total=0, entries=0;
   unzipSync(new Uint8Array(buffer),{filter:entry=>{
     total+=entry.originalSize;
-    if (++entries>3500 || entry.originalSize>24*1024*1024 || total>90*1024*1024) throw new Error('Tài liệu Word giải nén quá lớn.');
+    if (++entries>3500 || entry.originalSize>24*1024*1024 || total>maxExpandedBytes) throw new Error('Tài liệu Word giải nén quá lớn.');
     return false;
   }});
   const frame=await captureFrame(signal);
@@ -124,18 +124,33 @@ async function renderWord(buffer,signal,progress) {
       const totalHeight=Math.max(height,section.scrollHeight);
       return {section,width,pageHeight,parts:Math.max(1,Math.ceil((totalHeight-4)/pageHeight))};
     });
-    const count=layout.reduce((sum,page)=>sum+page.parts,0);
-    checkPageCount(count);
-    const pages=[];
-    for (const {section,width,pageHeight,parts} of layout) {
-      for (let part=0;part<parts;part++) {
+    const pages=layout.flatMap(({section,width,pageHeight,parts})=>
+      Array.from({length:parts},(_,index)=>({section,width,pageHeight,y:index*pageHeight})));
+    if (!pages.length) throw new Error('Tệp không có trang để mở.');
+    signal.throwIfAborted();
+    return {
+      pages:pages.length,
+      render(number) {
         signal.throwIfAborted();
-        progress(pages.length+1,count);
-        pages.push(await capturePage(capture,section,width,pageHeight,part*pageHeight));
-      }
+        const {section,width,pageHeight,y}=pages[number-1];
+        return capturePage(capture,section,width,pageHeight,y);
+      },
+      close:()=>frame.remove(),
+    };
+  } catch(error) {frame.remove();throw error;}
+}
+
+async function renderWord(buffer,signal,progress) {
+  const doc=await openWord(buffer,signal);
+  try {
+    checkPageCount(doc.pages);
+    const pages=[];
+    for(let number=1;number<=doc.pages;number++) {
+      progress(number,doc.pages);
+      pages.push(await doc.render(number));
     }
     return pages;
-  } finally {frame.remove();}
+  } finally {doc.close();}
 }
 
 async function renderSlides(buffer,signal,progress) {

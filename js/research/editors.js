@@ -1,7 +1,7 @@
 import {
   category, duplicates, levels, question, questionTypes, sourceTypes, splits, taxonomy, verification,
 } from './model.mjs';
-import {assetBlob, fileAsset} from './store-core.mjs';
+import {assetBlob, fileAsset} from './store-core.mjs?v=research-documents';
 import {block, button, dialog, download, field, renderMath, saveButton, saveJson, status, submit, tableBlock} from './ui.js';
 import {escapeHtml as esc} from '../utils.js';
 

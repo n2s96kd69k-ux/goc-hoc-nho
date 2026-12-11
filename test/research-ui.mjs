@@ -96,7 +96,9 @@ globalThis.fetch=async (url,options={})=>{
     }
     bankCalls.push({...input,team});
     if (input.input==='đề thi thử 2027') throw new TypeError('Simulated OpenAI Responses connection failure');
-    const firstPage=Number(input.input?.[0]?.content?.[1]?.text?.split(' ').at(-1));
+    const pages=Array.isArray(input.input) ? input.input[0].content
+      .filter(item=>item.text?.startsWith('Trang PDF ')).map(item=>Number(item.text.split(' ').at(-1))) : [];
+    const firstPage=pages[0];
     const payload=input.tools ? {
       text:'Nguồn đề thật trong fixture',
       annotations:[{type:'url_citation',url:'https://exam.example/de-vact.pdf',title:'Đề V-ACT mẫu'},
@@ -111,8 +113,8 @@ globalThis.fetch=async (url,options={})=>{
         question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},
         correct_answer:'',review_note:'Cần kiểm tra hình gốc.',
       }] : []),
-      {source_page:3,question_number:'10',question_type:'fill',question_text:'Câu bắt đầu ở trang chồng lấn',
-        question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:''},
+      ...(pages.includes(3) ? [{source_page:3,question_number:'10',question_type:'fill',question_text:'Câu bắt đầu ở trang chồng lấn',
+        question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:''}] : []),
     ],warnings:[]})};
     if (team) return Response.json({status:'completed',output_text:payload.text});
     return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',...payload}]}]});
@@ -159,8 +161,8 @@ function fixture(role) {
     'export const friendlyAuthError=error=>error.message;',
   ].join('\n');
 }
-function pdfFixture(count=1) {
-  const stream='BT /F1 18 Tf 40 270 Td (Tinh 2 + 3) Tj ET';
+function pdfFixture(count=1,padding=0) {
+  const stream='BT /F1 18 Tf 40 270 Td (Tinh 2 + 3) Tj ET'+' '.repeat(padding);
   const kids=Array.from({length:count},(_,index)=>(index+5)+' 0 R');
   const objects=[
     '<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids ['+kids.join(' ')+'] /Count '+count+' >>',
@@ -219,7 +221,7 @@ try {
   const activeDialogs = () => page.locator('dialog[open]');
   await page.getByRole('heading',{name:'Nghiên Cứu',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Cấu hình GPT',exact:true}).count(),0);
-  for (const name of ['Tìm đề bằng GPT','Quét PDF bằng GPT']) {
+  for (const name of ['Tìm đề bằng GPT','Quét PDF / Word bằng GPT']) {
     await page.getByRole('button',{name,exact:true}).waitFor({timeout:4000});
   }
   await click('Tạo bộ đề');
@@ -607,9 +609,9 @@ try {
 
   const allExams=page.getByRole('button',{name:'Xem mọi bộ đề',exact:true});
   if(await allExams.count())await allExams.click();
-  await click('Quét PDF bằng GPT');
-  const gpt=page.getByRole('dialog',{name:'Quét PDF bằng GPT',exact:true});
-  await gpt.locator('input[type=file]').setInputFiles({name:'de-gpt.pdf',mimeType:'application/pdf',buffer:pdfFixture(4)});
+  await click('Quét PDF / Word bằng GPT');
+  const gpt=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
+  await gpt.locator('input[type=file]').setInputFiles({name:'de-gpt.pdf',mimeType:'application/pdf',buffer:pdfFixture(4,6*1024*1024)});
   await gpt.getByRole('checkbox',{name:/TeamSoclo/}).check();
   await click('Quét các trang đã chọn',gpt);
   await gpt.getByText('3 câu để duyệt',{exact:true}).waitFor();
@@ -643,6 +645,19 @@ try {
     const exams=await getDocs(collection(db,'research','phase1','exam_sets'));
     assert.deepEqual(exams.docs.find(row=>row.id===question.exam_id).data().attachments,question.attachments);
   });
+  await click('Quét PDF / Word bằng GPT');
+  const word=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
+  const fileInput=word.locator('input[type=file]');
+  assert.match(await fileInput.getAttribute('accept'),/\.pdf,\.docx/);
+  await fileInput.setInputFiles({
+    name:'de-word.docx',mimeType:'application/octet-stream',
+    buffer:await readFile(new URL('./fixtures/vact/hai-trang.docx',import.meta.url)),
+  });
+  await word.getByRole('checkbox',{name:/TeamSoclo/}).check();
+  await click('Quét các trang đã chọn',word);
+  await word.getByText(/câu để duyệt/).waitFor();
+  await word.getByRole('link',{name:/Mở tệp gốc/}).waitFor();
+  await click('Đóng',word);
   const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{
     Authorization:'Bearer research-ui-member',
   }}),workerEnv);

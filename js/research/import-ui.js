@@ -1,5 +1,5 @@
 import {duplicates, limits} from './model.mjs';
-import {openPdf, captureRegion, dragRegion, selectedText} from './pdf.js';
+import {openPdf, captureRegion, dragRegion, selectedText} from './pdf.js?v=research-documents';
 import {editGroup, editQuestion} from './editors.js';
 import {button, dialog, saveJson, status} from './ui.js';
 import {escapeHtml as esc} from '../utils.js';
@@ -76,7 +76,7 @@ export function jsonImport(root, store, exam, after) {
 export function pdfImport(root, store, exam, after) {
   let doc, draftPage = 1, items = [], region, session = 0, lastPage = 0;
   const node = dialog(root,'Nhập PDF',
-    '<label><span>Tài liệu PDF (tối đa 5 MB)</span><input type="file" accept="application/pdf,.pdf"></label>' +
+    '<label><span>Tài liệu PDF (tối đa 100 MB)</span><input type="file" accept="application/pdf,.pdf"></label>' +
     '<label class="research-check"><input type="checkbox" data-permission> Tôi được phép lưu và sử dụng tài liệu này.</label>' +
     '<div class="research-actions">' + button('Mở PDF','open') + button('Lưu PDF gốc','save','disabled') + '</div>' +
     '<section data-pager hidden>' +

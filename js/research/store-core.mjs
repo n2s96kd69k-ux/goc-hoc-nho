@@ -1,11 +1,12 @@
 import {
   exam, group, category, question, id, hash, digest, fingerprints, facets, queryFacets,
   adjustFamilies, limits, validateImport, text, sourceFingerprint,
-} from './model.mjs';
+} from './model.mjs?v=research-documents';
 
 const ROOT = ['research', 'phase1'];
 const pageSize = 25;
 const chunkSize = 350000;
+const partsPerBatch = 16;
 const writeBytes = 7*1024*1024;
 const stamp = () => new Date().toISOString();
 const uuid = () => crypto.randomUUID();
@@ -13,16 +14,21 @@ const unique = items => [...new Set(items.filter(Boolean))];
 const data = snap => snap.exists() ? snap.data() : null;
 const row = snap => ({...snap.data(), id:snap.id});
 const sizes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+export const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const documentTypes = new Set(['application/pdf', wordMime]);
+const fromBase64 = value => typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(value)
+  : Uint8Array.from(atob(value), char => char.charCodeAt(0));
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
 
 export async function makeAsset(name, mime, bytes) {
-  const pdf = mime === 'application/pdf';
-  if ((!pdf && !imageTypes.has(mime)) || !bytes.length || bytes.length > (pdf ? limits.pdf : limits.image)) {
-    throw Error('Chỉ nhận PDF tối đa 5 MB hoặc ảnh PNG, JPEG, WebP tối đa 1 MB.');
+  const document = documentTypes.has(mime);
+  if ((!document && !imageTypes.has(mime)) || !bytes.length || bytes.length > (document ? limits.pdf : limits.image)) {
+    throw Error('Chỉ nhận PDF hoặc Word (.docx) tối đa 100 MB hoặc ảnh PNG, JPEG, WebP tối đa 1 MB.');
   }
   const starts = (prefix, offset = 0) => prefix.every((byte, i) => bytes[i+offset] === byte);
   const ascii = value => [...value].map(char => char.charCodeAt(0));
   const valid = mime === 'application/pdf' ? starts(ascii('%PDF-'))
+    : mime === wordMime ? starts([80,75,3,4])
     : mime === 'image/png' ? starts([137,80,78,71,13,10,26,10])
     : mime === 'image/jpeg' ? starts([255,216,255])
     : starts(ascii('RIFF')) && starts(ascii('WEBP'), 8);
@@ -36,15 +42,17 @@ export async function makeAsset(name, mime, bytes) {
   return {id:await digest(bytes), name:text(name, 240), mime, size:bytes.length, base64};
 }
 export async function fileAsset(file, allowed) {
-  const mime = file.type || (/\.pdf$/i.test(file.name) ? 'application/pdf' : '');
-  if ((allowed === 'pdf' && mime !== 'application/pdf') || (allowed === 'image' && !imageTypes.has(mime))) {
+  const mime = /\.pdf$/i.test(file.name) ? 'application/pdf' : /\.docx$/i.test(file.name) ? wordMime : file.type;
+  if ((allowed === 'pdf' && mime !== 'application/pdf') || (allowed === 'word' && mime !== wordMime) ||
+      (allowed === 'image' && !imageTypes.has(mime))) {
     throw Error('Loại tệp không phù hợp.');
   }
-  if (file.size > (mime === 'application/pdf' ? limits.pdf : limits.image)) throw Error('Tệp vượt quá giới hạn.');
+  const max = documentTypes.has(mime) ? limits.pdf : limits.image;
+  if (file.size > max) throw Error('Tệp vượt quá ' + max/(1024*1024) + ' MB.');
   return makeAsset(file.name, mime, new Uint8Array(await file.arrayBuffer()));
 }
 export function assetBlob(asset) {
-  const bytes = Uint8Array.from(atob(asset.base64), char => char.charCodeAt(0));
+  const bytes = fromBase64(asset.base64);
   return new Blob([bytes], {type:asset.mime});
 }
 
@@ -99,15 +107,50 @@ export function createStore(sdk, db, actor) {
       base64:base64.slice(i*chunkSize, (i+1)*chunkSize),
     });
   }
+  // Publish metadata after every part is saved so readers never see an incomplete file.
+  // Content-addressed parts let interrupted uploads resume without overwriting existing data.
+  async function stageLargeAssets(assets) {
+    const inline = [];
+    for (const asset of assets) {
+      if (asset.base64.length <= 5*1024*1024) {
+        inline.push(asset);
+        continue;
+      }
+      const {id:key,base64,...metadata} = asset;
+      if (await get('attachments',key)) continue;
+      const chunks = Math.ceil(base64.length/chunkSize);
+      for (let start=0; start<chunks; start+=partsPerBatch) {
+        const parts = Array.from({length:Math.min(partsPerBatch,chunks-start)},(_,i)=>ref('attachments',key,'parts',String(start+i)));
+        await runTransaction(db,async tx=>{
+          const existing = await Promise.all(parts.map(part=>tx.get(part)));
+          parts.forEach((part,i)=>{
+            if (existing[i].exists()) return;
+            const offset = (start+i)*chunkSize;
+            tx.set(part,{base64:base64.slice(offset,offset+chunkSize)});
+          });
+        });
+      }
+      await runTransaction(db,async tx=>{
+        if (!await read(tx,'attachments',key)) {
+          tx.set(ref('attachments',key),{...metadata,chunks,created_at:stamp()});
+        }
+      });
+    }
+    return inline;
+  }
   async function loadAsset(key) {
     const value = await get('attachments', key);
-    if (!value || !Number.isInteger(value.chunks) || value.chunks < 1 || value.chunks > 24) {
+    if (!value || !Number.isInteger(value.chunks) || value.chunks < 1 || value.chunks > Math.ceil(Math.ceil(limits.pdf/3)*4/chunkSize)) {
       throw Error('Không tìm thấy tệp đính kèm.');
     }
-    const chunks = await Promise.all(Array.from({length:value.chunks}, (_, i) =>
-      getDocFromServer(ref('attachments', key, 'parts', String(i)))));
-    if (chunks.some(snapshot => !snapshot.exists())) throw Error('Tệp đính kèm bị thiếu dữ liệu.');
-    return {id:key, name:value.name, mime:value.mime, size:value.size, base64:chunks.map(s => s.data().base64).join('')};
+    const chunks = [];
+    for (let start=0; start<value.chunks; start+=partsPerBatch) {
+      const batch = await Promise.all(Array.from({length:Math.min(partsPerBatch,value.chunks-start)}, (_, i) =>
+        getDocFromServer(ref('attachments',key,'parts',String(start+i)))));
+      if (batch.some(snapshot => !snapshot.exists())) throw Error('Tệp đính kèm bị thiếu dữ liệu.');
+      chunks.push(...batch.map(part => part.data().base64));
+    }
+    return {id:key, name:value.name, mime:value.mime, size:value.size, base64:chunks.join('')};
   }
   function writeRecord(tx, kind, key, previous, value) {
     if (previous) tx.set(ref(kind, key, 'versions', String(previous.version)), {
@@ -303,6 +346,7 @@ export function createStore(sdk, db, actor) {
         version:current.version,membership_version:current.membership_version || 0}});
       return key;
     }
+    assets = await stageLargeAssets(assets);
     if (sizes({fields, assets}) > writeBytes) throw Error('Lượt lưu tệp quá lớn.');
     return runTransaction(db, async tx => {
       const previous = await read(tx, kind, key);
@@ -355,7 +399,7 @@ export function createStore(sdk, db, actor) {
     if (includeFiles) for (const key of keys) attachments.push(await loadAsset(key));
     return {format:'gochocnho-research-v1', exported_at:stamp(), exam_sets, question_groups, questions, attachments};
   }
-  async function prepareImport(payload, selectedExam, detectDuplicates = true) {
+  async function prepareImport(payload, selectedExam, detectDuplicates = true, localAssets = []) {
     const checked = validateImport(payload);
     const input = Array.isArray(payload) ? {} : payload;
     const parseRecords = (records, parse) => {
@@ -376,7 +420,7 @@ export function createStore(sdk, db, actor) {
       if (!value.exam_id) throw Error('Thiếu bộ đề của nhóm dữ kiện.');
     }
     if (!Array.isArray(input.attachments ?? []) || (input.attachments?.length || 0) > 240) throw Error('Danh sách tệp không hợp lệ.');
-    const assets = [];
+    const assets = [...localAssets];
     for (const entry of input.attachments || []) {
       if (typeof entry.base64 !== 'string' || entry.base64.length > 7*1024*1024) throw Error('Tệp trong JSON không hợp lệ.');
       const value = await makeAsset(entry.name, entry.mime, Uint8Array.from(atob(entry.base64), char => char.charCodeAt(0)));
@@ -423,8 +467,8 @@ export function createStore(sdk, db, actor) {
     const {rows, exams = [], groups = [], assets = [], operationId = uuid()} = prepared;
     const entries = rows.map(entry => ({value:entry.value}));
     const files = new Map(assets.map(asset => [asset.id,asset]));
-    const included = unique([...entries.map(entry => entry.value), ...exams, ...groups]
-      .flatMap(value => value.attachments)).map(key => files.get(key)).filter(Boolean);
+    const included = await stageLargeAssets(unique([...entries.map(entry => entry.value), ...exams, ...groups]
+      .flatMap(value => value.attachments)).map(key => files.get(key)).filter(Boolean));
     const count = entries.length + exams.length + groups.length;
     if (count <= 55 && sizes({entries,exams,groups,assets:included}) <= 5*1024*1024) {
       return saveQuestions(entries,{exams,groups,assets:included,operationId});

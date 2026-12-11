@@ -12,7 +12,7 @@ export const filters = {
   verification_status:'Xác minh', research_status:'Tập dữ liệu', media:'Hình ảnh', duplicate_status:'Trùng lặp',
 };
 export const duplicates = {exact:'Trùng nội dung', similar:'Cùng cấu trúc', dismissed:'Đã rà soát'};
-export const limits = {questions:1000, transactionQuestions:80, pdf:5*1024*1024, image:1024*1024, json:22*1024*1024};
+export const limits = {questions:1000, transactionQuestions:80, pdf:100*1024*1024, image:1024*1024, json:22*1024*1024};
 
 function object(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Cần một đối tượng JSON.');

@@ -449,9 +449,10 @@ service cloud.firestore {
       allow create: if admin() && id.matches('^[a-f0-9]{64}$')
         && request.resource.data.keys().hasOnly(['name', 'mime', 'size', 'chunks', 'created_at'])
         && request.resource.data.name is string && request.resource.data.name.size() <= 240
-        && request.resource.data.chunks is int && request.resource.data.chunks > 0 && request.resource.data.chunks <= 20
+        && request.resource.data.chunks is int && request.resource.data.chunks > 0 && request.resource.data.chunks <= 400
         && request.resource.data.size is int && request.resource.data.size > 0
-        && ((request.resource.data.mime == 'application/pdf' && request.resource.data.size <= 5242880)
+        && ((request.resource.data.mime in ['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']
+            && request.resource.data.size <= 104857600)
           || (request.resource.data.mime in ['image/png', 'image/jpeg', 'image/webp'] && request.resource.data.size <= 1048576));
     }
     match /research/phase1/attachments/{id}/parts/{part} {

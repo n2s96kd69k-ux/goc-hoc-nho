@@ -2,10 +2,10 @@ import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
 import {duplicates, filters, levels, splits, taxonomy, verification} from './model.mjs';
-import {researchStore} from './store.js';
-import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js';
-import {jsonImport, pdfImport} from './import-ui.js';
-import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-connection-check';
+import {researchStore} from './store.js?v=research-documents';
+import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-documents';
+import {jsonImport, pdfImport} from './import-ui.js?v=research-documents';
+import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-documents';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 import {researchIcon,researchMetrics} from './layouts.js';
 
@@ -81,7 +81,7 @@ export function mountResearch(root, alive, standalone = false) {
   function workspace() {
     content.innerHTML = '<div class="research-bank-head"><h2>Kho đề thi</h2>' +
       actions(button('Tạo bộ đề','new-exam','','primary'),
-        button('Tìm đề bằng GPT','gpt-search'),button('Quét PDF bằng GPT','gpt-pdf')) + '</div>' +
+        button('Tìm đề bằng GPT','gpt-search'),button('Quét PDF / Word bằng GPT','gpt-pdf')) + '</div>' +
       '<div data-stats aria-live="polite"></div>' +
       '<details class="research-breakdown"><summary>Thống kê chi tiết</summary><div data-extra-stats></div>' +
       '<h3>Thống kê theo môn, chuyên đề và nguồn</h3><div data-breakdown></div></details>' +

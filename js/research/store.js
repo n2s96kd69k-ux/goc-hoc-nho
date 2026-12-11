@@ -1,6 +1,6 @@
 import * as firestore from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js';
 import {firebaseDb, getCurrentUser} from '../cloud.js';
-import {createStore} from './store-core.mjs';
+import {createStore} from './store-core.mjs?v=research-documents';
 
 export function researchStore() {
   const uid = getCurrentUser()?.uid || '';
