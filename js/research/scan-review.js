@@ -11,65 +11,65 @@ export function renderScanReview(target, rows, sharedGroups, pageAssets, warning
   const urls = new Map();
   const sharedById = new Map(sharedGroups.map(group=>[group.id,group]));
   const rowsByLine = new Map(rows.map(row=>[row.line,row]));
-  const selector = value=>'<select data-scan-subject aria-label="Phần thi của câu ' + esc(value.question_number) + '">' +
-    subjects.map(subject=>'<option value="' + esc(subject) + '"' + (subject===value.subject ? ' selected' : '') + '>' +
-      esc(label(subject)) + '</option>').join('') + '</select>';
   const rowHtml = ({line,value,match})=>{
     const shared = sharedById.get(value.question_group_id);
     const photos = [...new Set([...(shared?.attachments || []),...value.attachments])].map(id=>pageById.get(id)).filter(Boolean);
     const text = [value.shared_context,value.question_text,...Object.entries(value.options)
       .filter(([,option])=>option).map(([key,option])=>key+'. '+option)].filter(Boolean).join('\n');
     const fromPdfText = value.verification_notes.startsWith('Bản chữ trích từ PDF.');
+    const unreadableMath = /[\uFFFD\u25A1\p{Co}]/u.test([text,shared?.shared_context,value.question_latex].filter(Boolean).join(' '));
     return '<div data-scan-row="' + line + '">' +
       '<div class="research-actions"><label class="research-check"><input type="checkbox" data-scan-pick value="' + line +
       '"' + (match || value.verification_notes ? '' : ' checked') + '> <strong>Câu ' +
       esc(value.question_number || String(line)) + ' · Trang ' + esc(value.source_page) +
-      '</strong></label>' + selector(value) + '</div>' +
+      '</strong></label></div>' +
       (photos.length ? '<details data-scan-photos><summary>Xem ảnh đề gốc</summary>' +
         photos.map(asset=>'<img class="research-source-page" alt="' + esc(asset.name) +
           '" data-scan-page="' + esc(asset.id) + '" loading="lazy">').join('') + '</details>' : '') +
-      (fromPdfText ? '<details><summary>Bản chữ để đối chiếu</summary>' : '') +
+      (unreadableMath ? '<p>Có ký hiệu chưa đọc được. Đối chiếu ảnh đề gốc trước khi dùng.</p>' : '') +
+      (fromPdfText || unreadableMath ? '<details><summary>Bản chữ để đối chiếu</summary>' : '') +
       (shared ? '<h5>' + esc(shared.title) + '</h5><div class="research-text" data-scan-text>' + esc(shared.shared_context) +
         '</div><div class="research-math" data-scan-shared-math></div>' + tableBlock(shared.table_text) : '') +
       '<div class="research-text" data-scan-text>' + esc(text) + '</div>' +
       '<div class="research-math" data-scan-math></div>' + tableBlock(value.table_text) +
       '<div class="research-text">' + esc([value.correct_answer && 'Đáp án tham khảo: ' + value.correct_answer,
         value.verification_notes,duplicates[match]].filter(Boolean).join('\n')) + '</div>' +
-      (fromPdfText ? '</details>' : '') + '</div>';
+      (fromPdfText || unreadableMath ? '</details>' : '') + '</div>';
   };
+  const counts = subjects.map(subject=>rows.filter(({value})=>value.subject===subject).length);
   target.innerHTML = '<h3>' + rows.length + ' câu để duyệt</h3>' +
-    '<label class="research-check"><input type="checkbox" data-scan-all> Chọn tất cả</label>' +
-    subjects.map((subject,i)=>'<section data-scan-section="' + i + '"><h4>' + esc(label(subject)) +
-      '</h4><label class="research-check"><input type="checkbox" data-scan-group> Chọn phần ' + esc(label(subject)) +
-      '</label><div class="research-list" data-scan-rows>' +
-      rows.filter(({value})=>value.subject===subject).map(rowHtml).join('') + '</div></section>').join('') +
-    '<ul>' + warnings.map(warning=>'<li>'+esc(warning)+'</li>').join('') + '</ul>';
+    '<div class="research-actions research-scan-controls"><label><span>Lọc theo phần thi</span>' +
+      '<select data-scan-filter><option value="all">Tất cả phần thi</option>' +
+      subjects.map((subject,i)=>'<option value="' + i + '">' + esc(label(subject)) + ' (' + counts[i] + ')</option>').join('') +
+      '</select></label><label class="research-check"><input type="checkbox" data-scan-all> ' +
+      '<span data-scan-all-label>Chọn tất cả</span></label><small data-scan-count role="status"></small></div>' +
+    '<p data-scan-empty hidden>Phần thi này chưa có câu.</p>' +
+    '<div class="research-list">' + rows.map(rowHtml).join('') + '</div>' +
+    (warnings.length ? '<ul>' + warnings.map(warning=>'<li>'+esc(warning)+'</li>').join('') + '</ul>' : '');
   const all = target.querySelector('[data-scan-all]');
-  const groups = [...target.querySelectorAll('[data-scan-section]')];
-  const picks = element=>[...element.querySelectorAll('[data-scan-pick]')];
-  const summary = (input, children)=>{
-    const count = children.filter(child=>child.checked).length;
-    input.checked = count>0 && count===children.length;
-    input.indeterminate = count>0 && count<children.length;
-    return count;
-  };
+  const filter = target.querySelector('[data-scan-filter]');
+  const items = [...target.querySelectorAll('[data-scan-row]')];
+  const picks = target.querySelectorAll('[data-scan-pick]');
+  const visiblePicks = ()=>items.filter(item=>!item.hidden).map(item=>item.querySelector('[data-scan-pick]'));
   function sync() {
-    for (const group of groups) {
-      const children = picks(group);
-      group.hidden = !children.length;
-      summary(group.querySelector('[data-scan-group]'),children);
+    for (const item of items) {
+      const subject = rowsByLine.get(Number(item.dataset.scanRow)).value.subject;
+      item.hidden = filter.value!=='all' && subjects[Number(filter.value)]!==subject;
     }
-    all.closest('label').hidden = !rows.length;
-    confirm.disabled = !summary(all,picks(target));
+    const visible = visiblePicks();
+    const total = [...picks].filter(input=>input.checked).length;
+    const selected = visible.filter(input=>input.checked).length;
+    all.checked = selected>0 && selected===visible.length;
+    all.indeterminate = selected>0 && selected<visible.length;
+    all.disabled = !visible.length;
+    target.querySelector('[data-scan-empty]').hidden = Boolean(visible.length);
+    target.querySelector('[data-scan-all-label]').textContent = filter.value==='all' ? 'Chọn tất cả' : 'Chọn tất cả câu đang hiện';
+    target.querySelector('[data-scan-count]').textContent = 'Hiện ' + visible.length + '/' + rows.length + ' câu · Đã chọn ' + total;
+    confirm.disabled = !total;
   }
   target.onchange = ({target:control})=>{
-    if (control.matches('[data-scan-all],[data-scan-group]')) {
-      for (const child of picks(control.closest('[data-scan-section]') || target)) child.checked = control.checked;
-    }
-    if (control.matches('[data-scan-subject]')) {
-      const item = control.closest('[data-scan-row]');
-      rowsByLine.get(Number(item.dataset.scanRow)).value.subject = control.value;
-      groups[subjects.indexOf(control.value)].querySelector('[data-scan-rows]').append(item);
+    if (control===all) {
+      for (const child of visiblePicks()) child.checked = all.checked;
     }
     sync();
   };

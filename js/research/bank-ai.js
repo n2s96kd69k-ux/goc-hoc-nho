@@ -3,7 +3,7 @@ import {escapeHtml as esc} from '../utils.js';
 import {limits} from './model.mjs';
 import {openPdf,captureRegion,captureSourcePage} from './pdf.js?v=research-scan-review';
 import {readPdfLayout} from './pdf-drafts.js?v=research-bank-layout';
-import {renderScanReview} from './scan-review.js?v=research-bank-layout';
+import {renderScanReview} from './scan-review.js?v=research-scan-filter';
 import {fileAsset} from './store-core.mjs?v=research-bank-layout';
 import {openWord} from '../vact/document-render.js?v=research-documents';
 
@@ -180,7 +180,7 @@ export function bankAiPdf(root,store,exam,after) {
     '<label><span>Từ trang</span><input name="start" type="number" min="1" value="1" required></label>' +
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
     '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét tài liệu…</span></label>' +
-    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc tối đa 3 trang mỗi lượt và tự thử nhóm nhỏ hơn khi kết quả bị thiếu. Nếu GPT vẫn lỗi với PDF, web thử tách câu từ lớp chữ để bạn duyệt.</p>' +
+    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc tối đa 3 trang mỗi lượt và tự thử nhóm nhỏ hơn khi kết quả bị thiếu. Trang lỗi có bản nháp từ lớp chữ nếu đọc được. Web tiếp tục quét các trang sau từ ảnh.</p>' +
     '<div class="research-actions">' + saveButton('Quét các trang đã chọn') + button('Nhập các câu đã chọn','import','disabled') +
     '</div></div></form><p data-original></p><div data-preview></div>',()=>{
       request.abort();
@@ -264,10 +264,28 @@ export function bankAiPdf(root,store,exam,after) {
       }
       const canvas = document.createElement('canvas'), warnings = [], questions = [], sharedGroups = [];
       const rendered = new Map();
-      let batchSize = 3, resumePage, interruption, layout, usedPdfText = false;
-      const readLayout = (from,to)=>readPdfLayout(opened,from,to,request.signal,number=>
-        status(notice,'Đang đọc lớp chữ PDF · trang ' + number + ' / ' + to + '…'));
-      for (let first=start; first<=end;) {
+      let batchSize = 3, resumePage, interruption, layout, textDraftCount = 0;
+      if (opened.text) {
+        try {
+          layout = await readPdfLayout(opened,start,end,request.signal,number=>
+            status(notice,'Đang dò câu và phần thi · trang ' + number + ' / ' + end + '…'));
+        } catch {
+          if (!node.open) return;
+          warnings.push('Chưa đọc được lớp chữ PDF. Đang thử đọc ảnh đề.');
+        }
+      }
+      const addTextDrafts = (from,to)=>{
+        const candidates = layout?.questions.filter(row=>row.source_page>=from && row.source_page<=to) || [];
+        if (!candidates.length || questions.length+candidates.length>limits.questions) return false;
+        questions.push(...candidates);
+        textDraftCount += candidates.length;
+        return true;
+      };
+      // Start at the first detected question when a leading page has readable text and no question.
+      const firstQuestion = layout?.questions[0]?.source_page;
+      const firstImageOnly = layout?.unreadable[0];
+      const firstScan = firstQuestion ? Math.min(firstQuestion,firstImageOnly ?? firstQuestion) : start;
+      for (let first=firstScan; first<=end;) {
         const last = Math.min(first+batchSize-1,end);
         const through = last < end && last > first ? last-1 : last;
         try {
@@ -287,6 +305,9 @@ export function bankAiPdf(root,store,exam,after) {
           if (questions.length + result.questions.length > limits.questions) {
             throw Error('Đã chạm giới hạn ' + limits.questions + ' câu cho một lần duyệt.');
           }
+          if (!result.questions.length && layout?.questions.some(row=>row.source_page>=first && row.source_page<=through)) {
+            throw Object.assign(Error('GPT trả danh sách rỗng trên trang có câu hỏi.'),{code:'bank-ai-incomplete'});
+          }
           warnings.push(...result.warnings);
           const batchRows = result.questions.map((row,index,rows)=>{
             const nextPage = rows[index+1]?.source_page;
@@ -305,26 +326,22 @@ export function bankAiPdf(root,store,exam,after) {
             batchSize = last-first;
             continue;
           }
-          if (opened.text && ['bank-ai-incomplete','bank-ai-limit','bank-ai-quota','bank-ai-credits'].includes(error.code)) {
-            try {
-              const fallback = layout = await readLayout(first,end);
-              if (!node.open) return;
-              if (fallback.questions.length && questions.length + fallback.questions.length <= limits.questions) {
-                questions.push(...fallback.questions);
-                sharedGroups.push(...fallback.groups);
-                if (fallback.unreadable.length) warnings.push('Trang không có lớp chữ: ' + fallback.unreadable.join(', ') + '.');
-                usedPdfText = true;
-                break;
-              }
-            } catch {
-              if (!node.open) return;
-            }
-            interruption = 'Chưa tách được câu từ lớp chữ trong khoảng trang còn lại.';
+          if (error.code === 'bank-ai-incomplete' && opened.text) {
+            const saved = addTextDrafts(first,first);
+            warnings.push('Trang ' + first + (saved
+              ? ' cần đối chiếu ký hiệu vì GPT chưa đọc được.'
+              : ' chưa đọc được câu. Hãy đối chiếu PDF gốc.'));
+            rendered.delete(first);
+            first++;
+            continue;
           }
-          const problem = [error.message,interruption].filter(Boolean).join(' ');
-          if (!questions.length) throw Error('Dừng ở trang ' + first + '. ' + problem);
+          if (opened.text && ['bank-ai-limit','bank-ai-quota','bank-ai-credits'].includes(error.code) && addTextDrafts(first,end)) {
+            warnings.push(error.message + ' Các câu còn lại là bản nháp từ lớp chữ PDF.');
+            break;
+          }
+          if (!questions.length) throw Error('Dừng ở trang ' + first + '. ' + error.message);
           resumePage = first;
-          interruption = problem;
+          interruption = error.message;
           break;
         }
       }
@@ -332,7 +349,7 @@ export function bankAiPdf(root,store,exam,after) {
       const pageAssets = new Map(), crops = new Map();
       const grouped = new Map();
       const groups = [];
-      for (const group of sharedGroups) {
+      for (const group of [...sharedGroups,...(layout?.groups || [])]) {
         const key = [group.source_page,group.from,group.to].join('-');
         if (grouped.has(key)) continue;
         const id = 'pdf-group-' + key;
@@ -351,14 +368,6 @@ export function bankAiPdf(root,store,exam,after) {
         }
       }
       if (opened.text && questions.length) {
-        const lastPage = Math.max(...questions.map(row=>row.lastPage));
-        if (!layout) {
-          try { layout = await readLayout(start,lastPage); }
-          catch (error) {
-            if (!node.open) return;
-            warnings.push('Chưa đọc được tiêu đề phần thi. Có thể chọn phần thi khi duyệt câu.');
-          }
-        }
         const needed = new Set(questions.flatMap(row=>{
           const contextStart = row.shared_context || row.subject ? row.firstPage : row.source_page;
           const first = Math.max(start,Math.min(row.source_page,contextStart ?? row.source_page));
@@ -410,8 +419,8 @@ export function bankAiPdf(root,store,exam,after) {
       prepared = {...resultRows,resumePage,operationId:crypto.randomUUID()};
       disposePreview = renderScanReview(preview,prepared.rows,prepared.groups,visuals,
         [...new Set(warnings),...prepared.invalid.map(row=>'Câu ' + row.line + ' · ' + row.message)],confirm);
-      const reviewMessage = usedPdfText
-        ? 'GPT báo lỗi. Đã tạo bản nháp từ lớp chữ PDF. Đối chiếu đề gốc rồi tích chọn câu muốn nhập.'
+      const reviewMessage = textDraftCount
+        ? 'Đã tạo bản nháp từ lớp chữ PDF cho ' + textDraftCount + ' câu GPT chưa đọc được. Đối chiếu ảnh gốc trước khi dùng.'
         : prepared.rows.length ? 'Chọn những câu đã kiểm tra để nhập.' : 'Chưa có câu hỏi hợp lệ trong các trang đã quét.';
       status(notice,resumePage ? 'Đã đọc đến trang ' + (resumePage-1) + '. ' + interruption +
         ' ' + reviewMessage + ' Quét tiếp từ trang ' + resumePage + '.' : reviewMessage,Boolean(resumePage));

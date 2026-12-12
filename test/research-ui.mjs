@@ -100,6 +100,12 @@ globalThis.fetch=async (url,options={})=>{
     const pages=Array.isArray(input.input) ? input.input[0].content
       .filter(item=>item.text?.startsWith('Trang PDF ')).map(item=>Number(item.text.split(' ').at(-1))) : [];
     const firstPage=pages[0];
+    if (failEveryScan && firstPage===6) {
+      return Response.json({status:'completed',output_text:JSON.stringify({questions:[{
+        source_page:6,question_number:'91',question_type:'fill',question_text:'Kết quả đọc hình trên trang sau.',
+        question_latex:'\\frac{1}{2}',options:{A:'',B:'',C:'',D:''},figures:[],review_note:'',
+      }],warnings:[]})});
+    }
     if ((failEveryScan && pages.length) || (interruptScan && firstPage === 1 && pages.length > 1)) {
       return Response.json({status:'incomplete'});
     }
@@ -710,21 +716,26 @@ try {
   await selectAll.check();
   assert.equal(await textScan.locator('[data-scan-pick]:checked').count(),4);
   await selectAll.uncheck();
-  const math = textScan.getByRole('checkbox',{name:'Chọn phần Toán học',exact:true});
-  await math.check();
+  const filter = textScan.getByLabel('Lọc theo phần thi');
+  const science = await filter.getByRole('option',{name:'Tư duy khoa học (1)',exact:true}).getAttribute('value');
+  await filter.selectOption(science);
+  const visible = textScan.locator('[data-scan-row]:visible');
+  assert.equal(await visible.count(),1);
+  await visible.getByText('Kết quả đọc hình trên trang sau.',{exact:true}).waitFor();
+  await textScan.getByRole('checkbox',{name:'Chọn tất cả câu đang hiện',exact:true}).check();
   assert.equal(await textScan.locator('[data-scan-pick]:checked').count(),1);
-  assert.equal(await draft.isChecked(),true);
+  const math = await filter.getByRole('option',{name:'Toán học (1)',exact:true}).getAttribute('value');
+  await filter.selectOption(math);
+  assert.equal(await visible.count(),1);
+  assert.equal(await draft.isVisible(),true);
+  assert.equal(await textScan.getByRole('combobox').count(),1);
+  await draft.check();
+  await filter.selectOption(science);
+  await textScan.getByRole('checkbox',{name:'Chọn tất cả câu đang hiện',exact:true}).uncheck();
+  await filter.selectOption('all');
+  assert.equal(await visible.count(),4);
+  assert.equal(await textScan.locator('[data-scan-pick]:checked').count(),1);
   assert.equal(await selectAll.evaluate(input=>input.indeterminate),true);
-  const english = textScan.getByRole('checkbox',{name:'Chọn phần Tiếng Anh',exact:true});
-  await english.check();
-  await textScan.getByRole('checkbox',{name:/Câu 31 · Trang 5/}).uncheck();
-  assert.equal(await english.isChecked(),false);
-  await textScan.getByRole('checkbox',{name:'Chọn phần Tiếng Việt',exact:true}).waitFor();
-  await textScan.getByRole('checkbox',{name:'Chọn phần Tư duy khoa học',exact:true}).waitFor();
-  const subject = textScan.getByRole('combobox',{name:'Phần thi của câu 42',exact:true});
-  await subject.selectOption('Tư duy khoa học');
-  assert.equal(await textScan.getByRole('checkbox',{name:'Chọn phần Toán học',exact:true}).count(),0);
-  await subject.selectOption('Toán học');
   const photoRow = textScan.locator('[data-scan-row]').filter({has:page.getByRole('checkbox',{name:/Câu 42 · Trang 2/})});
   await photoRow.getByText('Xem ảnh đề gốc',{exact:true}).click();
   const continuation = photoRow.getByRole('img',{name:'Trang đề gốc 3.jpg',exact:true});
