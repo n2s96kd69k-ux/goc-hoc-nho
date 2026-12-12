@@ -1,10 +1,13 @@
 import {getCurrentUser} from '../cloud.js';
 import {escapeHtml as esc} from '../utils.js';
-import {limits} from './model.mjs';
+import {limits} from './model.mjs?v=research-pdf-engine';
+import {hasBrokenPdfGlyph} from './pdf-content.mjs?v=research-pdf-engine';
 import {openPdf,captureRegion,captureSourcePage} from './pdf.js?v=research-scan-review';
-import {readPdfLayout} from './pdf-drafts.js?v=research-bank-layout';
-import {renderScanReview} from './scan-review.js?v=research-scan-filter';
-import {fileAsset} from './store-core.mjs?v=research-bank-layout';
+import {collectPdfRegions,buildPdfRecord} from './pdf-import-content.js?v=research-pdf-engine';
+import {validateQuestionMath} from './content-render.js?v=research-pdf-engine';
+import {readPdfLayout} from './pdf-drafts.js?v=research-pdf-engine';
+import {renderScanReview} from './scan-review.js?v=research-pdf-engine';
+import {fileAsset} from './store-core.mjs?v=research-pdf-engine';
 import {openWord} from '../vact/document-render.js?v=research-documents';
 
 async function openScanDocument(file, signal) {
@@ -25,7 +28,7 @@ async function openScanDocument(file, signal) {
     },
   };
 }
-import {button,dialog,field,saveButton,status,submit} from './ui.js?v=research-bank-layout';
+import {button,dialog,field,saveButton,status,submit} from './ui.js?v=research-pdf-engine';
 
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
 const searchProviderLabels = {openai:'ChatGPT / OpenAI',teamsoclo:'TeamSoclo / GPT'};
@@ -33,6 +36,7 @@ const networkDetails = {dns:'lỗi DNS',tls:'lỗi HTTPS',header:'định dạng
 const errors = {
   'not-found':'Cập nhật Cloudflare Worker để sử dụng GPT ở Bước 1.',
   'bank-ai-disabled':'Chưa có khóa cho tác vụ này. Chủ hệ thống có thể thêm ở Quản lý → API AI.',
+  'bank-ai-verifier-changed':'Nhà cung cấp kiểm định vừa thay đổi. Mở lại hộp quét để xác nhận.',
   'bank-ai-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp quét PDF để kiểm tra và xác nhận nơi nhận ảnh.',
   'bank-ai-search-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp tìm đề để xem cấu hình mới.',
   'bank-ai-search-inactive':'Chọn nhà cung cấp tìm đề trong Quản lý → API AI → API dùng trong Nghiên Cứu.',
@@ -70,7 +74,7 @@ async function bankRequest(action='', payload, signal) {
     response = await fetch(bankApi + (action ? '/' + action : ''),{
       method:payload ? 'POST' : 'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
       body:payload ? JSON.stringify(payload) : undefined,
-      signal:AbortSignal.any([signal,AbortSignal.timeout(95000)]),cache:'no-store',
+      signal:AbortSignal.any([signal,AbortSignal.timeout(payload?.layout===3 ? 185000 : 95000)]),cache:'no-store',
     });
   } catch { throw Error('Chưa kết nối được máy chủ GPT.'); }
   const data = await response.json().catch(()=>null);
@@ -87,7 +91,7 @@ async function bankRequest(action='', payload, signal) {
     }
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
     details.push('Worker ' + response.status,code);
-    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5','v6'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
+    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5','v6','v7'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
     throw Object.assign(Error(errors[code] + ' (' + details.join(' · ') + ')'),{code});
   }
   return data.result;
@@ -172,7 +176,7 @@ export function bankAiSearch(root, openExam) {
 
 export function bankAiPdf(root,store,exam,after) {
   const request = new AbortController();
-  let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, scanLayout, disposePreview, locked = false, committing = false;
+  let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, scanLayout, verifier, disposePreview, locked = false, committing = false;
   const node = dialog(root,'Quét PDF / Word bằng GPT',
     '<form class="research-form">' +
     (!exam ? field('title','Tên bộ đề mới','',{required:true,wide:true}) : '<p class="research-wide">Bộ đề ' + esc(exam.title) + '</p>') +
@@ -180,7 +184,8 @@ export function bankAiPdf(root,store,exam,after) {
     '<label><span>Từ trang</span><input name="start" type="number" min="1" value="1" required></label>' +
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
     '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét tài liệu…</span></label>' +
-    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc tối đa 3 trang mỗi lượt và tự thử nhóm nhỏ hơn khi kết quả bị thiếu. Trang lỗi có bản nháp từ lớp chữ nếu đọc được. Web tiếp tục quét các trang sau từ ảnh.</p>' +
+    '<label class="research-check research-wide"><input name="restart" type="checkbox"> Quét lại từ đầu</label>' +
+    '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc tối đa 3 trang mỗi lượt và tự thử nhóm nhỏ hơn khi kết quả bị thiếu. Bản dựng lưu từ ảnh gốc. Vùng chưa đọc được sẽ được đánh dấu để duyệt.</p>' +
     '<div class="research-actions">' + saveButton('Quét các trang đã chọn') + button('Nhập các câu đã chọn','import','disabled') +
     '</div></div></form><p data-original></p><div data-preview></div>',()=>{
       request.abort();
@@ -200,8 +205,11 @@ export function bankAiPdf(root,store,exam,after) {
     providerLabel = provider === 'teamsoclo' ? 'TeamSoclo / GPT' : 'OpenAI';
     if (!(config.scanConfigured ?? config.configured)) throw Error('Chưa có khóa ' + providerLabel + ' để quét tài liệu. Thêm khóa trong Quản lý → API AI.');
     scanProvider = provider;
-    scanLayout = config.scanLayout===2;
-    consent.textContent = 'Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến ' + providerLabel + '.';
+    scanLayout = [2,3].includes(config.scanLayout) ? config.scanLayout : null;
+    verifier = scanLayout===3 && ['claude','grok'].includes(config.scanVerifierProvider) ? config.scanVerifierProvider : null;
+    const verificationLabel = verifier === 'claude' ? 'Claude' : verifier === 'grok' ? 'Grok' : '';
+    consent.textContent = 'Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến ' + providerLabel +
+      (verificationLabel ? ' để trích xuất và ' + verificationLabel + ' để kiểm định độc lập.' : '.');
     rights.disabled = scan.disabled = false;
     if (!scanLayout) status(notice,'Worker hiện tại hỗ trợ quét cơ bản. Cập nhật Worker để dựng công thức, nhóm dữ kiện và cắt hình.');
 
@@ -264,7 +272,33 @@ export function bankAiPdf(root,store,exam,after) {
       }
       const canvas = document.createElement('canvas'), warnings = [], questions = [], sharedGroups = [];
       const rendered = new Map();
-      let batchSize = 3, resumePage, interruption, layout, textDraftCount = 0;
+      const structured = scanLayout===3 && Boolean(opened.capture);
+      const progressKey = 'research-pdf-scan-v3:' + getCurrentUser()?.uid;
+      const fingerprint = [opened.original.id,start,end,scanProvider,verifier].join(':');
+      let batchSize = 3, resumePage, interruption, layout, textDraftCount = 0, cursor, passedVerifier;
+      const checkpoint = next=>{
+        if (!structured) return;
+        try {
+          const serialized = JSON.stringify({fingerprint,next,questions,sharedGroups,warnings,textDraftCount,batchSize,passedVerifier});
+          if (serialized.length<900000) localStorage.setItem(progressKey,serialized);
+        } catch {}
+      };
+      if (structured) {
+        try {
+          const saved = JSON.parse(data.restart ? 'null' : localStorage.getItem(progressKey));
+          if (saved?.fingerprint===fingerprint && saved.next>=start && saved.next<=end+1 &&
+              Array.isArray(saved.questions) && saved.questions.length<=limits.questions) {
+            questions.push(...saved.questions);
+            sharedGroups.push(...saved.sharedGroups);
+            warnings.push(...saved.warnings);
+            textDraftCount = saved.textDraftCount || 0;
+            batchSize = saved.batchSize || 3;
+            passedVerifier = saved.passedVerifier;
+            cursor = saved.next;
+          }
+          if (data.restart) localStorage.removeItem(progressKey);
+        } catch {}
+      }
       if (opened.text) {
         try {
           layout = await readPdfLayout(opened,start,end,request.signal,number=>
@@ -277,30 +311,39 @@ export function bankAiPdf(root,store,exam,after) {
       const addTextDrafts = (from,to)=>{
         const candidates = layout?.questions.filter(row=>row.source_page>=from && row.source_page<=to) || [];
         if (!candidates.length || questions.length+candidates.length>limits.questions) return false;
-        questions.push(...candidates);
+        questions.push(...candidates.map(row=>structured || [row.question_text,...Object.values(row.options || {})].some(hasBrokenPdfGlyph) ? {
+          question_number:row.question_number,source_page:row.source_page,lastPage:row.lastPage,firstPage:row.firstPage,
+          source_bbox:row.source_bbox,subject:row.subject,correct_answer:'',question_type:row.question_type,
+          extraction_status:'needs_review',review_note:'Chưa đọc được bằng Vision. Xem ảnh đề gốc.',
+        } : row));
         textDraftCount += candidates.length;
         return true;
       };
       // Start at the first detected question when a leading page has readable text and no question.
       const firstQuestion = layout?.questions[0]?.source_page;
       const firstImageOnly = layout?.unreadable[0];
-      const firstScan = firstQuestion ? Math.min(firstQuestion,firstImageOnly ?? firstQuestion) : start;
-      for (let first=firstScan; first<=end;) {
+      const firstScan = !structured && firstQuestion ? Math.min(firstQuestion,firstImageOnly ?? firstQuestion) : start;
+      for (let first=cursor ?? firstScan; first<=end;) {
         const last = Math.min(first+batchSize-1,end);
         const through = last < end && last > first ? last-1 : last;
         try {
           const pages = [];
           for (let number=first; number<=last; number++) {
             if (!rendered.has(number)) {
-              await opened.render(number,canvas,{maxDimension:2000,readText:false});
-              if (!node.open) return;
-              const {base64:jpeg} = await captureSourcePage(canvas,number);
-              rendered.set(number,{number,jpeg});
+              if (structured) {
+                const {mime,base64} = await opened.capture(number,{dpi:220,maxDimension:2800,signal:request.signal});
+                rendered.set(number,{number,mime,base64});
+              } else {
+                await opened.render(number,canvas,{maxDimension:2000,readText:false});
+                if (!node.open) return;
+                const {base64:jpeg} = await captureSourcePage(canvas,number,{mime:'image/jpeg'});
+                rendered.set(number,{number,jpeg});
+              }
             }
             pages.push(rendered.get(number));
           }
           status(notice,'GPT đang đọc trang ' + first + '–' + last + ' / ' + end + '…');
-          const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider,...(scanLayout ? {layout:2} : {})},request.signal);
+          const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider,...(structured ? {layout:3,verifier} : scanLayout ? {layout:2} : {})},request.signal);
           if (!node.open) return;
           if (questions.length + result.questions.length > limits.questions) {
             throw Error('Đã chạm giới hạn ' + limits.questions + ' câu cho một lần duyệt.');
@@ -309,12 +352,19 @@ export function bankAiPdf(root,store,exam,after) {
             throw Object.assign(Error('GPT trả danh sách rỗng trên trang có câu hỏi.'),{code:'bank-ai-incomplete'});
           }
           warnings.push(...result.warnings);
-          const batchRows = result.questions.map((row,index,rows)=>{
+          passedVerifier = result.verification_provider ?? passedVerifier;
+          const ordered = [...result.questions];
+          if (ordered.every(row=>/^\d+$/u.test(row.question_number))) {
+            ordered.sort((left,right)=>left.source_page-right.source_page || Number(left.question_number)-Number(right.question_number));
+          }
+          const batchRows = ordered.map((row,index,rows)=>{
             const nextPage = rows[index+1]?.source_page;
-            return {...row,lastPage:nextPage >= row.source_page ? nextPage : last,firstPage:first};
+            const lastVisualPage = Math.max(row.source_page,...(row.source_bbox || []).map(box=>box.page));
+            return {...row,lastPage:Math.max(lastVisualPage,nextPage >= row.source_page ? nextPage : last),firstPage:first};
           });
           questions.push(...batchRows);
           sharedGroups.push(...(result.groups || []));
+          checkpoint(through+1);
           if (last === end) break;
           for (const number of rendered.keys()) {
             if (number <= through) rendered.delete(number);
@@ -333,10 +383,11 @@ export function bankAiPdf(root,store,exam,after) {
               : ' chưa đọc được câu. Hãy đối chiếu PDF gốc.'));
             rendered.delete(first);
             first++;
+            checkpoint(first);
             continue;
           }
           if (opened.text && ['bank-ai-limit','bank-ai-quota','bank-ai-credits'].includes(error.code) && addTextDrafts(first,end)) {
-            warnings.push(error.message + ' Các câu còn lại là bản nháp từ lớp chữ PDF.');
+            warnings.push(error.message + (structured ? ' Các câu còn lại cần dựng từ vùng ảnh gốc.' : ' Các câu còn lại là bản nháp từ lớp chữ PDF.'));
             break;
           }
           if (!questions.length) throw Error('Dừng ở trang ' + first + '. ' + error.message);
@@ -345,85 +396,194 @@ export function bankAiPdf(root,store,exam,after) {
           break;
         }
       }
-      const original = opened.original, draftId = 'gpt-pdf-import', title = data.title?.trim();
-      const pageAssets = new Map(), crops = new Map();
-      const grouped = new Map();
-      const groups = [];
-      for (const group of [...sharedGroups,...(layout?.groups || [])]) {
-        const key = [group.source_page,group.from,group.to].join('-');
-        if (grouped.has(key)) continue;
-        const id = 'pdf-group-' + key;
-        const members = questions.filter(row=>!row.groupId && row.source_page>=group.source_page &&
-          Number(row.question_number)>=group.from && Number(row.question_number)<=group.to);
-        if (!members.length || !(group.text || group.latex || group.table_text || group.figures?.length)) continue;
-        grouped.set(key,id);
-        members.forEach(row=>{row.groupId=id;});
-        groups.push({...group,id});
-      }
-      const figures = new Map();
-      for (const row of [...questions,...groups]) {
-        for (const area of row.figures || []) {
-          if (!figures.has(area.page)) figures.set(area.page,[]);
-          figures.get(area.page).push(area);
+      const regionAssets = new Map(), pageAssets = new Map();
+      const paintPreview = async ()=>{
+        const previousSelection = prepared ? new Set([...preview.querySelectorAll('[data-scan-pick]:checked')].map(input=>{
+          const row = prepared.rows.find(item=>item.line===Number(input.value))?.value;
+          return row ? row.source_page+'/'+row.question_number : '';
+        })) : null;
+        const previousFilter = preview.querySelector('[data-scan-filter]')?.value;
+
+        const original = opened.original, draftId = 'gpt-pdf-import', title = data.title?.trim();
+        const crops = new Map();
+        const grouped = new Map();
+        const groups = [];
+        questions.forEach(row=>{delete row.groupId;});
+        for (const group of [...sharedGroups,...(layout?.groups || [])]) {
+          const key = [group.source_page,group.from,group.to].join('-');
+          if (grouped.has(key)) continue;
+          const id = 'pdf-group-' + key;
+          const members = questions.filter(row=>!row.groupId && row.source_page>=group.source_page &&
+            Number(row.question_number)>=group.from && Number(row.question_number)<=group.to);
+          if (!members.length || !(group.text || group.latex || group.table_text || group.figures?.length || group.content_blocks?.length || group.source_bbox?.length)) continue;
+          grouped.set(key,id);
+          members.forEach(row=>{row.groupId=id;});
+          const groupVerified = structured && group.content_blocks?.length && !group.warnings?.length &&
+            members.every(row=>row.verification?.status==='verified');
+          groups.push({...group,id,...(groupVerified && {extraction_status:'extracted',verification:{status:'verified'}})});
         }
-      }
-      if (opened.text && questions.length) {
-        const needed = new Set(questions.flatMap(row=>{
-          const contextStart = row.shared_context || row.subject ? row.firstPage : row.source_page;
-          const first = Math.max(start,Math.min(row.source_page,contextStart ?? row.source_page));
-          // The original PDF remains available when a passage spans more than 24 image attachments.
-          row.sourcePages = Array.from({length:Math.min(24,row.lastPage-first+1)},(_,i)=>first+i);
-          const page = layout?.pages.get(row.source_page);
-          row.subject ??= page?.questions.get(String(Number(row.question_number))) || page?.subject || '';
-          return row.sourcePages;
-        }));
-        for (const group of groups) {
-          if (group.source_page>=start && group.source_page<=end) needed.add(group.source_page);
-        }
-        for (const number of figures.keys()) needed.add(number);
-        for (const number of needed) {
-          status(notice,'Đang lưu ảnh đề gốc · trang ' + number + '…');
-          await opened.render(number,canvas,{maxDimension:2400,readText:false});
-          if (!node.open) return;
-          pageAssets.set(number,await captureSourcePage(canvas,number));
-          for (const area of figures.get(number) || []) {
-            const key = [area.page,area.x,area.y,area.w,area.h].join('-');
-            if (crops.has(key)) continue;
-            const x = Math.floor(area.x*canvas.width/1000), y = Math.floor(area.y*canvas.height/1000);
-            const width = Math.max(1,Math.floor(area.w*canvas.width/1000));
-            const height = Math.max(1,Math.floor(area.h*canvas.height/1000));
-            try { crops.set(key,await captureRegion(canvas,{x,y,width,height},number)); }
-            catch { warnings.push('Không lưu được vùng hình ở trang ' + number + '. Dùng ảnh trang gốc để đối chiếu.'); }
+        const figures = new Map();
+        for (const row of [...questions,...groups]) {
+          for (const area of structured ? [] : row.figures || []) {
+            if (!figures.has(area.page)) figures.set(area.page,[]);
+            figures.get(area.page).push(area);
           }
         }
-      }
-      const attachedFigures = list => (list || []).map(area=>crops.get([area.page,area.x,area.y,area.w,area.h].join('-'))?.id).filter(Boolean);
-      const sourceName = original.name.slice(0,160);
-      const payload = {
-        ...(exam ? {} : {exam_sets:[{id:draftId,title,source_name:sourceName,attachments:[original.id]}]}),
-        question_groups:groups.map(group=>({id:group.id,exam_id:draftId,title:'Dữ kiện chung · Câu ' + group.from + '–' + group.to,
-          shared_context:group.text,question_latex:group.latex,table_text:group.table_text,
-          attachments:[...new Set([...attachedFigures(group.figures),pageAssets.get(group.source_page)?.id].filter(Boolean))]})),
-        questions:questions.map(({review_note,lastPage,firstPage,sourcePages,groupId,figures,...row})=>({...row,exam_id:draftId,source_name:sourceName,
-          scan_review:'pending',question_group_id:groupId,
-          source_url:exam?.source_url || '',attachments:[...new Set([
-            ...attachedFigures(figures),...(sourcePages || []).map(number=>pageAssets.get(number).id),
-          ])].slice(0,24).concat(original.id),
-          correct_answer:row.correct_answer.trim(),answer_source:row.correct_answer.trim() ? providerLabel + ' chép từ ' + original.name : '',
-          verification_status:row.correct_answer.trim() ? 'reference' : 'unanswered',verification_notes:review_note,
-          research_status:'research'})),
+        if (opened.text && questions.length) {
+          const needed = new Set(questions.flatMap(row=>{
+            const contextStart = row.shared_context || row.subject ? row.firstPage : row.source_page;
+            const first = Math.max(start,Math.min(row.source_page,contextStart ?? row.source_page));
+            // The original PDF remains available when a passage spans more than 24 image attachments.
+            row.sourcePages = Array.from({length:Math.min(24,row.lastPage-first+1)},(_,i)=>first+i);
+            const page = layout?.pages.get(row.source_page);
+            if (structured && !row.source_bbox?.length) {
+              const match = layout?.questions.find(candidate=>candidate.source_page===row.source_page && candidate.question_number===row.question_number);
+              if (match?.source_bbox?.length) {
+                row.source_bbox = match.source_bbox;
+                row.extraction_status = 'needs_review';
+                row.warnings = [...(row.warnings || []),{message:'Vị trí câu lấy từ bố cục PDF. Hãy đối chiếu ảnh.'}];
+              }
+            }
+            row.subject ??= page?.questions.get(String(Number(row.question_number))) || page?.subject || '';
+            return row.sourcePages;
+          }));
+          for (const group of groups) {
+            if (group.source_page>=start && group.source_page<=end) needed.add(group.source_page);
+          }
+          for (const number of figures.keys()) needed.add(number);
+          for (const number of needed) {
+            status(notice,'Đang lưu ảnh đề gốc · trang ' + number + '…');
+            if (!pageAssets.has(number)) {
+              if (structured) {
+                pageAssets.set(number,await opened.capture(number,{signal:request.signal}));
+              } else {
+                await opened.render(number,canvas,{maxDimension:2400,readText:false});
+                if (!node.open) return;
+                pageAssets.set(number,await captureSourcePage(canvas,number,{mime:'image/jpeg'}));
+              }
+            }
+            for (const area of figures.get(number) || []) {
+              const key = [area.page,area.x,area.y,area.w,area.h].join('-');
+              if (crops.has(key)) continue;
+              const x = Math.floor(area.x*canvas.width/1000), y = Math.floor(area.y*canvas.height/1000);
+              const width = Math.max(1,Math.floor(area.w*canvas.width/1000));
+              const height = Math.max(1,Math.floor(area.h*canvas.height/1000));
+              try { crops.set(key,await captureRegion(canvas,{x,y,width,height},number)); }
+              catch { warnings.push('Không lưu được vùng hình ở trang ' + number + '. Dùng ảnh trang gốc để đối chiếu.'); }
+            }
+          }
+        }
+        if (structured) {
+          await collectPdfRegions(opened,[...questions,...groups],start,end,regionAssets,request.signal,number=>
+            status(notice,'Đang cắt vùng câu hỏi và hình · trang ' + number + '…'));
+          if (!node.open) return;
+        }
+        const attachedFigures = list => (list || []).map(area=>crops.get([area.page,area.x,area.y,area.w,area.h].join('-'))?.id).filter(Boolean);
+        const sourceName = original.name.slice(0,160);
+        const payload = {
+          ...(exam ? {} : {exam_sets:[{id:draftId,title,source_name:sourceName,attachments:[original.id]}]}),
+          question_groups:groups.map(group=>{
+            const rebuilt = structured ? buildPdfRecord(group,regionAssets,pageAssets,passedVerifier,true) : {};
+            const {foreground=[],...content} = rebuilt;
+            return {id:group.id,exam_id:draftId,title:'Dữ kiện chung · Câu ' + group.from + '–' + group.to,
+              shared_context:structured ? '' : group.text,question_latex:structured ? '' : group.latex,table_text:structured ? '' : group.table_text,
+              ...content,attachments:[...new Set([...foreground,...attachedFigures(group.figures),pageAssets.get(group.source_page)?.id].filter(Boolean))]};
+          }),
+          questions:questions.map(row=>{
+            const {review_note,sourcePages,groupId,question_number,question_type,source_page,subject} = row;
+            const rebuilt = structured ? buildPdfRecord(row,regionAssets,pageAssets,passedVerifier) : {
+              question_text:row.question_text,question_latex:row.question_latex,options:row.options,
+              table_text:row.table_text,shared_context:row.shared_context,scan_review:'pending',
+            };
+            const {foreground=[],...content} = rebuilt;
+            const correct_answer = typeof row.correct_answer==='string' ? row.correct_answer.trim() : '';
+            return {...content,exam_id:draftId,source_name:sourceName,question_group_id:groupId,question_number,question_type,source_page,subject,
+              source_url:exam?.source_url || '',attachments:[...new Set([
+                ...foreground,...attachedFigures(row.figures),...(sourcePages || []).map(number=>pageAssets.get(number).id),
+              ])].slice(0,structured ? 127 : 24).concat(original.id),
+              correct_answer:correct_answer || null,answer_source:correct_answer ? providerLabel + ' chép từ ' + original.name : '',
+              verification_status:correct_answer ? 'reference' : 'unanswered',verification_notes:review_note,
+              research_status:'research'};
+          }),
+        };
+        const visuals = [...pageAssets.values(),...crops.values(),...[...regionAssets.values()].filter(Boolean)];
+        const resultRows = await store.prepareImport(payload,exam?.id,true,[original,...visuals]);
+        if (structured) {
+          const shared = new Map(resultRows.groups.map(group=>[group.id,group]));
+          for (const {value} of resultRows.rows) {
+            if (value.extraction_status!=='extracted') continue;
+            try { await validateQuestionMath(value,shared.get(value.question_group_id)); }
+            catch {
+              value.extraction_status = 'needs_review';
+              value.verification_notes = 'Công thức chưa qua kiểm tra KaTeX.';
+              value.warnings = [{message:value.verification_notes,region:value.source_bbox[0]},...value.warnings].slice(0,20);
+            }
+          }
+        }
+        if (!node.open) return;
+        disposePreview?.();
+        prepared = {...resultRows,resumePage,operationId:crypto.randomUUID(),progressKey:structured ? progressKey : null};
+        const retryQuestion = structured ? async line=>{
+          if (locked) return;
+          const value = prepared.rows.find(row=>row.line===line)?.value;
+          const target = questions.find(row=>String(row.source_page)===value?.source_page && row.question_number===value.question_number);
+          if (!target) return;
+          setLocked(true);
+          try {
+            const first = target.source_page;
+            const last = Math.min(first+2,end,target.lastPage || first+1);
+            const pages = [];
+            for (let number=first;number<=last;number++) {
+              status(notice,'Đang đọc lại câu ' + target.question_number + ' từ ảnh trang ' + number + '…');
+              const {mime,base64} = await opened.capture(number,{dpi:300,maxDimension:3400,signal:request.signal});
+              pages.push({number,mime,base64});
+            }
+            const source_bbox = (target.source_bbox || []).filter(box=>box.page>=first && box.page<=last);
+            const region = target.verification?.issues?.map(issue=>issue.region).find(box=>box?.page===first) || source_bbox[0];
+            let crop;
+            if (region) {
+              if (!source_bbox.includes(region)) source_bbox.push(region);
+              const image = await opened.capture(region.page,{region,dpi:420,maxDimension:3400,signal:request.signal});
+              if (pages.reduce((bytes,page)=>bytes+page.base64.length,0)+image.base64.length<4100000) {
+                crop = {region,mime:image.mime,base64:image.base64};
+              }
+            }
+            const result = await bankRequest('scan',{pages,through:first,authorized:true,provider:scanProvider,layout:3,verifier,
+              target:{question_number:target.question_number,source_page:first,source_bbox,...(crop && {crop})}},request.signal);
+            const rebuilt = result.questions.find(row=>row.question_number===target.question_number && row.source_page===first);
+            if (!rebuilt) throw Error('Vision chưa đọc được vùng đã chọn. Cần đối chiếu ảnh gốc.');
+            Object.assign(target,rebuilt);
+            passedVerifier = result.verification_provider ?? passedVerifier;
+            sharedGroups.push(...(result.groups || []));
+            await paintPreview();
+          } catch (error) {
+            if (node.open) status(notice,error.message,true);
+          } finally { setLocked(false); }
+        } : undefined;
+        disposePreview = renderScanReview(preview,prepared.rows,prepared.groups,visuals,
+          [...new Set(warnings),...prepared.invalid.map(row=>'Câu ' + row.line + ' · ' + row.message)],confirm,retryQuestion);
+        if (previousSelection) {
+          for (const control of preview.querySelectorAll('[data-scan-pick]')) {
+            const row = prepared.rows.find(item=>item.line===Number(control.value))?.value;
+            control.checked = row ? previousSelection.has(row.source_page+'/'+row.question_number) : false;
+          }
+          const filter = preview.querySelector('[data-scan-filter]');
+          if (filter && previousFilter && [...filter.options].some(option=>option.value===previousFilter)) {
+            filter.value = previousFilter;
+            filter.dispatchEvent(new Event('change',{bubbles:true}));
+          }
+        }
+        const verified = prepared.rows.filter(({value})=>value.extraction_verification?.status==='verified' && value.extraction_status==='extracted').length;
+        const remaining = prepared.rows.filter(({value})=>value.extraction_status==='needs_review').length;
+        const reviewMessage = structured && prepared.rows.length
+          ? 'Đã dựng ' + prepared.rows.length + ' câu · AI đã đối chiếu ' + verified + ' · Cần sửa hoặc duyệt thêm ' + remaining + '.'
+          : textDraftCount
+            ? 'Đã tạo bản nháp từ lớp chữ PDF cho ' + textDraftCount + ' câu GPT chưa đọc được. Đối chiếu ảnh gốc trước khi dùng.'
+            : prepared.rows.length ? 'Chọn những câu đã kiểm tra để nhập.' : 'Chưa có câu hỏi hợp lệ trong các trang đã quét.';
+        status(notice,resumePage ? 'Đã đọc đến trang ' + (resumePage-1) + '. ' + interruption +
+          ' ' + reviewMessage + ' Quét tiếp từ trang ' + resumePage + '.' : reviewMessage,Boolean(resumePage));
       };
-      const visuals = [...pageAssets.values(),...crops.values()];
-      const resultRows = await store.prepareImport(payload,exam?.id,true,[original,...visuals]);
-      if (!node.open) return;
-      prepared = {...resultRows,resumePage,operationId:crypto.randomUUID()};
-      disposePreview = renderScanReview(preview,prepared.rows,prepared.groups,visuals,
-        [...new Set(warnings),...prepared.invalid.map(row=>'Câu ' + row.line + ' · ' + row.message)],confirm);
-      const reviewMessage = textDraftCount
-        ? 'Đã tạo bản nháp từ lớp chữ PDF cho ' + textDraftCount + ' câu GPT chưa đọc được. Đối chiếu ảnh gốc trước khi dùng.'
-        : prepared.rows.length ? 'Chọn những câu đã kiểm tra để nhập.' : 'Chưa có câu hỏi hợp lệ trong các trang đã quét.';
-      status(notice,resumePage ? 'Đã đọc đến trang ' + (resumePage-1) + '. ' + interruption +
-        ' ' + reviewMessage + ' Quét tiếp từ trang ' + resumePage + '.' : reviewMessage,Boolean(resumePage));
+      await paintPreview();
     } finally {
       setLocked(false);
     }
@@ -449,6 +609,9 @@ export function bankAiPdf(root,store,exam,after) {
       await store.commitImport({...prepared,rows,groups:prepared.groups.filter(group=>groupIds.has(group.id)),...(exam ? {assets:prepared.assets.filter(asset=>asset.id!==original.id)} : {})},(count,total)=>{
         status(notice,'Đã lưu ' + count + '/' + total + ' câu…');
       });
+      if (prepared.progressKey) {
+        try { localStorage.removeItem(prepared.progressKey); } catch {}
+      }
       node.close();
       await after(exam?.id || prepared.exams[0].id,'Đã nhập ' + rows.length + ' câu từ ' + (/\.docx$/i.test(original.name) ? 'Word.' : 'PDF.') +
         (prepared.resumePage ? ' Mở lại quét tài liệu trong bộ đề này và bắt đầu từ trang ' + prepared.resumePage + '.' : ''));

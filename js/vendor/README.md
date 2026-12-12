@@ -14,3 +14,10 @@ export {
 ```
 
 Chạy `npx esbuild entry.js --bundle --minify --format=esm --legal-comments=eof --outfile=mathjs-15.3.0.js`, rồi chép tệp kết quả vào thư mục này. Khi nâng phiên bản, cập nhật tệp giấy phép, đường dẫn import và chạy `npm test`.
+
+## KaTeX
+
+Tải `katex@0.16.47` bằng `npm pack`. Thư mục `katex` dùng `LICENSE`,
+`dist/katex.min.css` và các phông `dist/fonts/*.woff2` từ gói đó. Tạo `katex.mjs`
+từ `dist/katex.mjs` bằng `esbuild@0.28.2 --minify --format=esm --legal-comments=eof`.
+Trình duyệt chỉ tải KaTeX khi gặp công thức cần hiển thị hoặc kiểm tra.

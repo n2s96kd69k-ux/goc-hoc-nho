@@ -1,7 +1,7 @@
 import {
   exam, group, category, question, id, hash, digest, fingerprints, facets, queryFacets,
   adjustFamilies, limits, validateImport, text, sourceFingerprint,
-} from './model.mjs?v=research-bank-layout';
+} from './model.mjs?v=research-pdf-engine';
 
 const ROOT = ['research', 'phase1'];
 const pageSize = 25;
@@ -402,8 +402,12 @@ export function createStore(sdk, db, actor) {
     return {format:'gochocnho-research-v1', exported_at:stamp(), exam_sets, question_groups, questions, attachments};
   }
   async function prepareImport(payload, selectedExam, detectDuplicates = true, localAssets = []) {
-    const checked = validateImport(payload);
     const input = Array.isArray(payload) ? {} : payload;
+    const candidates = Array.isArray(payload) ? payload : input.questions;
+    const pending = Array.isArray(candidates) ? candidates.map(row=>row?.extraction_version===3 ?
+      {...row,scan_review:'pending',math_validated:false,
+        research_status:row.research_status && row.research_status!=='research' ? 'research' : row.research_status} : row) : candidates;
+    const checked = validateImport(Array.isArray(payload) ? pending : {...input,questions:pending});
     const parseRecords = (records, parse) => {
       if (records == null) return new Map();
       if (!Array.isArray(records) || records.length > limits.questions) throw Error('Số bộ đề hoặc nhóm dữ kiện vượt giới hạn.');
@@ -415,7 +419,7 @@ export function createStore(sdk, db, actor) {
       }
       return entries;
     };
-    const exams = parseRecords(input.exam_sets, exam);
+    const exams = parseRecords(input.exam_sets,value=>({...exam(value),practice_published:false}));
     const groups = parseRecords(input.question_groups, value => ({...group(value), exam_id:id(value.exam_id)}));
     for (const value of groups.values()) {
       value.exam_id = (exams.get(value.exam_id)?.id || selectedExam);
@@ -484,9 +488,18 @@ export function createStore(sdk, db, actor) {
       onProgress(keys.length,entries.length);
     };
     try {
+      let assets = [], assetBytes = 0;
       for (const asset of included) {
-        await run([], {standaloneAssets:[asset]});
+        const cost = asset.base64.length+1024;
+        if (assets.length && assetBytes+cost>4.5*1024*1024) {
+          await run([], {standaloneAssets:assets});
+          assets = [];
+          assetBytes = 0;
+        }
+        assets.push(asset);
+        assetBytes += cost;
       }
+      if (assets.length) await run([], {standaloneAssets:assets});
       for (const value of exams) await run([],{exams:[value]});
       for (const value of groups) await run([],{groups:[value]});
       let chunk = [], bytes = 0;

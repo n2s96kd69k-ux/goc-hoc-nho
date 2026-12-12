@@ -1,10 +1,13 @@
+import {pdfStructure,projectContentBlocks,reviewablePdfStructure,hasBrokenPdfGlyph} from './pdf-content.mjs';
+export {normalizeContentBlocks,normalizeOptionBlocks,projectContentBlocks} from './pdf-content.mjs';
+
 export const verification = {
   unanswered:'Chưa có đáp án', reference:'Có đáp án tham khảo', pending:'Chờ xác minh',
   verified:'Đã xác minh', incorrect:'Phát hiện sai sót',
 };
 export const splits = {research:'Research', validation:'Validation', holdout:'Holdout'};
 export const sourceTypes = {official:'Chính thức', reconstructed:'Tái hiện', mock:'Thi thử', authored:'Tự biên soạn'};
-export const questionTypes = {choice:'Trắc nghiệm', fill:'Điền đáp án'};
+export const questionTypes = {choice:'Trắc nghiệm một đáp án',multi_choice:'Trắc nghiệm nhiều đáp án',true_false:'Đúng hoặc sai',fill:'Điền đáp án'};
 export const levels = {easy:'Dễ', medium:'Trung bình', hard:'Khó'};
 export const taxonomy = {subject:'Môn học', topic:'Chủ đề', subtopic:'Chuyên đề', question_pattern:'Dạng bài'};
 export const filters = {
@@ -59,7 +62,7 @@ export function exam(value) {
   const title = text(d.title);
   if (!title) throw Error('Nhập tên bộ đề.');
   return {
-    title, exam_type:text(d.exam_type), exam_year:numberLabel(d.exam_year, 12), session:text(d.session),
+    title, ...(typeof d.practice_published==='boolean' && {practice_published:d.practice_published}), exam_type:text(d.exam_type), exam_year:numberLabel(d.exam_year, 12), session:text(d.session),
     source_name:text(d.source_name), source_url:url(d.source_url), source_type:pick(d.source_type, sourceTypes),
     notes:text(d.notes, 12000), attachments:list(d.attachments, id), archived:d.archived === true,
   };
@@ -69,9 +72,12 @@ export function group(value) {
   const d = object(value);
   const title = text(d.title);
   if (!title) throw Error('Nhập tên nhóm dữ kiện.');
+  const structured = pdfStructure(d);
   return {
-    title, shared_context:text(d.shared_context, 30000), question_latex:text(d.question_latex, 6000),
-    table_text:text(d.table_text, 18000), attachments:list(d.attachments, id),
+    ...structured,
+    title, shared_context:text(structured.extraction_version===3 ? projectContentBlocks(structured.content_blocks) : d.shared_context,30000),
+    question_latex:structured.extraction_version===3 ? '' : text(d.question_latex,6000),
+    table_text:text(d.table_text, 18000), attachments:list(d.attachments,id,structured.extraction_version===3 ? 128 : 25),
   };
 }
 
@@ -85,12 +91,16 @@ export function category(value) {
 
 export function question(value) {
   const d = object(value);
-  const question_text = text(d.question_text, 30000);
-  const question_latex = text(d.question_latex, 6000);
-  const attachments = list(d.attachments, id);
+  const structured = pdfStructure(d);
+  const modern = structured.extraction_version===3;
+  const question_text = modern ? text(projectContentBlocks(structured.content_blocks),30000) : text(d.question_text,30000);
+  const question_latex = modern ? '' : text(d.question_latex,6000);
+  const attachments = list(d.attachments,id,modern ? 128 : 25);
   const table_text = text(d.table_text, 18000);
   if (!(question_text || question_latex || attachments.length || table_text)) throw Error('Câu hỏi thiếu nội dung.');
-  const options = fields(object(d.options ?? {}), {A:0, B:0, C:0, D:0}, 6000);
+  const options = modern ? Object.fromEntries(['A','B','C','D'].map(key=>
+    [key,text(projectContentBlocks(structured.option_blocks?.[key] || []),6000)]))
+    : fields(object(d.options ?? {}), {A:0, B:0, C:0, D:0}, 6000);
   const correct_answer = text(d.correct_answer, 6000);
   const verification_status = pick(d.verification_status, verification) || (correct_answer ? 'reference' : 'unanswered');
   const research_status = pick(d.research_status, splits);
@@ -98,12 +108,19 @@ export function question(value) {
   if (['holdout', 'validation'].includes(research_status) && verification_status !== 'verified') {
     throw Error('Validation và Holdout chỉ nhận câu đã xác minh.');
   }
+  if (modern && d.scan_review==='approved' && (!reviewablePdfStructure({...d,...structured}) || d.math_validated!==true ||
+    [d.shared_context,d.table_text].some(hasBrokenPdfGlyph))) throw Error('Cần đối chiếu ảnh và kiểm tra công thức trước khi duyệt.');
+  if (modern && ['holdout','validation'].includes(research_status) && d.scan_review!=='approved') {
+    throw Error('Cần duyệt bản dựng PDF trước khi đưa vào kiểm định.');
+  }
   return {
-    ...(d.scan_review === 'pending' || d.scan_review === 'approved' ? {scan_review:d.scan_review} : {}),
+    ...structured,
+    ...(modern ? {scan_review:d.scan_review==='approved' ? 'approved' : 'pending',math_validated:d.scan_review==='approved'}
+      : d.scan_review === 'pending' || d.scan_review === 'approved' ? {scan_review:d.scan_review} : {}),
     exam_id:id(d.exam_id), question_number:numberLabel(d.question_number, 40),
     question_type:pick(d.question_type, questionTypes), question_group_id:id(d.question_group_id),
     question_text, question_latex, options, shared_context:text(d.shared_context, 30000), table_text, attachments,
-    correct_answer, reference_solution:text(d.reference_solution, 30000),
+    correct_answer:modern && !correct_answer ? null : correct_answer, reference_solution:text(d.reference_solution, 30000),
     ...fields(d, taxonomy), difficulty:pick(d.difficulty, levels), tags:list(d.tags, x => text(x, 60)),
     required_knowledge:text(d.required_knowledge, 6000),
     source_name:text(d.source_name), source_url:url(d.source_url), source_page:numberLabel(d.source_page, 40),

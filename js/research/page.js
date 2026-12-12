@@ -1,12 +1,13 @@
+import {hasBrokenPdfGlyph} from './pdf-content.mjs?v=research-pdf-engine';
 import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
-import {duplicates, filters, levels, splits, taxonomy, verification} from './model.mjs';
-import {researchStore} from './store.js?v=research-scan-filter';
-import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-scan-filter';
-import {jsonImport, pdfImport} from './import-ui.js?v=research-documents';
-import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-scan-filter';
-import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
+import {duplicates, filters, levels, splits, taxonomy, verification} from './model.mjs?v=research-pdf-engine';
+import {researchStore} from './store.js?v=research-pdf-engine';
+import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-pdf-engine';
+import {jsonImport, pdfImport} from './import-ui.js?v=research-pdf-engine';
+import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-pdf-engine';
+import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js?v=research-pdf-engine';
 import {researchIcon,researchMetrics} from './layouts.js';
 
 const researchSteps = [
@@ -203,8 +204,10 @@ export function mountResearch(root, alive, standalone = false) {
       questionRows = result.rows;
       tab.next = result.cursor;
       target.innerHTML = (questionRows.length ? '<ul class="research-list research-question-list">' + questionRows.map(row => {
+        const lead = row.content_blocks?.find(block=>block.type==='text')?.text ?? row.question_text;
+        const preview = !hasBrokenPdfGlyph(lead) ? String(lead || '').split(/\\(?:[([]|[a-zA-Z])|\$\$/u)[0].trim() : '';
         const title = esc((row.question_number ? 'Câu '+row.question_number+' · ' : '') +
-          (row.question_text || row.question_latex || row.table_text || 'Nội dung đính kèm').slice(0,180));
+          (preview || 'Xem nội dung câu hỏi').slice(0,180));
         const meta = [row.subject,row.subtopic,verification[row.verification_status],duplicates[row.duplicate_status],splits[row.research_status]].filter(Boolean);
         return '<li><div class="research-question-main">' + (deletedQuestions ? '<strong>' + title + '</strong>' :
           '<label class="research-check"><input type="checkbox" data-pick="' + esc(row.id) + '"' +
@@ -436,7 +439,7 @@ export function mountResearch(root, alive, standalone = false) {
         const {mountValidation}=await import('./phase4/page.js?v=research-studio');
         if(isCurrent())mountValidation(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else {
-        const {mountPhase2}=await import('./phase2/page.js?v=research-routes');
+        const {mountPhase2}=await import('./phase2/page.js?v=research-pdf-engine');
         if(isCurrent())mountPhase2(content,dialogs,next,{alive:isCurrent,preselected:[...selected.values()],go:switchSection});
       }
     } catch(error) {

@@ -19,6 +19,10 @@ const server = modules.map(([name, exports]) => {
 const transport = fs.readFileSync(path.join(root, 'transport.mjs'), 'utf8').replace(/export /g, '');
 const vactAi = fs.readFileSync(path.join(root, 'vact-ai.mjs'), 'utf8')
  .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+const pdfContent = fs.readFileSync(path.join(root, '../js/research/pdf-content.mjs'), 'utf8')
+ .replace(/^export /gm, '');
+const bankPractice = fs.readFileSync(path.join(root, 'bank-practice.mjs'), 'utf8')
+ .replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const researchModel = fs.readFileSync(path.join(root, '../js/research/phase2/model.mjs'), 'utf8').replace(/^export /gm, '');
 const research = fs.readFileSync(path.join(root, 'research.mjs'), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const researchBankAi = fs.readFileSync(path.join(root, 'research-bank-ai.mjs'), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -29,5 +33,5 @@ const validation = fs.readFileSync(path.join(root, 'validation.mjs'), 'utf8').re
 const tutorModel = fs.readFileSync(path.join(root, 'tutor-model.mjs'), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const tutor = fs.readFileSync(path.join(root, 'tutor.mjs'), 'utf8').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
 const main = fs.readFileSync(path.join(root, 'index.mjs'), 'utf8').replace(/^import .*;\n/gm, '');
-fs.writeFileSync(path.join(root, 'worker.js'), [...server, transport, vactAi, researchModel, research, researchBankAi, validationModel, validationProtocol,
+fs.writeFileSync(path.join(root, 'worker.js'), [...server, transport, vactAi, pdfContent, researchModel, research, researchBankAi, bankPractice, validationModel, validationProtocol,
  validation, tutorModel, tutor, main].join('\n'));

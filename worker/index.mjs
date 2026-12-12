@@ -7,6 +7,7 @@ import {handleResearch} from './research.mjs';
 import {handleResearchBankAi} from './research-bank-ai.mjs';
 import {handleValidation} from './validation.mjs';
 import {handleTutor} from './tutor.mjs';
+import {handleBankPractice} from './bank-practice.mjs';
 export default {async fetch(request,env){
   const origin=request.headers.get('Origin');
   const allowed=['https://gochocnho.id.vn','https://www.gochocnho.id.vn'];
@@ -21,6 +22,7 @@ export default {async fetch(request,env){
   if(path==='/api/research/validation')return handleValidation(request,env,reply);
   if(path==='/api/vact/tutor')return handleTutor(request,env,reply);
   if(path==='/api/research/bank-ai'||path.startsWith('/api/research/bank-ai/'))return handleResearchBankAi(request,env,path,reply);
+  if(path==='/api/research/practice')return handleBankPractice(request,env,reply);
   if(path.startsWith('/api/research/'))return handleResearch(request,env,path,reply);
   const diagnostic=path==='/api/status'&&request.method==='GET';
   if(!diagnostic&&(path!=='/api/economy'||request.method!=='POST'))return reply({error:'not-found'},404);

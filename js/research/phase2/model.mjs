@@ -37,7 +37,8 @@ export function completeResearchRole(task,role,value) {
   if(status!==task.status)transition(task.status,status);
   return {status,result};
 }
-export const eligible = row => row?.research_status === 'research' && !row.deleted_at;
+export const eligible = row => row?.research_status === 'research' && !row.deleted_at && row.scan_review!=='pending' &&
+  (row.extraction_version!==3 || (row.scan_review==='approved' && row.extraction_status==='extracted' && row.math_validated===true));
 export const bytes = value => new TextEncoder().encode(value).length;
 export const maxPromptBytes = 42000;
 export const maxResultBytes = 26000;

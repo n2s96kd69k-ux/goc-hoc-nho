@@ -5,7 +5,7 @@ import {phase2Store} from './store.js?v=research-routes';
 import {researchStore} from '../store.js';
 import {showAssets} from '../editors.js';
 import {formatNumber,researchIcon,researchMetrics,researchRoles} from '../layouts.js?v=runtime';
-import {states,roles,pendingResearchRoles,knowledgeFields,methodFields,experimentFields,promptFor,estimate,eligible,maxResultBytes,splitBatches} from './model.mjs';
+import {states,roles,pendingResearchRoles,knowledgeFields,methodFields,experimentFields,promptFor,estimate,eligible,maxResultBytes,splitBatches} from './model.mjs?v=research-pdf-engine';
 
 const labels={groups:'Phân loại kiến thức',knowledge:'Kho kiến thức nền tảng',methods:'Kho phương pháp giải',
   experiments:'Hàng đợi thực nghiệm',logs:'Lịch sử nghiên cứu',tasks:'Nhiệm vụ nghiên cứu',

@@ -1,4 +1,5 @@
 import {escapeHtml as esc} from '../utils.js';
+export {renderMath,renderMixedMath} from './content-render.js?v=pdf-rebuild';
 
 export const field = (key, label, value = '', {type = 'text', options, wide = false, required = false, max = 160} = {}) => {
   const name = ' name="' + esc(key) + '"' + (required ? ' required' : '');
@@ -60,45 +61,4 @@ export function submit(node, handler) {
     catch (error) { status(notice, error.message || 'Chưa lưu được dữ liệu.', true); }
     finally { buttons.forEach(button => { button.disabled = false; }); }
   };
-}
-
-let katex;
-export async function renderMath(target, latex, displayMode = true) {
-  if (!latex || !target) return;
-  target.textContent = latex;
-  try {
-    if (!katex) {
-      katex = import('https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.mjs')
-        .then(module => module.default).catch(error => { katex = null; throw error; });
-      if (!document.getElementById('research-katex')) {
-        document.head.append(Object.assign(document.createElement('link'), {
-          id:'research-katex', rel:'stylesheet', href:'https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css',
-        }));
-      }
-    }
-    const renderer = await katex;
-    if (!target.isConnected || target.textContent !== latex) return;
-    renderer.render(latex, target,{displayMode, throwOnError:false, trust:false, maxExpand:200, maxSize:12});
-  } catch { /* Keep the author's LaTeX visible when web fonts or CDN are unavailable. */ }
-}
-
-export function renderMixedMath(target) {
-  if (!target) return;
-  const value = target.textContent;
-  const tokens = /\\\(([^]*?)\\\)|\\\[([^]*?)\\\]/gu;
-  if (!tokens.test(value)) return;
-  tokens.lastIndex = 0;
-  const fragment = document.createDocumentFragment();
-  const formulas = [];
-  let offset = 0;
-  for (const match of value.matchAll(tokens)) {
-    fragment.append(document.createTextNode(value.slice(offset,match.index)));
-    const node = document.createElement('span');
-    fragment.append(node);
-    formulas.push([node,match[1] ?? match[2],match[2] !== undefined]);
-    offset = match.index+match[0].length;
-  }
-  fragment.append(document.createTextNode(value.slice(offset)));
-  target.replaceChildren(fragment);
-  for (const [node,latex,display] of formulas) void renderMath(node,latex,display);
 }

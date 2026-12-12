@@ -39,3 +39,23 @@ test('PDF drafts keep the passage for questions 75–76 separate from preceding 
     ['74','Tính lợi nhuận.'],['75','Tính công sai.'],['76','Tính số hạng.'],
   ]);
 });
+
+test('structured PDF blocks round-trip formula escapes and store tables without nested arrays', async () => {
+  const {publishedPdfQuestion} = await import('../js/research/pdf-content.mjs');
+  const source_image = 'a'.repeat(64);
+  const blocks = [{type:'text',text:'Tính '},{type:'math',latex:String.raw`\int_{0}^{1}\frac{x^{2}}{\sqrt[3]{x}}\,dx`},
+    {type:'line_break'},{type:'table',rows:[['x','0'],["f'(x)",'+']]},{type:'image',asset_id:source_image}];
+  const draft = {question_type:'fill',source_page:'5',extraction_version:3,extraction_status:'needs_review',
+    source_bbox:[{page:5,x:.1,y:.15,w:.6,h:.55,asset_id:source_image}],source_image,attachments:[source_image],
+    content_blocks:blocks,option_blocks:{},scan_review:'pending'};
+  const saved = question(JSON.parse(JSON.stringify(draft)));
+  assert.equal(saved.content_blocks[1].latex,blocks[1].latex);
+  assert.deepEqual(saved.content_blocks[3].rows,[{cells:['x','0']},{cells:["f'(x)",'+']}]);
+  assert.equal(saved.correct_answer,null);
+  assert.equal(publishedPdfQuestion(saved),false);
+  assert.throws(()=>question({...draft,scan_review:'approved',math_validated:true}),/đối chiếu/);
+  assert.throws(()=>question({...draft,content_blocks:[{type:'text',text:'\ufffd'}]}),/ký hiệu lỗi/);
+  assert.throws(()=>question({...draft,attachments:['b'.repeat(64)]}),/tệp đính kèm/);
+  const approved = question({...draft,extraction_status:'extracted',scan_review:'approved',math_validated:true});
+  assert.equal(publishedPdfQuestion(approved),true);
+});

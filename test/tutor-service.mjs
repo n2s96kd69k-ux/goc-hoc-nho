@@ -258,3 +258,39 @@ test('approved bank question sends reconstructed math and original question and 
     assert.equal(called,1);
   } finally {globalThis.fetch=original;}
 });
+
+test('practice releases only explicitly published reviewed questions and their own images', async ()=>{
+  const bank='research/phase1/';
+  const source_image='c'.repeat(64);
+  const practiceRow={exam_id:'practice-release',question_type:'fill',question_number:'75',source_page:'5',question_text:'Tính tích phân.',
+    options:{},content_blocks:[{type:'text',text:'Tính tích phân.'},{type:'math',latex:'\\int_0^1 x^{2} dx'}],
+    option_blocks:{},extraction_version:3,extraction_status:'extracted',
+    source_bbox:[{page:5,x:.1,y:.1,w:.5,h:.5,asset_id:source_image}],source_image,attachments:[source_image],
+    scan_review:'approved',math_validated:true,correct_answer:'1/3',reference_solution:'Dùng nguyên hàm.'};
+  const practicePost=async(fields,uid='tutor-student')=>{
+    const response=await worker.fetch(new Request('https://worker/api/research/practice',{method:'POST',
+      headers:{Authorization:'Bearer '+uid,'Content-Type':'application/json'},body:JSON.stringify(fields)}),env);
+    return {status:response.status,...await response.json()};
+  };
+  await set(bank+'exam_sets/practice-release',{title:'Đề đã duyệt',practice_published:false});
+  await set(bank+'questions/practice-safe',practiceRow);
+  await set(bank+'questions/practice-pending',{...practiceRow,question_number:'76',scan_review:'pending'});
+  await set(bank+'attachments/'+source_image,{mime:'image/jpeg',size:3,chunks:1});
+  await set(bank+'attachments/'+source_image+'/parts/0',{base64:'/9j/'});
+  const exam={action:'exam',examId:'practice-release'};
+  assert.equal((await practicePost(exam)).status,404);
+  await set(bank+'exam_sets/practice-release',{title:'Đề đã duyệt',practice_published:true});
+  assert.equal((await practicePost({action:'catalog'})).result.find(row=>row.id==='practice-release').title,'Đề đã duyệt');
+  const released=await practicePost(exam);
+  assert.equal(released.status,200);
+  assert.deepEqual(released.result.questions.map(row=>row.id),['practice-safe']);
+  assert.equal(released.result.questions[0].content_blocks[1].latex,practiceRow.content_blocks[1].latex);
+  assert.equal(Object.hasOwn(released.result.questions[0],'correct_answer'),false);
+  const asset={action:'asset',examId:'practice-release',questionId:'practice-safe',assetId:source_image};
+  assert.equal((await practicePost(asset)).result.base64,'/9j/');
+  assert.equal((await practicePost({...asset,questionId:'practice-pending'})).status,404);
+  assert.equal((await practicePost({...asset,assetId:'d'.repeat(64)})).status,404);
+  const grade=await practicePost({action:'grade',examId:'practice-release',answers:{'practice-safe':'1/3','practice-pending':'1/3'}});
+  assert.deepEqual([grade.result.correct,grade.result.total],[1,1]);
+  assert.equal(grade.result.items[0].correct_answer,'1/3');
+});

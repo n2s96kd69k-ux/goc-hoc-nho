@@ -611,3 +611,33 @@ pre.research-text { max-height: 480px; overflow: auto; background: var(--researc
 .research-scan-controls > label:first-child { flex: 0 1 17rem; }
 .research-scan-controls [data-scan-count] { align-self: center; }
 .research-dialog [data-scan-row][hidden] { display: none; }
+
+.question-content { min-width: 0; }
+.question-body > .question-content-blocks + .question-content-blocks { margin-top: .55em; }
+.question-content-blocks { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.question-shared { margin-bottom: 1rem; }
+.question-inline-math {
+  display: inline-block; max-width: 100%; overflow-x: auto; vertical-align: middle; white-space: normal;
+}
+.question-display-math { display: block; overflow-x: auto; }
+.question-table { margin: .65em 0; }
+.question-image-block { display: block; }
+.question-image { max-width: min(100%, 56rem); }
+.question-options { list-style: none; display: grid; gap: .55em; margin: .75em 0; padding: 0; }
+.question-options > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .5em; align-items: baseline; }
+.question-source-note, .question-review-status { margin: .5em 0; font-weight: 700; }
+
+.vact-bank-catalog, .vact-bank-summary { display: grid; gap: .6rem; list-style: none; padding: 0; }
+.vact-bank-catalog > li, .vact-bank-summary > li {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: .7rem; border-bottom: 1px solid var(--research-line); padding-block: .65rem;
+}
+.vact-bank-catalog small { display: block; }
+.vact-bank-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.vact-bank-content label:is(.vact-bank-jump,.question-option-control) { display: flex; align-items: center; gap: .4rem; }
+.vact-bank-content > h3 { margin: 0 0 .7rem; }
+.vact-bank-content article { margin-block: 1rem; }
+.vact-bank-content article > h4 { margin-bottom: .6rem; }
+.vact-bank-content input:is([type=radio],[type=checkbox]) { width: auto; margin-inline-end: .25rem; }
+.vact-bank-solution:not(:empty) { border-top: 1px solid var(--research-line); padding-top: .65rem; margin-top: .7rem; }
+.vact-bank-mark { font-weight: 700; }

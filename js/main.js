@@ -38,8 +38,8 @@ const PAGES = {
 };
 
 const lazyPages = {
-  '/research': { load: () => import('./research/page.js?v=research-scan-filter').then(({renderResearch, disposeResearch}) => ({render:renderResearch, dispose:disposeResearch})) },
-  '/practice': { load: () => import('./pages/practice.js?v=vact-tutor-5').then(({renderPractice, disposePractice}) => ({render:renderPractice, dispose:disposePractice})) },
+  '/research': { load: () => import('./research/page.js?v=research-pdf-engine').then(({renderResearch, disposeResearch}) => ({render:renderResearch, dispose:disposeResearch})) },
+  '/practice': { load: () => import('./pages/practice.js?v=research-pdf-engine').then(({renderPractice, disposePractice}) => ({render:renderPractice, dispose:disposePractice})) },
   '/room': { load: () => import('./pages/room.js').then(({renderRoom, disposeRoom}) => ({render:renderRoom, dispose:disposeRoom})) },
   '/stats': { load: () => import('./pages/stats.js?v=streak-fire').then(({renderStats}) => ({render:renderStats})) },
   '/goals': { load: () => import('./pages/goals.js').then(({renderGoals}) => ({render:renderGoals})) },

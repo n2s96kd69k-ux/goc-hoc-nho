@@ -5,6 +5,7 @@ import { itemDetail } from '../vact/detail.js?v=vact-workbench';
 import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-tutor-5';
 import { plainContent } from '../vact/format.js?v=vact-format-2';
 import { listPublishedContent } from '../vact/firestore.js';
+import { bindBankPractice } from '../vact/practice-bank.js?v=pdf-rebuild';
 
 const structureSource = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/cau-truc-de-thi-dgnl-nam-2026-nhu-the-nao-p-43.html';
 const latestAnnouncement = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/ky-thi-danh-gia-nang-luc-dhqghcm-nam-2027-tiep-tuc-to-chuc-02-dot-truoc-ky-thi-tot-nghiep-thpt-p-407.html';
@@ -33,6 +34,7 @@ export function renderPractice(root) {
   disposePractice();
   catalogEvents = new AbortController();
   const catalogMarkup = `
+        <button type="button" class="vact-shortcut" data-vact-bank>Luyện đề V-ACT</button>
         <div class="vact-catalog-anchor">
           <button class="vact-catalog-toggle" id="vact-catalog-toggle" type="button" aria-controls="vact-catalog" aria-expanded="false">
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8m-8 3h8m-8 3h5"/></svg>
@@ -92,6 +94,7 @@ export function renderPractice(root) {
   const benchTitle = root.querySelector('#vact-workbench-title');
   const boardStage = bench.querySelector('.vact-board-stage');
   bindWorkbench(bench, catalogEvents.signal);
+  bindBankPractice(bench.querySelector('[data-vact-bank]'),root,catalogEvents.signal);
   const list = root.querySelector('#vact-results');
   const loadStatus = root.querySelector('#vact-load-status');
   const items = [];

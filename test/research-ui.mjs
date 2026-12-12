@@ -26,8 +26,9 @@ const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web
 const bankKey='test-openai-key-for-ui';
 const teamKey='test-teamsoclo-key-for-ui';
 const claudeKey='test-claude-key-for-ui';
+let structuredScan = false;
 let interruptScan = false, failEveryScan = false;
-const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[], phase2TeamCalls=[];
+const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[], phase2TeamCalls=[], visionChecks=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
   const uri=new URL(url);
@@ -53,6 +54,12 @@ globalThis.fetch=async (url,options={})=>{
     assert.equal(options.headers['x-api-key'],claudeKey);
     const input=JSON.parse(options.body);
     assert.equal(input.model,'claude-sonnet-4-6');
+    if (Array.isArray(input.messages?.[0]?.content)) {
+      visionChecks.push(input);
+      assert.ok(input.messages[0].content.some(block=>block.type==='image' && block.source.type==='base64'));
+      return Response.json({role:'assistant',stop_reason:'end_turn',content:[{type:'text',
+        text:JSON.stringify({questions:[{index:0,status:'verified',issues:[]}],issues:[]})}]});
+    }
     claudeCalls.push(input);
     return Response.json({content:[{type:'text',text:JSON.stringify({analysis:'Phân tích trả về từ Claude',knowledge:[],methods:[]})}],
       usage:{input_tokens:100,output_tokens:60}});
@@ -110,6 +117,18 @@ globalThis.fetch=async (url,options={})=>{
       return Response.json({status:'incomplete'});
     }
     if (interruptScan && firstPage === 3) return Response.json({error:{code:'insufficient_quota'}},{status:429});
+    if (structuredScan && pages.length) {
+      const source_bbox = [{page:firstPage,x:0.05,y:0.05,w:0.85,h:0.65}];
+      const base = {text:'',latex:'',region:null,rows:[]};
+      return Response.json({status:'completed',output_text:JSON.stringify({questions:[{
+        source_page:firstPage,question_number:'75',question_type:'fill',question_text:'Tính đạo hàm',question_latex:'',
+        shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:'',
+        extraction_confidence:0.97,extraction_status:'extracted',source_bbox,warnings:[],
+        content_blocks:[{...base,type:'text',text:'Tính đạo hàm của '},{...base,type:'math',latex:'\\frac{x^{2}}{\\sqrt{x}}'},
+          {...base,type:'image',region:{page:firstPage,x:0.12,y:0.68,w:0.25,h:0.27}}],
+        option_blocks:{A:[],B:[],C:[],D:[]},
+      }],groups:[],warnings:[]})});
+    }
     const payload=input.tools ? {
       text:'Nguồn đề thật trong fixture',
       annotations:[{type:'url_citation',url:'https://exam.example/de-vact.pdf',title:'Đề V-ACT mẫu'},
@@ -204,7 +223,7 @@ async function open(role) {
   page.setDefaultTimeout(15000);
   await page.route('**/js/cloud.js',route=>route.fulfill({contentType:'text/javascript',body:fixture(role)}));
   await page.route('**/js/studyPresence.js',route=>route.fulfill({contentType:'text/javascript',body:'export const startStudyPresence=()=>()=>{};'}));
-  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|config|run)|vact\/(?:ai-settings|research-check))$/,async route=>{
+  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|practice|config|run)|vact\/(?:ai-settings|research-check))$/,async route=>{
     const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
       'Access-Control-Allow-Methods':'GET, POST, OPTIONS'};
     const method=route.request().method();
@@ -218,6 +237,11 @@ async function open(role) {
       method,headers:{Authorization:'Bearer '+testUid(role),Origin:'https://gochocnho.id.vn','Content-Type':'application/json'},
       body:route.request().postData() || undefined,
     }),workerEnv);
+    if (method==='GET' && route.request().url().endsWith('/bank-ai') && !structuredScan) {
+      const body = await response.json();
+      if (body.result) body.result.scanLayout = 2;
+      return route.fulfill({status:response.status,contentType:'application/json',headers,body:JSON.stringify(body)});
+    }
     return route.fulfill({status:response.status,contentType:'application/json',headers,body:await response.text()});
   });
   page.on('pageerror',error=>console.error('Browser:',error.message));
@@ -665,7 +689,7 @@ try {
     const exams=await getDocs(collection(db,'research','phase1','exam_sets'));
     assert.deepEqual(exams.docs.find(row=>row.id===question.exam_id).data().attachments,[question.attachments.at(-1)]);
     const photo=await getDoc(doc(db,'research','phase1','attachments',question.attachments[0]));
-    assert.equal(photo.data().mime,'image/jpeg');
+    assert.match(photo.data().mime,/^image\/(?:jpeg|png)$/);
     assert.match(photo.data().name,/Vùng chọn trang 1/);
   });
   await click('Quét PDF / Word bằng GPT');
@@ -721,7 +745,7 @@ try {
   await filter.selectOption(science);
   const visible = textScan.locator('[data-scan-row]:visible');
   assert.equal(await visible.count(),1);
-  await visible.getByText('Kết quả đọc hình trên trang sau.',{exact:true}).waitFor();
+  await visible.getByText(/Kết quả đọc hình trên trang sau/).waitFor();
   await textScan.getByRole('checkbox',{name:'Chọn tất cả câu đang hiện',exact:true}).check();
   assert.equal(await textScan.locator('[data-scan-pick]:checked').count(),1);
   const math = await filter.getByRole('option',{name:'Toán học (1)',exact:true}).getAttribute('value');
@@ -747,7 +771,6 @@ try {
   await click('Xem câu',question42);
   const savedQuestion = page.getByRole('dialog',{name:'Câu hỏi 42',exact:true});
   await savedQuestion.getByRole('img',{name:'Trang đề gốc 3.jpg',exact:true}).waitFor();
-  await savedQuestion.getByText('12',{exact:true}).waitFor();
   await savedQuestion.getByText(/Bản dựng đang chờ đối chiếu/).waitFor();
   await click('Đóng',savedQuestion);
   await click('Sửa',question42);
@@ -768,6 +791,33 @@ try {
     assert.equal(saved.scan_review,'approved');
   });
   failEveryScan = false;
+  structuredScan = true;
+  await click('Quét PDF / Word bằng GPT');
+  const modern = page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
+  await modern.locator('input[type=file]').setInputFiles({name:'de-vision.pdf',mimeType:'application/pdf',
+    buffer:pdfFixture(1,0,['35 27 m 90 27 l 65 74 l h S BT /F1 15 Tf 25 270 Td (Cau 75. Tinh dao ham) Tj ET'])});
+  await modern.getByRole('checkbox',{name:/TeamSoclo/}).check();
+  await click('Quét các trang đã chọn',modern);
+  const modernPick = modern.getByRole('checkbox',{name:/Câu 75 · Trang 1/});
+  await modernPick.waitFor();
+  await modernPick.check();
+  await click('Nhập các câu đã chọn',modern);
+  await notice('Đã nhập 1 câu từ PDF.');
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    const saved=(await getDocs(collection(db,'research','phase1','questions'))).docs.find(row=>row.data().question_number==='75').data();
+    assert.equal(saved.extraction_version,3);
+    assert.equal(saved.extraction_status,'extracted');
+    assert.equal(saved.scan_review,'pending');
+    assert.deepEqual(saved.extraction_verification,{status:'verified',provider:'claude'});
+    assert.equal(saved.correct_answer,null);
+    assert.equal(saved.content_blocks[1].latex,'\\frac{x^{2}}{\\sqrt{x}}');
+    assert.equal(saved.source_bbox[0].asset_id,saved.source_image);
+    assert.ok(saved.attachments.includes(saved.content_blocks[2].asset_id));
+    assert.ok(saved.attachments.includes(saved.source_image));
+  });
+  assert.equal(visionChecks.length,1);
+  structuredScan = false;
   const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{
     Authorization:'Bearer research-ui-member',
   }}),workerEnv);

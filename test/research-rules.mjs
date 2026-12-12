@@ -118,3 +118,13 @@ test('linked passages distinguish generic questions and imports can exceed a tra
   assert.equal(out.questions.length,122);
   assert.equal(out.question_groups.length,2);
 });
+
+test('PDF recognition cache remains private even for a signed-in administrator', async () => {
+  await env.withSecurityRulesDisabled(ctx => {
+    const ref = firestore.doc(ctx.firestore(),'research','phase1','scanCache','vision-fixture');
+    return firestore.setDoc(ref,{payload:'cached exam text'});
+  });
+  const ref = firestore.doc(adminDb,'research','phase1','scanCache','vision-fixture');
+  await assertFails(firestore.getDocFromServer(ref));
+  await assertFails(firestore.setDoc(ref,{payload:'updated cache'}));
+});

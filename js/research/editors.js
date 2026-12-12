@@ -1,8 +1,13 @@
 import {
-  category, duplicates, levels, question, questionTypes, sourceTypes, splits, taxonomy, verification,
-} from './model.mjs?v=research-bank-layout';
-import {assetBlob, fileAsset} from './store-core.mjs?v=research-bank-layout';
-import {block, button, dialog, download, field, renderMath, renderMixedMath, saveButton, saveJson, status, submit, tableBlock} from './ui.js?v=research-bank-layout';
+  category, duplicates, levels, normalizeContentBlocks, normalizeOptionBlocks, projectContentBlocks,
+  question, questionTypes, sourceTypes, splits, taxonomy, verification,
+} from './model.mjs?v=research-pdf-engine';
+import {assetBlob, fileAsset} from './store-core.mjs?v=research-pdf-engine';
+import {block, button, dialog, download, field, renderMath, renderMixedMath, saveButton, saveJson, status, submit} from './ui.js?v=research-pdf-engine';
+import {
+  optionLetters, originalImageIds, renderExtractionReview, renderQuestionContent, usesSourceImage, validateQuestionMath,
+} from './content-render.js?v=pdf-rebuild';
+import {hasBrokenPdfGlyph} from './pdf-content.mjs';
 import {escapeHtml as esc} from '../utils.js';
 
 import {tutorRequest} from '../vact/tutor-api.js?v=bank-layout';
@@ -69,6 +74,61 @@ function editMath(node) {
   paint();
 }
 
+function jsonBlocks(row, options = false) {
+  const content = JSON.stringify(row.content_blocks || [],null,2);
+  const outputs = options ? area('option_blocks','Các khối phương án A–D (JSON)',
+    JSON.stringify(row.option_blocks || Object.fromEntries(optionLetters.map(key=>[key,[]])),null,2),330000) : '';
+  return '<fieldset class="research-wide research-form"><legend>Khối nội dung theo thứ tự đề gốc</legend>' +
+    '<p class="research-wide">Mỗi khối dùng type là text, math, image, table hoặc line_break. Điền công thức vào latex, ' +
+    'mã ảnh vào asset_id và các ô của bảng vào rows.</p>' +
+    area('content_blocks','Các khối nội dung (JSON)',content,115000) + outputs +
+    (row.source_image ? '<div class="research-wide">' + button('Chèn ảnh vùng đề gốc','use-source') + '</div>' : '') +
+    '<div class="research-wide" data-structured-preview></div></fieldset>';
+}
+
+function readStructured(data) {
+  let content,options;
+  try {
+    content = JSON.parse(data.content_blocks);
+    if (Object.hasOwn(data,'option_blocks')) options = JSON.parse(data.option_blocks);
+  } catch { throw Error('Kiểm tra cú pháp JSON của các khối nội dung và phương án.'); }
+  return {content_blocks:normalizeContentBlocks(content),
+    ...(options !== undefined && {option_blocks:normalizeOptionBlocks(options)})};
+}
+
+function attachmentLoader(store, initialAssets = []) {
+  const files = new Map(initialAssets.map(asset=>[asset.id,asset]));
+  return id=>files.get(id) || store.loadAsset(id);
+}
+
+function bindStructuredPreview(node,row,loadAsset,group = false) {
+  const formNode = node.querySelector('form');
+  const target = node.querySelector('[data-structured-preview]');
+  const source = formNode.elements.content_blocks;
+  const paint = ()=>{
+    try {
+      const draft = {...row,...readStructured(Object.fromEntries(new FormData(formNode))),
+        extraction_status:'extracted'};
+      void renderQuestionContent(target,group ? {} : draft,{shared:group ? draft : undefined,loadAsset});
+    } catch (error) { target.textContent = error.message; }
+  };
+  source.addEventListener('input',paint);
+  formNode.elements.option_blocks?.addEventListener('input',paint);
+  const useSource = node.querySelector('[data-action="use-source"]');
+  if (useSource) useSource.onclick = ()=>{
+    let blocks;
+    try { blocks = readStructured(Object.fromEntries(new FormData(formNode))).content_blocks; }
+    catch {
+      status(node.querySelector('.research-status'),'Sửa cú pháp JSON để chèn ảnh vào danh sách khối.',true);
+      return;
+    }
+    if (blocks.some(block=>block.type==='image' && block.asset_id===row.source_image)) return;
+    source.value = JSON.stringify([{type:'image',asset_id:row.source_image},...blocks],null,2);
+    source.dispatchEvent(new Event('input',{bubbles:true}));
+  };
+  paint();
+}
+
 export function editExam(root, store, current, after, seed = {}) {
   const row = current || seed;
   const node = dialog(root, current ? 'Sửa bộ đề' : 'Tạo bộ đề', form(
@@ -77,10 +137,12 @@ export function editExam(root, store, current, after, seed = {}) {
     field('source_name','Nguồn tài liệu',row.source_name) + field('source_url','Đường dẫn nguồn',row.source_url,{type:'url',max:1200}) +
     field('source_type','Loại nguồn',row.source_type,{options:sourceTypes}) + area('notes','Ghi chú',row.notes,12000) +
     links('Tài liệu gốc','exam') + '<p class="research-wide">Chỉ lưu tài liệu bạn được phép sử dụng. Bạn có thể tải PDF sau khi lưu thông tin bộ đề.</p>' +
+    '<label class="research-check research-wide"><input type="checkbox" name="practice_published"' +
+    (row.practice_published ? ' checked' : '') + '> Mở bộ đề trong Luyện đề V-ACT. Tôi có quyền chia sẻ câu hỏi, hình và lời giải của bộ đề.</label>' +
     '<div class="research-wide">' + saveButton('Lưu bộ đề') + '</div>'));
   showAssets(store,node.querySelector('[data-assets]'),row.attachments || []);
   submit(node, async data => {
-    const key = await store.saveRecord('exam_sets',{...row,...data}, current);
+    const key = await store.saveRecord('exam_sets',{...row,...data,practice_published:Boolean(data.practice_published)}, current);
     node.close();
     await after(key,'Đã lưu bộ đề.');
   });
@@ -88,17 +150,29 @@ export function editExam(root, store, current, after, seed = {}) {
 
 export function editGroup(root, store, current, examId, after, seed = {}, initialAssets = []) {
   const row = {...seed,...current};
+  const structured = row.extraction_version === 3;
   const node = dialog(root,current ? 'Sửa dữ kiện chung' : 'Tạo nhóm dữ kiện',form(
-    field('title','Tên nhóm',row.title,{required:true,wide:true}) + area('shared_context','Dữ kiện chung',row.shared_context,30000) +
-    area('question_latex','Công thức LaTeX',row.question_latex,6000) + '<div class="research-wide research-math" data-math></div>' +
-    area('table_text','Bảng biểu (TSV hoặc văn bản)',row.table_text,18000) + links('Tệp đang gắn','group') +
+    field('title','Tên nhóm',row.title,{required:true,wide:true}) + (structured ? jsonBlocks(row) :
+      area('shared_context','Dữ kiện chung',row.shared_context,30000) +
+      area('question_latex','Công thức LaTeX',row.question_latex,6000) + '<div class="research-wide research-math" data-math></div>' +
+      area('table_text','Bảng biểu (TSV hoặc văn bản)',row.table_text,18000)) + links('Tệp đang gắn','group') +
     detachField(row) + fileField() + '<div class="research-wide">' + saveButton('Lưu nhóm') + '</div>'));
-  editMath(node);
+  if (structured) bindStructuredPreview(node,row,attachmentLoader(store,initialAssets),true);
+  else editMath(node);
   showAssets(store,node.querySelector('[data-assets]'),row.attachments || [], 'inline');
   submit(node, async (data, fields) => {
     const assets = await chosenAssets(fields,initialAssets);
     const attachments = [...(data.detach ? [] : row.attachments || []), ...assets.map(asset => asset.id)];
-    await store.saveRecord('question_groups',{...data,exam_id:examId,attachments},current,assets);
+    const value = {...row,...data,exam_id:examId,attachments};
+    if (structured) {
+      Object.assign(value,readStructured(data));
+      value.shared_context = projectContentBlocks(value.content_blocks);
+      value.question_latex = '';
+      value.table_text = '';
+      await validateQuestionMath({},value);
+      if (value.content_blocks.some(block=>block.type !== 'line_break')) value.extraction_status = 'extracted';
+    }
+    await store.saveRecord('question_groups',value,current,assets);
     node.close();
     await after('Đã lưu dữ kiện chung.');
   });
@@ -119,19 +193,22 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
   const groups = await store.listGroups(exam.id);
   if (!root.isConnected) return;
   const row = {...seed,...current};
+  const structured = row.extraction_version === 3;
+  const loadAsset = attachmentLoader(store,initialAssets);
   const node = dialog(root,current ? 'Sửa câu hỏi' : 'Thêm câu hỏi',form(
     field('question_number','Số thứ tự',row.question_number,{max:40}) +
     field('question_type','Loại câu hỏi',row.question_type,{options:questionTypes}) +
     field('question_group_id','Nhóm dữ kiện chung',row.question_group_id,{options:Object.fromEntries(groups.map(g => [g.id,g.title])),wide:true}) +
     '<div class="research-wide" data-shared></div>' +
-    area('question_text','Nội dung câu hỏi',row.question_text,30000) + area('question_latex','Công thức LaTeX',row.question_latex,6000) +
-    '<div class="research-wide research-math" data-math></div>' +
+    (structured ? jsonBlocks(row,true) : area('question_text','Nội dung câu hỏi',row.question_text,30000) +
+      area('question_latex','Công thức LaTeX',row.question_latex,6000) +
+      '<div class="research-wide research-math" data-math></div>') +
     area('shared_context','Dữ kiện riêng',row.shared_context,30000) +
-    area('table_text','Bảng biểu (TSV hoặc văn bản)',row.table_text,18000) +
+    (structured ? '' : area('table_text','Bảng biểu (TSV hoặc văn bản)',row.table_text,18000)) +
     links('Tệp đang gắn','question') + (initialAssets.length ? '<p class="research-wide">Vùng đã khoanh sẽ được lưu kèm ảnh gốc.</p>' : '') +
     detachField(row) + fileField() +
     '<fieldset class="research-wide research-form"><legend>Phương án và đáp án</legend>' +
-    ['A','B','C','D'].map(key => field('option_' + key,'Phương án ' + key,row.options?.[key],{max:6000})).join('') +
+    (structured ? '' : optionLetters.map(key => field('option_' + key,'Phương án ' + key,row.options?.[key],{max:6000})).join('')) +
     field('correct_answer','Đáp án',row.correct_answer,{max:6000}) + field('answer_source','Nguồn đáp án',row.answer_source,{max:1200}) +
     area('reference_solution','Lời giải tham khảo',row.reference_solution,30000) + '</fieldset>' +
     '<fieldset class="research-wide research-form"><legend>Phân loại</legend>' +
@@ -145,39 +222,54 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
     field('verification_status','Trạng thái xác minh',row.verification_status,{options:verification}) +
     field('research_status','Tập dữ liệu',row.research_status,{options:splits}) +
     area('verification_notes','Ghi chú xác minh',row.verification_notes,6000) +
-    (row.scan_review || row.verification_notes?.startsWith('Bản chữ trích từ PDF.') ?
+    (structured ? '<div class="research-wide" data-extraction-review></div>' : '') +
+    (structured || row.scan_review || row.verification_notes?.startsWith('Bản chữ trích từ PDF.') ?
       '<label class="research-check research-wide"><input name="scan_approved" type="checkbox"' +
       (row.scan_review === 'approved' ? ' checked' : '') + '> Đã đối chiếu công thức, hình và dữ kiện với đề gốc</label>' : '') +
     (current ? '<label class="research-check research-wide"><input type="checkbox" name="dismiss" '+(row.duplicate_status==='dismissed'?'checked':'')+'> Đánh dấu đã rà soát trùng lặp</label>' : '') +
     '</fieldset><div class="research-wide research-actions">' + saveButton('Lưu câu hỏi') + button('Dò câu trùng','check') +
     '</div><div data-matches class="research-wide"></div>'));
-  editMath(node);
+  if (structured) {
+    bindStructuredPreview(node,row,loadAsset);
+    renderExtractionReview(node.querySelector('[data-extraction-review]'),row);
+  } else editMath(node);
   showAssets(store,node.querySelector('[data-assets="question"]'),row.attachments || [],'inline');
   const formNode = node.querySelector('form');
   const sharedTarget = node.querySelector('[data-shared]');
   function previewGroup() {
     const shared = groups.find(group => group.id === formNode.elements.question_group_id.value);
-    sharedTarget.innerHTML = shared ? '<h4>' + esc(shared.title) + '</h4>' + block('Dữ kiện chung',shared.shared_context) +
-      tableBlock(shared.table_text) + '<div class="research-math" data-group-math></div><div data-group-assets></div>' : '';
-    if (!shared) return;
-    renderMath(sharedTarget.querySelector('[data-group-math]'),shared.question_latex);
-    showAssets(store,sharedTarget.querySelector('[data-group-assets]'),shared.attachments,'inline');
+    if (shared) void renderQuestionContent(sharedTarget,{}, {shared,loadAsset});
+    else sharedTarget.replaceChildren();
   }
   formNode.elements.question_group_id.onchange = previewGroup;
   previewGroup();
-  function normalize(data, attachments) {
+  const approved = formNode.elements.scan_approved;
+  const reviewFields = new Set(['question_type','question_group_id','content_blocks','option_blocks','question_text','question_latex',
+    'shared_context','table_text','correct_answer','reference_solution','files','detach',...optionLetters.map(key=>'option_'+key)]);
+  formNode.addEventListener('input',event=>{
+    if (approved && reviewFields.has(event.target.name)) approved.checked = false;
+  });
+  async function normalize(data, attachments, allowApproval = true) {
     const shared = groups.find(group=>group.id===data.question_group_id);
-    const fields = [data.question_text,data.question_latex,data.shared_context,data.table_text,
-      shared?.shared_context,shared?.question_latex,shared?.table_text,
-      ...['A','B','C','D'].map(key=>data['option_'+key])];
-    if (data.scan_approved && fields.some(value=>/[\uFFFD\u25A1\p{Co}]/u.test(value || ''))) {
-      throw Error('Còn ký hiệu lỗi trong bản chép. Đối chiếu ảnh và sửa ký hiệu trước khi duyệt.');
-    }
-    const scan_review = formNode.elements.scan_approved ? data.scan_approved ? 'approved' : 'pending' : undefined;
-    return question({...data,scan_review,exam_id:exam.id,attachments,tags:(data.tags || '').split(','),
-      options:Object.fromEntries(['A','B','C','D'].map(key => [key,data['option_'+key]])),
+    const approving = Boolean(allowApproval && data.scan_approved);
+    const value = {...row,...data,exam_id:exam.id,attachments,tags:(data.tags || '').split(','),
+      scan_review:approved ? approving ? 'approved' : 'pending' : undefined,
       duplicate_status:data.dismiss ? 'dismissed' : '',
-    });
+      options:Object.fromEntries(optionLetters.map(key => [key,data['option_'+key]])),
+    };
+    if (structured) {
+      Object.assign(value,readStructured(data));
+      if (approving) {
+        const hasContent = blocks=>Boolean(blocks.some(block=>block.type==='image') || projectContentBlocks(blocks));
+        if (!hasContent(value.content_blocks) || (['choice','multi_choice','true_false'].includes(value.question_type) &&
+            optionLetters.some(key=>!hasContent(value.option_blocks[key])))) throw Error('Bổ sung nội dung và đầy đủ phương án trước khi duyệt.');
+        if (usesSourceImage(shared)) throw Error('Cần đối chiếu và cập nhật nhóm dữ kiện chung trước khi duyệt.');
+        value.extraction_status = 'extracted';
+        value.math_validated = true;
+      }
+    }
+    if (approving) await validateQuestionMath(value,shared);
+    return question(value);
   }
   node.querySelector('[data-action="check"]').onclick = async () => {
     const target = node.querySelector('[data-matches]');
@@ -185,11 +277,14 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
     try {
       const assets = await chosenAssets(formNode,initialAssets);
       const attachments = [...(formNode.elements.detach?.checked ? [] : row.attachments || []), ...assets.map(asset => asset.id)];
-      const matches = await store.duplicateMatches(normalize(Object.fromEntries(new FormData(formNode)),attachments));
+      const matches = await store.duplicateMatches(await normalize(Object.fromEntries(new FormData(formNode)),attachments,false));
       const others = matches.filter(value => value.id !== current?.id);
-      target.innerHTML = others.length ? '<ul>' + others.map(value =>
-        '<li><strong>' + esc(value.match === 'similar' && value.same_source ? 'Cùng vị trí nguồn' : duplicates[value.match]) + '</strong> · ' + esc(value.question_text.slice(0,180)) +
-        ' · ' + esc(value.source_name || value.exam_id) + ' ' + esc(value.source_page) + '</li>').join('') + '</ul>'
+      target.innerHTML = others.length ? '<ul>' + others.map(value => {
+        const snippet = usesSourceImage(value) || hasBrokenPdfGlyph(value.question_text) ? '' : value.question_text?.slice(0,180);
+        const classification = value.match === 'similar' && value.same_source ? 'Cùng vị trí nguồn' : duplicates[value.match];
+        return '<li><strong>' + esc(classification) + '</strong>' + (snippet ? ' · ' + esc(snippet) : '') +
+          ' · ' + esc(value.source_name || value.exam_id) + ' ' + esc(value.source_page) + '</li>';
+      }).join('') + '</ul>'
         : '<p>Chưa thấy câu trùng hoặc cùng cấu trúc trong kết quả dò.</p>';
     } catch (error) { status(target,error.message,true); }
   };
@@ -197,7 +292,7 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
   submit(node, async (data, fields) => {
     const assets = await chosenAssets(fields,initialAssets);
     const attachments = [...(data.detach ? [] : row.attachments || []), ...assets.map(asset => asset.id)];
-    const value = normalize(data,attachments);
+    const value = await normalize(data,attachments);
     await store.saveQuestions([{id:current?.id,version:current?.version,value}],{assets,operationId});
     node.close();
     await after('Đã lưu câu hỏi.');
@@ -208,11 +303,10 @@ export async function viewQuestion(root, store, row) {
   const shared = await store.get('question_groups',row.question_group_id);
   if (!root.isConnected) return;
   const node = dialog(root,'Câu hỏi ' + row.question_number,
-    (shared ? '<section class="research-shared"><h3>' + esc(shared.title) + '</h3>' + block('Dữ kiện chung',shared.shared_context) +
-      tableBlock(shared.table_text) + '<div class="research-math" data-group-math></div>' + links('Tệp dữ kiện','shared') + '</section>' : '') +
-    links('Tệp câu hỏi','question') + block('Nội dung',row.question_text) + '<div class="research-math" data-math></div>' +
-    block('Dữ kiện riêng',row.shared_context) + tableBlock(row.table_text) +
-    Object.entries(row.options).map(([key,value]) => block(key,value)).join('') +
+    '<div data-question-content></div><div data-extraction-review></div>' +
+    (row.source_image ? '<details data-question-original><summary>Xem ảnh đề gốc</summary><div></div></details>' : '') +
+    (shared?.attachments?.length ? links('Tệp dữ kiện','shared') : '') +
+    (row.attachments?.length ? links('Tệp câu hỏi','question') : '') +
     block('Đáp án',row.correct_answer) + block('Lời giải tham khảo',row.reference_solution) +
     block('Nguồn', [row.source_name,row.source_page && 'Trang '+row.source_page].filter(Boolean).join(' · ')) +
     (/^https?:[/][/]/i.test(row.source_url) ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(row.source_url) + '">Mở trang nguồn</a>' : '') +
@@ -223,11 +317,18 @@ export async function viewQuestion(root, store, row) {
       '<input type="checkbox" name="paid" required> Đồng ý gửi câu hỏi, hình và dữ kiện chung đến nhà cung cấp AI Tutor.</label>' +
       '<div>' + saveButton('Giải bằng AI Tutor') + '</div></form><div data-bank-tutor></div>' : '') +
     '<p>Phiên bản ' + row.version + hiddenId(row) + '</p>');
-  renderMath(node.querySelector('[data-math]'),row.question_latex);
-  renderMath(node.querySelector('[data-group-math]'),shared?.question_latex);
-  showAssets(store,node.querySelector('[data-assets="shared"]'),shared?.attachments || [],'inline');
-  showAssets(store,node.querySelector('[data-assets="question"]'),row.attachments,'inline');
-  for (const element of node.querySelectorAll('.research-text,td')) renderMixedMath(element);
+  void renderQuestionContent(node.querySelector('[data-question-content]'),row,{shared,loadAsset:attachmentLoader(store)});
+  renderExtractionReview(node.querySelector('[data-extraction-review]'),row);
+  const original = node.querySelector('[data-question-original]');
+  original?.addEventListener('toggle',()=>{
+    if (original.open && !original.querySelector('div').hasChildNodes()) {
+      void showAssets(store,original.querySelector('div'),originalImageIds(row),'inline');
+    }
+  });
+  void showAssets(store,node.querySelector('[data-assets="shared"]'),shared?.attachments || []);
+  void showAssets(store,node.querySelector('[data-assets="question"]'),row.attachments || [],
+    row.extraction_version === 3 || usesSourceImage(row) ? 'download' : 'inline');
+  for (const element of node.querySelectorAll('.research-text')) void renderMixedMath(element);
   if (row.scan_review === 'approved') {
     const controller = new AbortController();
     node.addEventListener('close',()=>controller.abort(),{once:true});

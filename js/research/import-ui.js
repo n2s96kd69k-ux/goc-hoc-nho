@@ -1,8 +1,9 @@
-import {duplicates, limits} from './model.mjs';
-import {openPdf, captureRegion, dragRegion, selectedText} from './pdf.js?v=research-documents';
-import {editGroup, editQuestion} from './editors.js';
-import {button, dialog, saveJson, status} from './ui.js';
+import {duplicates, limits} from './model.mjs?v=research-pdf-engine';
+import {openPdf, captureRegion, dragRegion, selectedText} from './pdf.js?v=research-pdf-engine';
+import {editGroup, editQuestion} from './editors.js?v=research-pdf-engine';
+import {button, dialog, saveJson, status} from './ui.js?v=research-pdf-engine';
 import {escapeHtml as esc} from '../utils.js';
+import {renderExtractionReview,renderQuestionContent} from './content-render.js?v=pdf-rebuild';
 
 const example = {
   format:'gochocnho-research-v1',
@@ -38,12 +39,33 @@ export function jsonImport(root, store, exam, after) {
       if (run !== ticket || !node.isConnected) return;
       prepared = result;
       confirm.disabled = !result.rows.length && !result.exams.length;
-      target.innerHTML = '<h3>Hợp lệ (' + result.rows.length + ')</h3><div class="research-list">' + result.rows.map(entry =>
-        '<label class="research-check"><input type="checkbox" value="' + entry.line + '"' + (entry.match ? '' : ' checked') +
-        '> <span>Câu ' + entry.line + ' · ' + esc(entry.value.question_text.slice(0,160) || entry.value.question_latex.slice(0,160) || 'Nội dung đính kèm') +
-        (entry.match ? ' <strong>' + esc(duplicates[entry.match]) + '</strong>' : '') + '</span></label>').join('') + '</div>' +
+      target.innerHTML = '<h3>Hợp lệ (' + result.rows.length + ')</h3><div class="research-list">' + result.rows.map((entry,index) =>
+        '<div><label class="research-check"><input type="checkbox" value="' + entry.line + '"' + (entry.match ? '' : ' checked') +
+        '> <span>Câu ' + esc(entry.value.question_number || String(entry.line)) +
+        (entry.match ? ' · <strong>' + esc(duplicates[entry.match]) + '</strong>' : '') + '</span></label>' +
+        '<details data-json-row="' + index + '"' + (index === 0 ? ' open' : '') + '><summary>Xem nội dung</summary>' +
+        '<div data-json-content></div><div data-json-extraction></div></details></div>').join('') + '</div>' +
         '<h3>Không hợp lệ (' + result.invalid.length + ')</h3><ul>' + result.invalid.map(entry =>
           '<li>Câu ' + entry.line + ' · ' + esc(entry.message) + '</li>').join('') + '</ul>';
+      const assets = new Map(result.assets.map(asset=>[asset.id,asset]));
+      const groups = new Map(result.groups.map(group=>[group.id,group]));
+      for (const item of target.querySelectorAll('[data-json-row]')) {
+        const row = result.rows[Number(item.dataset.jsonRow)].value;
+        let shown = false;
+        const show = async ()=>{
+          if (!item.open || shown) return;
+          shown = true;
+          const shared = row.question_group_id && (groups.get(row.question_group_id) ||
+            await store.get('question_groups',row.question_group_id).catch(()=>null));
+          if (!item.isConnected) return;
+          renderExtractionReview(item.querySelector('[data-json-extraction]'),row);
+          await renderQuestionContent(item.querySelector('[data-json-content]'),row,{
+            shared,loadAsset:id=>assets.get(id) || store.loadAsset(id),
+          });
+        };
+        item.addEventListener('toggle',show);
+        if (item.open) void show();
+      }
       status(notice,'Kiểm tra các câu được chọn trước khi nhập.');
     } catch (error) { if (run === ticket) status(notice,error.message,true); }
     finally { if (run === ticket) preview.disabled = false; }

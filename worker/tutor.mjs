@@ -1,3 +1,4 @@
+import {publishedPdfQuestion,pdfBlockAssets} from '../js/research/pdf-content.mjs';
 import {verifiedUid,firestore} from './transport.mjs';
 import {OWNER_UID} from './economy.mjs';
 import {researchBody} from './research.mjs';
@@ -110,7 +111,7 @@ const tutorBankRoot = 'research/phase1/';
 async function tutorBankSource(read,id) {
   const row = await read(tutorBankRoot+'questions/'+tutorKey(id));
   if (!row || row.deleted_at || row.deleted) tutorFail('tutor-not-found',404);
-  if (row.scan_review !== 'approved') tutorFail('tutor-bank-review',409);
+  if (row.scan_review !== 'approved' || (row.extraction_version===3 && !publishedPdfQuestion(row))) tutorFail('tutor-bank-review',409);
   const group = row.question_group_id ? await read(tutorBankRoot+'question_groups/'+tutorKey(row.question_group_id)) : null;
   if (row.question_group_id && (!group || group.deleted_at || group.deleted || group.exam_id!==row.exam_id)) {
     tutorFail('tutor-bank-review',409);
@@ -120,9 +121,10 @@ async function tutorBankSource(read,id) {
   if (rebuilt.some(value=>/[\uFFFD\u25A1\p{Co}]/u.test(value || ''))) tutorFail('tutor-bank-review',409);
   const context = [group?.shared_context,group?.question_latex,group?.table_text,row.shared_context,row.table_text]
     .filter(Boolean).join('\n\n');
-  const question = tutorQuestion({source:'PDF',confirmed:true,text:row.question_text,latex:row.question_latex,
+  const question = tutorQuestion({source:'PDF',confirmed:true,text:row.question_text || (row.extraction_version===3 ? 'Đọc câu hỏi trong ảnh đề gốc.' : ''),latex:row.question_latex,
     sharedContext:context,options:row.options});
-  const ids = [...new Set([...(group?.attachments || []),...(row.attachments || [])])];
+  const assetIds = value=>value?.extraction_version===3 ? pdfBlockAssets(value) : value?.attachments || [];
+  const ids = [...new Set([...assetIds(group),...assetIds(row)])];
   const imageMeta = [];
   for (const key of ids) {
     if (!/^[a-f0-9]{64}$/u.test(key)) tutorFail('tutor-bank-images',409);

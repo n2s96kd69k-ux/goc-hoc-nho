@@ -1,10 +1,11 @@
 import {escapeHtml as esc} from '../utils.js';
-import {scanSubjects} from './pdf-drafts.js?v=research-bank-layout';
-import {duplicates} from './model.mjs';
-import {assetBlob} from './store-core.mjs?v=research-bank-layout';
-import {renderMath,renderMixedMath,tableBlock} from './ui.js?v=research-bank-layout';
+import {scanSubjects} from './pdf-drafts.js?v=research-pdf-engine';
+import {duplicates} from './model.mjs?v=research-pdf-engine';
+import {assetBlob} from './store-core.mjs?v=research-pdf-engine';
+import {hasBrokenPdfGlyph} from './pdf-content.mjs';
+import {originalImageIds,renderExtractionReview,renderMixedMath,renderQuestionContent,usesSourceImage} from './content-render.js?v=pdf-rebuild';
 
-export function renderScanReview(target, rows, sharedGroups, pageAssets, warnings, confirm) {
+export function renderScanReview(target, rows, sharedGroups, pageAssets, warnings, confirm, retryQuestion) {
   const subjects = [...scanSubjects,''];
   const label = subject => subject || 'Chưa phân loại';
   const pageById = new Map(pageAssets.map(asset=>[asset.id,asset]));
@@ -13,28 +14,28 @@ export function renderScanReview(target, rows, sharedGroups, pageAssets, warning
   const rowsByLine = new Map(rows.map(row=>[row.line,row]));
   const rowHtml = ({line,value,match})=>{
     const shared = sharedById.get(value.question_group_id);
-    const photos = [...new Set([...(shared?.attachments || []),...value.attachments])].map(id=>pageById.get(id)).filter(Boolean);
-    const text = [value.shared_context,value.question_text,...Object.entries(value.options)
-      .filter(([,option])=>option).map(([key,option])=>key+'. '+option)].filter(Boolean).join('\n');
-    const fromPdfText = value.verification_notes.startsWith('Bản chữ trích từ PDF.');
-    const unreadableMath = /[\uFFFD\u25A1\p{Co}]/u.test([text,shared?.shared_context,value.question_latex].filter(Boolean).join(' '));
+    const sourceOnly = usesSourceImage(value);
+    const shown = new Set(sourceOnly ? originalImageIds(value) : []);
+    const photos = [...new Set([...(shared?.attachments || []),...value.attachments])]
+      .filter(id=>!shown.has(id)).map(id=>pageById.get(id)).filter(Boolean);
+    const page = Number(value.source_page);
+    const retry = retryQuestion && value.extraction_version === 3 && Number.isSafeInteger(page) && page > 0 && value.question_number?.trim();
+    const notes = [value.verification_notes,duplicates[match]].filter(note=>note && !hasBrokenPdfGlyph(note));
     return '<div data-scan-row="' + line + '">' +
       '<div class="research-actions"><label class="research-check"><input type="checkbox" data-scan-pick value="' + line +
-      '"' + (match || value.verification_notes ? '' : ' checked') + '> <strong>Câu ' +
+      '"' + (match || value.verification_notes || usesSourceImage(value) ? '' : ' checked') + '> <strong>Câu ' +
       esc(value.question_number || String(line)) + ' · Trang ' + esc(value.source_page) +
-      '</strong></label></div>' +
-      (photos.length ? '<details data-scan-photos><summary>Xem ảnh đề gốc</summary>' +
+      '</strong></label>' + (retry ? '<button type="button" class="btn btn-soft btn-sm" data-scan-retry>Đọc lại vùng câu hỏi</button>' : '') + '</div>' +
+      (sourceOnly ?
+        '<details data-scan-original><summary>Xem ảnh đề gốc</summary><div data-scan-content></div></details>' :
+        '<div data-scan-content></div>') + '<div data-scan-extraction></div>' +
+      (photos.length ? '<details data-scan-photos><summary>' +
+        (sourceOnly ? 'Xem trang và hình liên quan' : 'Xem ảnh đề gốc') + '</summary>' +
         photos.map(asset=>'<img class="research-source-page" alt="' + esc(asset.name) +
           '" data-scan-page="' + esc(asset.id) + '" loading="lazy">').join('') + '</details>' : '') +
-      (unreadableMath ? '<p>Có ký hiệu chưa đọc được. Đối chiếu ảnh đề gốc trước khi dùng.</p>' : '') +
-      (fromPdfText || unreadableMath ? '<details><summary>Bản chữ để đối chiếu</summary>' : '') +
-      (shared ? '<h5>' + esc(shared.title) + '</h5><div class="research-text" data-scan-text>' + esc(shared.shared_context) +
-        '</div><div class="research-math" data-scan-shared-math></div>' + tableBlock(shared.table_text) : '') +
-      '<div class="research-text" data-scan-text>' + esc(text) + '</div>' +
-      '<div class="research-math" data-scan-math></div>' + tableBlock(value.table_text) +
-      '<div class="research-text">' + esc([value.correct_answer && 'Đáp án tham khảo: ' + value.correct_answer,
-        value.verification_notes,duplicates[match]].filter(Boolean).join('\n')) + '</div>' +
-      (fromPdfText || unreadableMath ? '</details>' : '') + '</div>';
+      (!usesSourceImage(value) && value.correct_answer && !hasBrokenPdfGlyph(value.correct_answer) ?
+        '<div data-scan-answer>Đáp án tham khảo · ' + esc(value.correct_answer) + '</div>' : '') +
+      (notes.length ? '<div class="research-text">' + esc(notes.join('\n')) + '</div>' : '') + '</div>';
   };
   const counts = subjects.map(subject=>rows.filter(({value})=>value.subject===subject).length);
   target.innerHTML = '<h3>' + rows.length + ' câu để duyệt</h3>' +
@@ -74,10 +75,27 @@ export function renderScanReview(target, rows, sharedGroups, pageAssets, warning
     sync();
   };
   for (const item of target.querySelectorAll('[data-scan-row]')) {
-    const value = rowsByLine.get(Number(item.dataset.scanRow)).value;
-    void renderMath(item.querySelector('[data-scan-math]'),value.question_latex);
-    void renderMath(item.querySelector('[data-scan-shared-math]'),sharedById.get(value.question_group_id)?.question_latex);
-    for (const element of item.querySelectorAll('[data-scan-text],td')) renderMixedMath(element);
+    const line = Number(item.dataset.scanRow);
+    const {value} = rowsByLine.get(line);
+    const render = ()=>renderQuestionContent(item.querySelector('[data-scan-content]'),value,{
+      shared:sharedById.get(value.question_group_id),loadAsset:id=>pageById.get(id),
+    });
+    const original = item.querySelector('[data-scan-original]');
+    if (original) {
+      original.addEventListener('toggle',function open(){
+        if (!original.open) return;
+        original.removeEventListener('toggle',open);
+        void render();
+      });
+    } else void render();
+    renderExtractionReview(item.querySelector('[data-scan-extraction]'),value);
+    void renderMixedMath(item.querySelector('[data-scan-answer]'));
+    const retry = item.querySelector('[data-scan-retry]');
+    if (retry) retry.onclick = async ()=>{
+      retry.disabled = true;
+      try { await retryQuestion(line); }
+      finally { retry.disabled = false; }
+    };
     const details = item.querySelector('[data-scan-photos]');
     details?.addEventListener('toggle',()=>{
       if (!details.open) return;
