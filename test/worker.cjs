@@ -3,6 +3,28 @@ test('worker health exposes configuration flags only and rejects unauthenticated
 test('Firestore REST values round trip and reject unsupported values',async()=>{const {encode,decode}=await import('../worker/transport.mjs');const data={balance:50,active:true,items:['a',null],nested:{quantity:2}};assert.deepEqual(decode(encode(data)),data);assert.throws(()=>encode(undefined));});
 test('Firebase authentication uses token lookup, rejects disabled users',async()=>{const {verifiedUid}=await import('../worker/transport.mjs');const original=global.fetch;try{global.fetch=async(url,opts)=>{assert.ok(url.startsWith('https://identitytoolkit.googleapis.com/'));assert.equal(JSON.parse(opts.body).idToken,'test-token');return Response.json({users:[{localId:'a'}]});};assert.equal(await verifiedUid(new Request('https://worker',{headers:{Authorization:'Bearer test-token'}}),{FIREBASE_WEB_API_KEY:'key'}),'a');global.fetch=async()=>Response.json({users:[{localId:'a',disabled:true}]});await assert.rejects(verifiedUid(new Request('https://worker',{headers:{Authorization:'Bearer test-token'}}),{FIREBASE_WEB_API_KEY:'key'}),/unauthenticated/);}finally{global.fetch=original;}});
 test('single-file dashboard bundle is current',()=>{const before=fs.readFileSync(__dirname+'/../worker/worker.js','utf8');require('../worker/build.cjs');assert.equal(fs.readFileSync(__dirname+'/../worker/worker.js','utf8'),before);});
+test('dashboard Worker passes Cloudflare type checks outside vendored KaTeX',()=>{
+ const ts=require('typescript');
+ const file=require.resolve('../worker/worker.js');
+ const source=fs.readFileSync(file,'utf8');
+ const vendorStart=source.indexOf('const bankSolveKatex=');
+ const vendorEnd=source.indexOf('const bankSolvePath =',vendorStart);
+ assert.ok(vendorStart>0 && vendorEnd>vendorStart);
+
+ const options={allowJs:true,checkJs:true,noEmit:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,
+  lib:['lib.es2022.d.ts'],types:[],skipLibCheck:true};
+ const host=ts.createCompilerHost(options);
+ const read=host.readFile.bind(host);
+ // Enable semantic checking for the dashboard copy and preserve all diagnostic offsets.
+ host.readFile=name=>name===file ? source.replace(/^\/\/ @ts-nocheck/m,comment=>' '.repeat(comment.length)) : read(name);
+ const program=ts.createProgram([file,require.resolve('@cloudflare/workers-types/index.d.ts')],options,host);
+ const semantic=program.getSemanticDiagnostics().filter(error=>error.file?.fileName!==file ||
+  error.start<vendorStart || error.start>=vendorEnd);
+ const diagnostics=[...program.getOptionsDiagnostics(),...program.getGlobalDiagnostics(),...program.getSyntacticDiagnostics(),...semantic];
+ assert.equal(diagnostics.length,0,ts.formatDiagnostics(diagnostics,{
+  getCanonicalFileName:name=>name,getCurrentDirectory:()=>process.cwd(),getNewLine:()=>'\n',
+ }));
+});
 test('authenticated admin diagnostic reads Firestore without creating a wallet; members are rejected',async()=>{
  const {default:worker}=await import('../worker/index.mjs');
  const {privateKey}=require('node:crypto').generateKeyPairSync('rsa',{modulusLength:2048});

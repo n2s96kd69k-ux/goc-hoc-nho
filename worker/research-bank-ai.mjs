@@ -382,6 +382,7 @@ function bankAiReadBlocks(value,pageNumbers,flag) {
 
 function bankAiReadIssues(value,pageNumbers,withSuggestion=false) {
   if (!Array.isArray(value) || value.length>40) return null;
+  /** @type {{message: string, region: ReturnType<typeof bankAiRegion>, suggestion?: string}[]} */
   const issues = [];
   for (const item of value) {
     if (typeof item?.message!=='string' || !item.message.trim() || item.message.length>1000 ||
