@@ -66,9 +66,12 @@ test('One renderer preserves question order and serves the original crop across 
     } catch { return res.writeHead(404).end(); }
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-  t.after(()=>new Promise(resolve=>server.close(resolve)));
-  const browser = await chromium.launch({executablePath:browserPath,args:['--no-sandbox']});
-  t.after(()=>browser.close());
+  let browser;
+  t.after(async ()=>{
+    await browser?.close();
+    await new Promise(resolve=>server.close(resolve));
+  });
+  browser = await chromium.launch({executablePath:browserPath,args:['--no-sandbox']});
   const page = await browser.newPage({viewport:{width:360,height:760}});
   const errors = [];
   const grades = [];

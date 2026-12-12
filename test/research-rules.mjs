@@ -128,3 +128,111 @@ test('PDF recognition cache remains private even for a signed-in administrator',
   await assertFails(firestore.getDocFromServer(ref));
   await assertFails(firestore.setDoc(ref,{payload:'updated cache'}));
 });
+
+test('bulk trash operations cover later pages, enforce the original scope and restore without duplicating metrics', async () => {
+  const before = await store.stats();
+  const pdf = await makeAsset('de-xoa-hang-loat.pdf','application/pdf',new TextEncoder().encode('%PDF-1.4\n'));
+  const first = await store.saveRecord('exam_sets',{title:'Đề thao tác hàng loạt',attachments:[pdf.id]},null,[pdf]);
+  const second = await store.saveRecord('exam_sets',{title:'Đề thao tác độc lập'});
+  const [otherId] = await store.saveQuestions([{value:{exam_id:second,question_text:'Câu hỏi từ bộ khác',subject:'Vật lý'}}]);
+  await store.saveQuestions(Array.from({length:30},(_,index)=>({
+    value:{exam_id:first,question_text:'Câu tự luận theo trang ' + (index+1),correct_answer:'2',subject:'Vật lý'},
+  })));
+  const firstPage = await store.listQuestions({exam_id:first},null,false);
+  assert.equal(firstPage.rows.length,25);
+  assert.equal((await store.listQuestions({exam_id:first},firstPage.cursor,false)).rows.length,5);
+  assert.equal((await store.listQuestions({exam_id:first,search:'khác'},null,false)).rows.length,0);
+  assert.equal(await store.countExamQuestions(first),30);
+  const all = await store.listExamQuestions(first);
+  const other = await store.get('questions',otherId);
+  await assert.rejects(store.changeQuestionTrash(first,[all[0],other],true),/sai bộ đề/);
+  await assert.rejects(store.saveQuestions([{id:other.id,version:other.version,deleted:true}],{
+    expectedExamId:first,expectedDeleted:false,
+  }),/không thuộc bộ đề/);
+
+  const one = all[0];
+  await store.saveQuestions([{id:one.id,version:one.version,value:{...one,tags:['cập nhật đồng thời']}}]);
+  await assert.rejects(store.changeQuestionTrash(first,[one],true),/đã thay đổi/);
+  const updated = await store.get('questions',one.id);
+  await store.changeQuestionTrash(first,[updated],true);
+  assert.equal(await store.countExamQuestions(first),29);
+  const remaining = await store.listExamQuestions(first), progress = [];
+  const operationId = 'exam-trash-receipt-fixture';
+  assert.equal(await store.changeQuestionTrash(first,remaining,true,{operationId,onProgress:(saved,total)=>progress.push([saved,total])}),29);
+  assert.deepEqual(progress,[[20,29],[29,29]]);
+  assert.equal(await store.changeQuestionTrash(first,remaining,true,{operationId}),29);
+  assert.equal(await store.countExamQuestions(first),0);
+  assert.equal(await store.countExamQuestions(second),1);
+  assert.equal((await store.stats()).questions,before.questions+1);
+  assert.deepEqual((await store.get('exam_sets',first)).attachments,[pdf.id]);
+  assert.equal((await store.loadAsset(pdf.id)).base64,pdf.base64);
+
+  const deleted = await store.listExamQuestions(first,true);
+  assert.equal(deleted.length,30);
+  await store.changeQuestionTrash(first,deleted.slice(0,2),false);
+  await store.changeQuestionTrash(first,[deleted[2]],false);
+  assert.equal(await store.countExamQuestions(first),3);
+  assert.equal((await store.listExamQuestions(first,true)).length,27);
+  assert.equal((await store.stats()).questions,before.questions+4);
+  assert.equal((await store.stats()).withAnswer,before.withAnswer+3);
+});
+
+test('question exam linkage is immutable and an owned exam can only enter or leave trash through its owner', async () => {
+  const owned = await store.saveRecord('exam_sets',{title:'Đề có chủ sở hữu'});
+  const different = await store.saveRecord('exam_sets',{title:'Đề khác'});
+  const ownerUid = 'r-other-admin';
+  await env.withSecurityRulesDisabled(async ctx => {
+    const db = ctx.firestore();
+    await firestore.setDoc(firestore.doc(db,'users',ownerUid),{role:'admin'});
+    await firestore.updateDoc(firestore.doc(db,'research','phase1','exam_sets',owned),{owner_uid:ownerUid});
+  });
+  const ownerStore = createStore(firestore,env.authenticatedContext(ownerUid).firestore(),()=>ownerUid);
+  const oldExam = await ownerStore.get('exam_sets',owned);
+  await ownerStore.saveRecord('exam_sets',{...oldExam,notes:'Đã cập nhật'},oldExam);
+  assert.equal((await ownerStore.get('exam_sets',owned)).owner_uid,ownerUid);
+  const [key] = await ownerStore.saveQuestions([{value:{exam_id:owned,question_text:'Câu hỏi có chủ sở hữu'}}]);
+  const qref = firestore.doc(adminDb,'research','phase1','questions',key);
+  await assertFails(firestore.updateDoc(qref,{exam_id:different}));
+  await assertFails(firestore.updateDoc(qref,{deleted_at:new Date().toISOString()}));
+  await assertFails(store.changeQuestionTrash(owned,[await store.get('questions',key)],true));
+  await ownerStore.changeQuestionTrash(owned,[await ownerStore.get('questions',key)],true);
+  await assertFails(firestore.updateDoc(qref,{deleted_at:null}));
+  await assertFails(store.changeQuestionTrash(owned,[await store.get('questions',key)],false));
+  await ownerStore.changeQuestionTrash(owned,[await ownerStore.get('questions',key)],false);
+  assert.equal((await ownerStore.get('questions',key)).deleted_at,null);
+});
+
+test('source edits invalidate AI results and keep official or manual answers', async () => {
+  const examId = await store.saveRecord('exam_sets',{title:'Đề có lời giải AI'});
+  const groupId = await store.saveRecord('question_groups',{exam_id:examId,title:'Dữ kiện số',shared_context:'Cho tổng bằng 7'});
+  const base = {exam_id:examId,question_group_id:groupId,correct_answer:'A',ai_answer:'A',explanation:'Lời giải AI',
+    quick_solution:'Giải nhanh',solving_status:'verified',ai_verification_notes:'AI thứ hai đồng ý'};
+  const [aiId,officialId,manualId] = await store.saveQuestions([
+    {value:{...base,question_text:'Câu có đáp án AI',answer_source:'AI_VERIFIED'}},
+    {value:{...base,question_text:'Câu có đáp án chính thức',official_answer:'A',answer_source:'Đáp án gốc'}},
+    {value:{...base,question_text:'Câu có đáp án nhập tay',correct_answer:'B',answer_source:'Quản trị viên'}},
+  ]);
+  const original = await store.get('questions',aiId);
+  await store.saveQuestions([{id:aiId,version:original.version,value:{...original,subject:'Toán học'}}]);
+  const classified = await store.get('questions',aiId);
+  assert.equal(classified.ai_answer,'A');
+  await store.saveQuestions([{id:aiId,version:classified.version,value:{...classified,question_text:'Nội dung đã sửa'}}]);
+  const updated = await store.get('questions',aiId);
+  assert.equal(updated.correct_answer,'');
+  assert.equal(updated.answer_source,'');
+  assert.equal(updated.solving_status,'unsolved');
+  assert.equal(updated.ai_answer,null);
+
+  const group = await store.get('question_groups',groupId);
+  await store.saveRecord('question_groups',{...group,shared_context:'Cho tổng bằng 8'},group);
+  for (const [key,answer,source] of [[officialId,'A','Đáp án gốc'],[manualId,'B','Quản trị viên']]) {
+    const current = await store.get('questions',key);
+    assert.equal(current.correct_answer,answer);
+    assert.equal(current.answer_source,source);
+    assert.equal(current.solving_status,'unsolved');
+    assert.equal(current.ai_answer,null);
+    assert.equal(current.explanation,'');
+    assert.equal(current.quick_solution,'');
+    assert.equal(current.ai_verification_notes,'');
+  }
+});

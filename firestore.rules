@@ -430,9 +430,21 @@ service cloud.firestore {
     }
 
 
+    function bankQuestionExamUnchanged() {
+      return request.resource.data.get('exam_id','') == resource.data.get('exam_id','');
+    }
+
+    function canMoveBankQuestionToTrash(examId) {
+      let examPath = /databases/$(database)/documents/research/phase1/exam_sets/$(examId);
+      let examRecord = get(examPath).data;
+      return examId is string && examId.size() > 0 && examRecord != null
+        && !examRecord.get('deleted',false) && examRecord.get('deleted_at',null) == null
+        && (examRecord.get('owner_uid','') == '' || examRecord.owner_uid == request.auth.uid || owner(request.auth.uid));
+    }
+
     // Kho Nghiên Cứu: chỉ quản trị viên truy cập dữ liệu, lịch sử và tệp gốc.
     match /research/phase1/{bucket}/{id} {
-      allow read: if admin() && bucket != 'scanCache';
+      allow read: if admin() && !(bucket in ['scanCache','solveCache','solveOperations','solveLeases','solveState','solveBudget']);
       allow create: if admin() && bucket in [
         'exam_sets', 'questions', 'question_groups', 'categories',
         'families', 'hashes', 'statistics', 'breakdowns', 'operations'
@@ -440,7 +452,11 @@ service cloud.firestore {
       allow update: if admin() && bucket in [
         'exam_sets', 'questions', 'question_groups', 'categories',
         'families', 'hashes', 'statistics', 'breakdowns'
-      ];
+      ] && (bucket != 'questions' || (bankQuestionExamUnchanged()
+        && ((request.resource.data.get('deleted_at',null) == resource.data.get('deleted_at',null)
+          && request.resource.data.get('deleted',false) == resource.data.get('deleted',false))
+          || canMoveBankQuestionToTrash(resource.data.get('exam_id','')))))
+        && (bucket != 'exam_sets' || request.resource.data.get('owner_uid','') == resource.data.get('owner_uid',''));
     }
     match /research/phase1/{bucket}/{id}/versions/{version} {
       allow read, create: if admin() && bucket in ['exam_sets', 'questions', 'question_groups', 'categories'];

@@ -1,7 +1,7 @@
 import {escapeHtml as esc} from '../utils.js';
-import {scanSubjects} from './pdf-drafts.js?v=research-pdf-engine';
-import {duplicates} from './model.mjs?v=research-pdf-engine';
-import {assetBlob} from './store-core.mjs?v=research-pdf-engine';
+import {scanSubjects} from './pdf-drafts.js?v=research-bank-management';
+import {duplicates} from './model.mjs?v=research-bank-management';
+import {assetBlob} from './store-core.mjs?v=research-bank-management';
 import {hasBrokenPdfGlyph} from './pdf-content.mjs';
 import {originalImageIds,renderExtractionReview,renderMixedMath,renderQuestionContent,usesSourceImage} from './content-render.js?v=pdf-rebuild';
 
@@ -34,7 +34,8 @@ export function renderScanReview(target, rows, sharedGroups, pageAssets, warning
         photos.map(asset=>'<img class="research-source-page" alt="' + esc(asset.name) +
           '" data-scan-page="' + esc(asset.id) + '" loading="lazy">').join('') + '</details>' : '') +
       (!usesSourceImage(value) && value.correct_answer && !hasBrokenPdfGlyph(value.correct_answer) ?
-        '<div data-scan-answer>Đáp án tham khảo · ' + esc(value.correct_answer) + '</div>' : '') +
+        '<div data-scan-answer>' + (value.official_answer ? 'Đáp án chính thức' : 'Đáp án tham khảo') +
+        ' · ' + esc(value.correct_answer) + '</div>' : '') +
       (notes.length ? '<div class="research-text">' + esc(notes.join('\n')) + '</div>' : '') + '</div>';
   };
   const counts = subjects.map(subject=>rows.filter(({value})=>value.subject===subject).length);

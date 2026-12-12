@@ -5,7 +5,7 @@ import { itemDetail } from '../vact/detail.js?v=vact-workbench';
 import { bindWorkbench, workbench } from '../vact/workbench.js?v=vact-tutor-5';
 import { plainContent } from '../vact/format.js?v=vact-format-2';
 import { listPublishedContent } from '../vact/firestore.js';
-import { bindBankPractice } from '../vact/practice-bank.js?v=pdf-rebuild';
+import { bindBankPractice } from '../vact/practice-bank.js?v=research-bank-management';
 
 const structureSource = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/cau-truc-de-thi-dgnl-nam-2026-nhu-the-nao-p-43.html';
 const latestAnnouncement = 'https://cetqa.vnuhcm.edu.vn/tin-tuc/ky-thi-danh-gia-nang-luc-dhqghcm-nam-2027-tiep-tuc-to-chuc-02-dot-truoc-ky-thi-tot-nghiep-thpt-p-407.html';

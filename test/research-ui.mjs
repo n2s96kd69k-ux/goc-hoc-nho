@@ -13,6 +13,7 @@ import {createPackage, envelope, REPORT} from '../js/research/phase3/protocol.mj
 import {settings, reportFor} from './research-phase3-fixture.mjs';
 import worker from '../worker/worker.js';
 import {OWNER_UID} from '../worker/economy.mjs';
+import {studyDate} from '../worker/study-rewards.mjs';
 
 const root = resolve(fileURLToPath(new URL('..',import.meta.url)));
 const projectId = 'demo-goc-hoc-nho';
@@ -26,9 +27,10 @@ const workerEnv={FIREBASE_PROJECT_ID:projectId,FIREBASE_WEB_API_KEY:'ui-test-web
 const bankKey='test-openai-key-for-ui';
 const teamKey='test-teamsoclo-key-for-ui';
 const claudeKey='test-claude-key-for-ui';
-let structuredScan = false;
+let structuredScan = false, officialKeyScan = false;
 let interruptScan = false, failEveryScan = false;
-const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[], phase2TeamCalls=[], visionChecks=[];
+const bankCalls=[], bankRecoveryCalls=[], claudeCalls=[], phase2TeamCalls=[], visionChecks=[], solveCalls=[];
+const answerKeyScans=[];
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async (url,options={})=>{
   const uri=new URL(url);
@@ -57,8 +59,10 @@ globalThis.fetch=async (url,options={})=>{
     if (Array.isArray(input.messages?.[0]?.content)) {
       visionChecks.push(input);
       assert.ok(input.messages[0].content.some(block=>block.type==='image' && block.source.type==='base64'));
+      const extraction = JSON.parse(input.messages[0].content[0].text.split('\nBản chép để đối chiếu:\n')[1]);
+      const verdicts = rows => rows.map((_,index)=>({index,status:'verified',issues:[]}));
       return Response.json({role:'assistant',stop_reason:'end_turn',content:[{type:'text',
-        text:JSON.stringify({questions:[{index:0,status:'verified',issues:[]}],issues:[]})}]});
+        text:JSON.stringify({questions:verdicts(extraction.questions),answer_key:verdicts(extraction.answer_key ?? []),issues:[]})}]});
     }
     claudeCalls.push(input);
     return Response.json({content:[{type:'text',text:JSON.stringify({analysis:'Phân tích trả về từ Claude',knowledge:[],methods:[]})}],
@@ -118,10 +122,14 @@ globalThis.fetch=async (url,options={})=>{
     }
     if (interruptScan && firstPage === 3) return Response.json({error:{code:'insufficient_quota'}},{status:429});
     if (structuredScan && pages.length) {
+      if (officialKeyScan && firstPage===3) {
+        return Response.json({status:'completed',output_text:JSON.stringify({questions:[],groups:[],warnings:[],
+          answer_key:[{question_number:'76',answer:'12',region:{page:4,x:0.1,y:0.2,w:0.2,h:0.1}}]})});
+      }
       const source_bbox = [{page:firstPage,x:0.05,y:0.05,w:0.85,h:0.65}];
       const base = {text:'',latex:'',region:null,rows:[]};
       return Response.json({status:'completed',output_text:JSON.stringify({questions:[{
-        source_page:firstPage,question_number:'75',question_type:'fill',question_text:'Tính đạo hàm',question_latex:'',
+        source_page:firstPage,question_number:officialKeyScan?'76':'75',question_type:'fill',question_text:'Tính đạo hàm',question_latex:'',
         shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:'',
         extraction_confidence:0.97,extraction_status:'extracted',source_bbox,warnings:[],
         content_blocks:[{...base,type:'text',text:'Tính đạo hàm của '},{...base,type:'math',latex:'\\frac{x^{2}}{\\sqrt{x}}'},
@@ -223,7 +231,7 @@ async function open(role) {
   page.setDefaultTimeout(15000);
   await page.route('**/js/cloud.js',route=>route.fulfill({contentType:'text/javascript',body:fixture(role)}));
   await page.route('**/js/studyPresence.js',route=>route.fulfill({contentType:'text/javascript',body:'export const startStudyPresence=()=>()=>{};'}));
-  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|practice|config|run)|vact\/(?:ai-settings|research-check))$/,async route=>{
+  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|practice|config|run|solve)|vact\/(?:ai-settings|research-check))$/,async route=>{
     const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
       'Access-Control-Allow-Methods':'GET, POST, OPTIONS'};
     const method=route.request().method();
@@ -233,6 +241,28 @@ async function open(role) {
         body:JSON.stringify({ok:false,error:'bank-ai-provider'})});
     }
 
+    if (route.request().url().endsWith('/api/research/solve')) {
+      const payload = route.request().postDataJSON();
+      if (payload?.action==='capabilities') return route.fulfill({status:200,contentType:'application/json',headers,
+        body:JSON.stringify({ok:true,result:{solverConfigured:true,solverProvider:'teamsoclo',
+          verifierConfigured:true,verifierProvider:'claude'}})});
+      if (payload?.action==='status') return route.fulfill({status:200,contentType:'application/json',headers,
+        body:JSON.stringify({ok:true,result:{status:'solving'}})});
+      solveCalls.push(payload);
+      let row;
+      await env.withSecurityRulesDisabled(async ctx=>{
+        const ref = doc(ctx.firestore(),'research','phase1','questions',payload.questionId);
+        row = (await getDoc(ref)).data();
+      });
+      assert.ok(row,'Solver receives an already persisted question ID');
+      assert.equal(payload.authorized,true);
+      assert.equal(row.exam_id,payload.examId);
+      assert.equal(row.version,payload.expectedVersion);
+      assert.equal(row.scan_review,'approved');
+      assert.equal(row.math_validated,true);
+      return route.fulfill({status:200,contentType:'application/json',headers,
+        body:JSON.stringify({ok:true,result:{status:'verified',examId:payload.examId,questionId:payload.questionId,version:row.version+1}})});
+    }
     const response=await worker.fetch(new Request(route.request().url(),{
       method,headers:{Authorization:'Bearer '+testUid(role),Origin:'https://gochocnho.id.vn','Content-Type':'application/json'},
       body:route.request().postData() || undefined,
@@ -241,6 +271,10 @@ async function open(role) {
       const body = await response.json();
       if (body.result) body.result.scanLayout = 2;
       return route.fulfill({status:response.status,contentType:'application/json',headers,body:JSON.stringify(body)});
+    }
+    if (officialKeyScan && route.request().url().endsWith('/bank-ai/scan')) {
+      const body = await response.clone().json();
+      answerKeyScans.push({status:response.status,error:body.error,answerKey:body.result?.answer_key,warnings:body.result?.warnings});
     }
     return route.fulfill({status:response.status,contentType:'application/json',headers,body:await response.text()});
   });
@@ -797,6 +831,7 @@ try {
   await modern.locator('input[type=file]').setInputFiles({name:'de-vision.pdf',mimeType:'application/pdf',
     buffer:pdfFixture(1,0,['35 27 m 90 27 l 65 74 l h S BT /F1 15 Tf 25 270 Td (Cau 75. Tinh dao ham) Tj ET'])});
   await modern.getByRole('checkbox',{name:/TeamSoclo/}).check();
+  assert.equal(await modern.getByRole('checkbox',{name:/AI tự động giải đề và điền đáp án/}).isChecked(),false);
   await click('Quét các trang đã chọn',modern);
   const modernPick = modern.getByRole('checkbox',{name:/Câu 75 · Trang 1/});
   await modernPick.waitFor();
@@ -816,7 +851,78 @@ try {
     assert.ok(saved.attachments.includes(saved.content_blocks[2].asset_id));
     assert.ok(saved.attachments.includes(saved.source_image));
   });
+  assert.equal(solveCalls.length,0,'Import defaults to extraction only');
   assert.equal(visionChecks.length,1);
+  await click('Quét PDF / Word bằng GPT');
+  const solveScan = page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
+  await solveScan.locator('input[type=file]').setInputFiles({name:'de-vision-giai.pdf',mimeType:'application/pdf',
+    buffer:pdfFixture(1,0,['25 27 m 88 27 l 67 77 l h S BT /F1 15 Tf 25 285 Td (Cau 75. Tinh dao ham de giai) Tj ET'])});
+  await solveScan.getByRole('checkbox',{name:/TeamSoclo.*trích xuất|Tôi có quyền dùng tài liệu/}).check();
+  await solveScan.getByRole('checkbox',{name:/AI tự động giải đề và điền đáp án/}).check();
+  await solveScan.getByRole('checkbox',{name:/Sử dụng AI thứ hai kiểm chứng đáp án/}).check();
+  await solveScan.getByRole('checkbox',{name:/Đồng ý dùng API AI/}).check();
+  await click('Quét các trang đã chọn',solveScan);
+  await solveScan.getByRole('checkbox',{name:/Câu 75 · Trang 1/}).check();
+  await solveScan.getByRole('checkbox',{name:/Tôi đã đối chiếu.*đề gốc/}).check();
+  await click('Nhập các câu đã chọn',solveScan);
+  await page.waitForFunction(()=>document.querySelector('[data-solver-count]')?.textContent.includes('Đã kiểm chứng bằng AI 1'));
+  assert.equal(solveCalls.length,1);
+  assert.equal(solveCalls[0].options.verify,true);
+  await click('Đóng',page.locator('dialog[open]').last());
+
+  await env.withSecurityRulesDisabled(ctx=>setDoc(doc(ctx.firestore(),'research','phase1','gptUsage',studyDate(Date.now())),{count:0}));
+  officialKeyScan = true;
+  await click('Quét PDF / Word bằng GPT');
+  const answerScan = page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
+  await answerScan.locator('input[type=file]').setInputFiles({name:'de-kem-dap-an.pdf',mimeType:'application/pdf',
+    buffer:pdfFixture(4,0,['BT /F1 15 Tf 25 270 Td (Cau 76. Tinh dao ham) Tj ET','','','BT /F1 15 Tf 25 270 Td (DAP AN: 76 - 12) Tj ET'])});
+  await answerScan.getByRole('checkbox',{name:/TeamSoclo/}).check();
+  await click('Quét các trang đã chọn',answerScan);
+  await answerScan.getByRole('checkbox',{name:/Câu 76 · Trang 1/}).check();
+  assert.ok(answerKeyScans.some(scan=>scan.answerKey?.some(entry=>entry.answer==='12')),JSON.stringify(answerKeyScans));
+  await click('Nhập các câu đã chọn',answerScan);
+  await notice('Đã nhập 1 câu từ PDF.');
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const all = await getDocs(collection(ctx.firestore(),'research','phase1','questions'));
+    const saved = all.docs.find(row=>row.data().question_number==='76').data();
+    assert.equal(saved.official_answer,'12');
+    assert.equal(saved.correct_answer,'12');
+    assert.match(saved.answer_source,/trang 4/);
+  });
+  assert.equal(solveCalls.length,1,'Importing an official answer never runs the Solver by default');
+  officialKeyScan = false;
+  await click('Mở bộ đề',page.locator('[data-exams] li').filter({hasText:'de-gpt'}));
+  await page.locator('[data-exam-details]').getByRole('heading',{name:'de-gpt',exact:true}).waitFor();
+  const questionsPane = page.locator('[data-questions]');
+  await questionsPane.getByText(/Câu 8 ·/).waitFor();
+  const bulk = page.locator('[data-selection]');
+  await bulk.getByRole('checkbox',{name:'Chọn tất cả câu hỏi trong bộ đề'}).click();
+  await bulk.getByText('Đã chọn 6 câu.',{exact:true}).waitFor();
+  await questionsPane.getByRole('checkbox',{name:/Câu 8 ·/}).uncheck();
+  await click('Xóa các câu đã chọn',bulk);
+  const deletePicked = page.locator('dialog[open]').last();
+  await deletePicked.getByText(/de-gpt/).waitFor();
+  await click('Xác nhận',deletePicked);
+  await page.locator('[data-exam-count]').getByText('1 câu hỏi',{exact:true}).waitFor();
+  await questionsPane.getByText(/Câu 8 ·/).waitFor();
+  assert.equal(await questionsPane.getByText(/Câu 10 ·/).count(),0);
+  await click('Thùng rác câu hỏi');
+  await questionsPane.getByRole('checkbox',{name:/Câu 10 ·/}).check();
+  await click('Khôi phục các câu đã chọn',bulk);
+  await click('Xác nhận',page.locator('dialog[open]').last());
+  await page.locator('[data-exam-count]').getByText('2 câu hỏi',{exact:true}).waitFor();
+  await click('Thùng rác câu hỏi');
+  await click('Xóa tất cả câu hỏi trong bộ đề',bulk);
+  await click('Xác nhận',page.locator('dialog[open]').last());
+  await page.locator('[data-exam-count]').getByText('0 câu hỏi',{exact:true}).waitFor();
+  await env.withSecurityRulesDisabled(async ctx=>{
+    const db=ctx.firestore();
+    const all=(await getDocs(collection(db,'research','phase1','questions'))).docs.map(row=>row.data());
+    const exams = await getDocs(collection(db,'research','phase1','exam_sets'));
+    const unrelated = exams.docs.find(row=>row.data().title==='Đề nghiên cứu giao diện');
+    assert.ok(all.some(row=>row.exam_id===unrelated.id && !row.deleted_at));
+    assert.ok(all.some(row=>row.question_number==='8' && row.deleted_at));
+  });
   structuredScan = false;
   const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{
     Authorization:'Bearer research-ui-member',

@@ -87,12 +87,18 @@ export async function handleBankPractice(request,env,reply) {
         return {id,mime:meta.mime,base64};
       }
       if (action==='grade' && (!input.answers || typeof input.answers!=='object' || Array.isArray(input.answers))) throw Error('invalid-request');
-      const docs = await tx.list(db.doc(practiceBankPath+'questions'),{field:'exam_id',value:examId,limit:251});
-      if (docs.length>250) throw Error('practice-too-large');
-      const questions = docs.flatMap(({name,data})=>publishedPdfQuestion(data) ?
-        [{...data,id:name.split('/').at(-1)}] : [])
-        .sort((left,right)=>Number(left.source_page)-Number(right.source_page) ||
-          left.question_number.localeCompare(right.question_number,'vi',{numeric:true}));
+      const questions = [];
+      let after;
+      do {
+        const docs = await tx.list(db.doc(practiceBankPath+'questions'),{field:'exam_id',value:examId,limit:251,after});
+        for (const {name,data} of docs) {
+          if (publishedPdfQuestion(data)) questions.push({...data,id:name.split('/').at(-1)});
+        }
+        if (questions.length>250) throw Error('practice-too-large');
+        after = docs.length===251 ? docs.at(-1).name : undefined;
+      } while (after);
+      questions.sort((left,right)=>Number(left.source_page)-Number(right.source_page) ||
+        left.question_number.localeCompare(right.question_number,'vi',{numeric:true}));
       const groups = new Map();
       const visible = [];
       for (const row of questions) {
@@ -110,10 +116,14 @@ export async function handleBankPractice(request,env,reply) {
         const graded = input.questionId===undefined ? visible : visible.filter(row=>row.id===input.questionId);
         if (!graded.length) throw Error('practice-not-found');
         const items = graded.map(row=>{
-          const expected = practiceBankAnswer(row.correct_answer,row.question_type);
+          const fromAi = ['AI_SOLVER','AI_VERIFIED'].includes(row.answer_source);
+          const verifiedAnswer = row.solving_status==='verified' || row.verification_status==='verified';
+          const key = row.official_answer || (!fromAi || verifiedAnswer ? row.correct_answer : null);
+          const expected = practiceBankAnswer(key,row.question_type);
           const provided = Object.hasOwn(input.answers,row.id) ? practiceBankAnswer(input.answers[row.id],row.question_type) : '';
           return {questionId:row.id,correct:expected ? expected===provided : null,
-            correct_answer:row.correct_answer || null,reference_solution:row.reference_solution || ''};
+            correct_answer:key || null,reference_solution:row.reference_solution ||
+              (row.solving_status==='verified' ? row.explanation || '' : '')};
         });
         return {items,correct:items.filter(item=>item.correct===true).length,total:items.filter(item=>item.correct!==null).length};
       }

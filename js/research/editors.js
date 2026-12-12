@@ -1,9 +1,9 @@
 import {
   category, duplicates, levels, normalizeContentBlocks, normalizeOptionBlocks, projectContentBlocks,
-  question, questionTypes, sourceTypes, splits, taxonomy, verification,
-} from './model.mjs?v=research-pdf-engine';
-import {assetBlob, fileAsset} from './store-core.mjs?v=research-pdf-engine';
-import {block, button, dialog, download, field, renderMath, renderMixedMath, saveButton, saveJson, status, submit} from './ui.js?v=research-pdf-engine';
+  question, questionTypes, solvingLabels, sourceTypes, splits, taxonomy, verification,
+} from './model.mjs?v=research-bank-management';
+import {assetBlob, fileAsset} from './store-core.mjs?v=research-bank-management';
+import {block, button, dialog, download, field, renderMath, renderMixedMath, saveButton, saveJson, status, submit} from './ui.js?v=research-bank-management';
 import {
   optionLetters, originalImageIds, renderExtractionReview, renderQuestionContent, usesSourceImage, validateQuestionMath,
 } from './content-render.js?v=pdf-rebuild';
@@ -193,6 +193,7 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
   const groups = await store.listGroups(exam.id);
   if (!root.isConnected) return;
   const row = {...seed,...current};
+  const official = Boolean(row.official_answer);
   const structured = row.extraction_version === 3;
   const loadAsset = attachmentLoader(store,initialAssets);
   const node = dialog(root,current ? 'Sửa câu hỏi' : 'Thêm câu hỏi',form(
@@ -209,7 +210,8 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
     detachField(row) + fileField() +
     '<fieldset class="research-wide research-form"><legend>Phương án và đáp án</legend>' +
     (structured ? '' : optionLetters.map(key => field('option_' + key,'Phương án ' + key,row.options?.[key],{max:6000})).join('')) +
-    field('correct_answer','Đáp án',row.correct_answer,{max:6000}) + field('answer_source','Nguồn đáp án',row.answer_source,{max:1200}) +
+    (official ? field('official_answer','Đáp án chính thức',row.official_answer,{max:6000})
+      : field('correct_answer','Đáp án',row.correct_answer,{max:6000})) + field('answer_source','Nguồn đáp án',row.answer_source,{max:1200}) +
     area('reference_solution','Lời giải tham khảo',row.reference_solution,30000) + '</fieldset>' +
     '<fieldset class="research-wide research-form"><legend>Phân loại</legend>' +
     Object.entries(taxonomy).map(([key,label]) => field(key,label,row[key])).join('') +
@@ -245,7 +247,7 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
   previewGroup();
   const approved = formNode.elements.scan_approved;
   const reviewFields = new Set(['question_type','question_group_id','content_blocks','option_blocks','question_text','question_latex',
-    'shared_context','table_text','correct_answer','reference_solution','files','detach',...optionLetters.map(key=>'option_'+key)]);
+    'shared_context','table_text','correct_answer','official_answer','reference_solution','files','detach',...optionLetters.map(key=>'option_'+key)]);
   formNode.addEventListener('input',event=>{
     if (approved && reviewFields.has(event.target.name)) approved.checked = false;
   });
@@ -257,6 +259,14 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
       duplicate_status:data.dismiss ? 'dismissed' : '',
       options:Object.fromEntries(optionLetters.map(key => [key,data['option_'+key]])),
     };
+    if (official) value.correct_answer = data.official_answer;
+    if (!official && data.correct_answer?.trim() !== (row.correct_answer || '') &&
+        data.answer_source === row.answer_source && ['AI_SOLVER','AI_VERIFIED'].includes(row.answer_source)) {
+      value.answer_source = data.correct_answer?.trim() ? 'MANUAL' : '';
+      if (value.verification_status === row.verification_status) {
+        value.verification_status = data.correct_answer?.trim() ? 'reference' : 'unanswered';
+      }
+    }
     if (structured) {
       Object.assign(value,readStructured(data));
       if (approving) {
@@ -307,11 +317,17 @@ export async function viewQuestion(root, store, row) {
     (row.source_image ? '<details data-question-original><summary>Xem ảnh đề gốc</summary><div></div></details>' : '') +
     (shared?.attachments?.length ? links('Tệp dữ kiện','shared') : '') +
     (row.attachments?.length ? links('Tệp câu hỏi','question') : '') +
-    block('Đáp án',row.correct_answer) + block('Lời giải tham khảo',row.reference_solution) +
+    block('Đáp án đang dùng',row.correct_answer) + block('Đáp án chính thức',row.official_answer) +
+    block('Đáp án AI',row.ai_answer) + block('Tiến trình AI',solvingLabels[row.solving_status]) +
+    block('Lời giải AI',row.explanation) + block('Cách giải nhanh',row.quick_solution) +
+    block('Lời giải tham khảo',row.reference_solution) +
     block('Nguồn', [row.source_name,row.source_page && 'Trang '+row.source_page].filter(Boolean).join(' · ')) +
     (/^https?:[/][/]/i.test(row.source_url) ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(row.source_url) + '">Mở trang nguồn</a>' : '') +
-    block('Nguồn đáp án',row.answer_source) + block('Xác minh',verification[row.verification_status]) +
-    block('Người xác minh',row.verified_by) + block('Ghi chú',row.verification_notes) +
+    block('Nguồn đáp án',({AI_SOLVER:'AI Solver',AI_VERIFIED:'AI Solver và AI kiểm chứng',MANUAL:'Nhập thủ công',
+      OFFICIAL:'Tài liệu gốc',OFFICIAL_PDF:'Tài liệu PDF gốc'})[row.answer_source] || row.answer_source) +
+    block('Xác minh',verification[row.verification_status]) +
+    block('Người xác minh',row.verified_by) + block('Ghi chú xác minh',row.verification_notes) +
+    block('Ghi chú từ AI',row.ai_verification_notes === row.verification_notes ? '' : row.ai_verification_notes) +
     (row.scan_review === 'pending' ? '<p>Bản dựng đang chờ đối chiếu. Mở Sửa và xác nhận sau khi duyệt.</p>' : '') +
     (row.scan_review === 'approved' ? '<form class="research-form"><label class="research-check research-wide">' +
       '<input type="checkbox" name="paid" required> Đồng ý gửi câu hỏi, hình và dữ kiện chung đến nhà cung cấp AI Tutor.</label>' +

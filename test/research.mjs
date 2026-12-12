@@ -59,3 +59,18 @@ test('structured PDF blocks round-trip formula escapes and store tables without 
   const approved = question({...draft,extraction_status:'extracted',scan_review:'approved',math_validated:true});
   assert.equal(publishedPdfQuestion(approved),true);
 });
+
+test('official and AI answers keep separate provenance across normalization and serialization', () => {
+  const draft = {
+    question_text:'Tính giá trị của biểu thức.',official_answer:'A',ai_answer:'B',
+    correct_answer:'B',answer_source:'OFFICIAL',solving_status:'disputed',verification_status:'reference',
+    explanation:String.raw`Từ \(x^2\) suy ra đáp án B.`,quick_solution:String.raw`Thử \(x=0\).`,
+    verification_notes:'Ghi chú quản trị',ai_verification_notes:'Hai đáp án khác nhau.',
+  };
+  const saved = question(JSON.parse(JSON.stringify(draft)));
+  assert.equal(saved.correct_answer,'A');
+  for (const key of ['official_answer','ai_answer','answer_source','explanation','quick_solution','verification_notes','ai_verification_notes','solving_status']) {
+    assert.equal(saved[key],draft[key]);
+  }
+  assert.equal(Object.hasOwn(question({question_text:'Đề cũ'}),'ai_answer'),false);
+});

@@ -1,14 +1,17 @@
 import {getCurrentUser} from '../cloud.js';
 import {escapeHtml as esc} from '../utils.js';
-import {limits} from './model.mjs?v=research-pdf-engine';
-import {hasBrokenPdfGlyph} from './pdf-content.mjs?v=research-pdf-engine';
+import {limits, questionTypes} from './model.mjs?v=research-bank-management';
+import {hasBrokenPdfGlyph,reviewablePdfStructure} from './pdf-content.mjs?v=research-bank-management';
 import {openPdf,captureRegion,captureSourcePage} from './pdf.js?v=research-scan-review';
-import {collectPdfRegions,buildPdfRecord} from './pdf-import-content.js?v=research-pdf-engine';
-import {validateQuestionMath} from './content-render.js?v=research-pdf-engine';
-import {readPdfLayout} from './pdf-drafts.js?v=research-pdf-engine';
-import {renderScanReview} from './scan-review.js?v=research-pdf-engine';
-import {fileAsset} from './store-core.mjs?v=research-pdf-engine';
+import {collectPdfRegions,buildPdfRecord} from './pdf-import-content.js?v=research-bank-management';
+import {validateQuestionMath} from './content-render.js?v=research-bank-management';
+import {readPdfLayout} from './pdf-drafts.js?v=research-bank-management';
+import {renderScanReview} from './scan-review.js?v=research-bank-management';
+import {fileAsset} from './store-core.mjs?v=research-bank-management';
 import {openWord} from '../vact/document-render.js?v=research-documents';
+import {
+  loadBankSolverCapabilities,openBankSolver,solverCapabilityError,solverFormOptions,solverOptionsHtml,solverProviderNotice,
+} from './solver-ui.js?v=research-bank-solver';
 
 async function openScanDocument(file, signal) {
   if (/\.pdf$/i.test(file.name)) return openPdf(file);
@@ -28,7 +31,7 @@ async function openScanDocument(file, signal) {
     },
   };
 }
-import {button,dialog,field,saveButton,status,submit} from './ui.js?v=research-pdf-engine';
+import {button,dialog,field,saveButton,status,submit} from './ui.js?v=research-bank-management';
 
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
 const searchProviderLabels = {openai:'ChatGPT / OpenAI',teamsoclo:'TeamSoclo / GPT'};
@@ -91,7 +94,7 @@ async function bankRequest(action='', payload, signal) {
     }
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
     details.push('Worker ' + response.status,code);
-    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5','v6','v7'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
+    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5','v6','v7','v8'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
     throw Object.assign(Error(errors[code] + ' (' + details.join(' · ') + ')'),{code});
   }
   return data.result;
@@ -174,9 +177,10 @@ export function bankAiSearch(root, openExam) {
   });
 }
 
-export function bankAiPdf(root,store,exam,after) {
+export function bankAiPdf(root,store,exam,after,afterSolve = () => {}) {
   const request = new AbortController();
   let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, scanLayout, verifier, disposePreview, locked = false, committing = false;
+  let solverConfig, solverError, solverLoading = false;
   const node = dialog(root,'Quét PDF / Word bằng GPT',
     '<form class="research-form">' +
     (!exam ? field('title','Tên bộ đề mới','',{required:true,wide:true}) : '<p class="research-wide">Bộ đề ' + esc(exam.title) + '</p>') +
@@ -185,6 +189,10 @@ export function bankAiPdf(root,store,exam,after) {
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
     '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét tài liệu…</span></label>' +
     '<label class="research-check research-wide"><input name="restart" type="checkbox"> Quét lại từ đầu</label>' +
+    '<label class="research-check research-wide"><input name="auto_solve" type="checkbox"> AI tự động giải đề và điền đáp án.</label>' +
+    '<fieldset class="research-wide" data-import-solver hidden><legend>Tùy chọn giải đề</legend>' + solverOptionsHtml() +
+    '<p data-import-solver-provider></p><label class="research-check"><input name="solver_paid" type="checkbox" disabled>' +
+    ' Đồng ý dùng API AI có thể tính phí.</label></fieldset>' +
     '<div class="research-wide"><p>Để trống ô Đến trang để quét đến hết tệp. GPT đọc tối đa 3 trang mỗi lượt và tự thử nhóm nhỏ hơn khi kết quả bị thiếu. Bản dựng lưu từ ảnh gốc. Vùng chưa đọc được sẽ được đánh dấu để duyệt.</p>' +
     '<div class="research-actions">' + saveButton('Quét các trang đã chọn') + button('Nhập các câu đã chọn','import','disabled') +
     '</div></div></form><p data-original></p><div data-preview></div>',()=>{
@@ -197,6 +205,8 @@ export function bankAiPdf(root,store,exam,after) {
   const preview = node.querySelector('[data-preview]'), confirm = node.querySelector('[data-action=import]');
   const scan = form.querySelector('[type=submit]'), rights = form.elements.rights;
   const consent = node.querySelector('[data-scan-consent]');
+  const solverControls = node.querySelector('[data-import-solver]'), solverProvider = node.querySelector('[data-import-solver-provider]');
+  const autoSolve = form.elements.auto_solve, paid = form.elements.solver_paid;
   scan.disabled = true;
   void bankRequest('',undefined,request.signal).then(config=>{
     if (!node.open) return;
@@ -225,8 +235,50 @@ export function bankAiPdf(root,store,exam,after) {
     confirm.disabled = true;
     preview.replaceChildren();
   };
+  function paintSolverImport() {
+    solverControls.hidden = !autoSolve.checked;
+    const options = solverFormOptions(form);
+    const problem = solverError || (solverConfig && solverCapabilityError(solverConfig,'solve',options));
+    solverProvider.textContent = problem || (solverConfig ? solverProviderNotice(solverConfig,'solve',options)
+      : 'Đang kiểm tra cấu hình API AI…');
+    paid.disabled = locked || committing || !solverConfig || Boolean(problem);
+    const review = preview.querySelector('[data-scan-solver-review]');
+    if (!review) return;
+    review.hidden = !autoSolve.checked;
+    const approval = review.querySelector('input');
+    const eligible = [...preview.querySelectorAll('[data-scan-pick]:checked')]
+      .filter(control=>prepared?.solverEligible.has(Number(control.value))).length;
+    approval.disabled = locked || committing || !autoSolve.checked || !eligible;
+    review.querySelector('[data-eligible-count]').textContent = eligible + ' câu đã chọn đủ điều kiện đối chiếu để giải bằng AI.';
+  }
+  function checkSolverConfig() {
+    if (!autoSolve.checked || solverConfig || solverLoading) return;
+    solverError = '';
+    solverLoading = true;
+    void loadBankSolverCapabilities(request.signal).then(config=>{ solverConfig = config; },error=>{ solverError = error.message; })
+      .finally(()=>{
+        solverLoading = false;
+        if (node.open) paintSolverImport();
+      });
+  }
+  preview.addEventListener('change',({target})=>{
+    if (!target.matches('[data-scan-pick],[data-scan-all]')) return;
+    const approval = preview.querySelector('[data-scan-solver-review] input');
+    if (approval) approval.checked = false;
+    queueMicrotask(paintSolverImport);
+  });
   form.oninput = event=>{
     if (locked) return;
+    if (event.target === autoSolve || event.target.name.startsWith('solver_')) {
+      if (event.target!==paid) paid.checked = false;
+      if (event.target===autoSolve) {
+        const approval = preview.querySelector('[data-scan-solver-review] input');
+        if (approval) approval.checked = false;
+        checkSolverConfig();
+      }
+      paintSolverImport();
+      return;
+    }
     clear();
     if (event.target !== file) return;
     if (originalUrl) URL.revokeObjectURL(originalUrl);
@@ -241,6 +293,7 @@ export function bankAiPdf(root,store,exam,after) {
     for (const control of form.elements) control.disabled = value || committing;
     for (const control of preview.querySelectorAll('input,select')) control.disabled = value || committing;
     confirm.disabled = value || !preview.querySelector('[data-scan-pick]:checked');
+    paintSolverImport();
   }
   submit(node,async data=>{
     if (committing || !scanProvider) return;
@@ -270,16 +323,16 @@ export function bankAiPdf(root,store,exam,after) {
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<1 || end<start) {
         throw Error('Nhập khoảng trang hợp lệ.');
       }
-      const canvas = document.createElement('canvas'), warnings = [], questions = [], sharedGroups = [];
+      const canvas = document.createElement('canvas'), warnings = [], questions = [], sharedGroups = [], officialKeys = [];
       const rendered = new Map();
       const structured = scanLayout===3 && Boolean(opened.capture);
       const progressKey = 'research-pdf-scan-v3:' + getCurrentUser()?.uid;
-      const fingerprint = [opened.original.id,start,end,scanProvider,verifier].join(':');
+      const fingerprint = [2,opened.original.id,start,end,scanProvider,verifier].join(':');
       let batchSize = 3, resumePage, interruption, layout, textDraftCount = 0, cursor, passedVerifier;
       const checkpoint = next=>{
         if (!structured) return;
         try {
-          const serialized = JSON.stringify({fingerprint,next,questions,sharedGroups,warnings,textDraftCount,batchSize,passedVerifier});
+          const serialized = JSON.stringify({fingerprint,next,questions,sharedGroups,officialKeys,warnings,textDraftCount,batchSize,passedVerifier});
           if (serialized.length<900000) localStorage.setItem(progressKey,serialized);
         } catch {}
       };
@@ -290,6 +343,7 @@ export function bankAiPdf(root,store,exam,after) {
               Array.isArray(saved.questions) && saved.questions.length<=limits.questions) {
             questions.push(...saved.questions);
             sharedGroups.push(...saved.sharedGroups);
+            officialKeys.push(...saved.officialKeys);
             warnings.push(...saved.warnings);
             textDraftCount = saved.textDraftCount || 0;
             batchSize = saved.batchSize || 3;
@@ -364,6 +418,7 @@ export function bankAiPdf(root,store,exam,after) {
           });
           questions.push(...batchRows);
           sharedGroups.push(...(result.groups || []));
+          officialKeys.push(...(result.answer_key || []));
           checkpoint(through+1);
           if (last === end) break;
           for (const number of rendered.keys()) {
@@ -480,6 +535,19 @@ export function bankAiPdf(root,store,exam,after) {
         }
         const attachedFigures = list => (list || []).map(area=>crops.get([area.page,area.x,area.y,area.w,area.h].join('-'))?.id).filter(Boolean);
         const sourceName = original.name.slice(0,160);
+        const answerNumbers = new Map(), numberCounts = new Map(), answerConflicts = new Set();
+        const questionNumber = label => /^\d{1,4}$/.test(label) ? Number(label) : null;
+        for (const row of questions) {
+          const number = questionNumber(row.question_number);
+          numberCounts.set(number,(numberCounts.get(number) || 0)+1);
+        }
+        for (const entry of officialKeys) {
+          const number = questionNumber(entry.question_number);
+          if (number===null || !numberCounts.has(number) || hasBrokenPdfGlyph(entry.answer)) continue;
+          const pending = answerNumbers.get(number) || new Map();
+          pending.set(entry.answer,entry.region.page);
+          answerNumbers.set(number,pending);
+        }
         const payload = {
           ...(exam ? {} : {exam_sets:[{id:draftId,title,source_name:sourceName,attachments:[original.id]}]}),
           question_groups:groups.map(group=>{
@@ -489,30 +557,48 @@ export function bankAiPdf(root,store,exam,after) {
               shared_context:structured ? '' : group.text,question_latex:structured ? '' : group.latex,table_text:structured ? '' : group.table_text,
               ...content,attachments:[...new Set([...foreground,...attachedFigures(group.figures),pageAssets.get(group.source_page)?.id].filter(Boolean))]};
           }),
-          questions:questions.map(row=>{
+          questions:questions.map((row,index)=>{
             const {review_note,sourcePages,groupId,question_number,question_type,source_page,subject} = row;
             const rebuilt = structured ? buildPdfRecord(row,regionAssets,pageAssets,passedVerifier) : {
               question_text:row.question_text,question_latex:row.question_latex,options:row.options,
               table_text:row.table_text,shared_context:row.shared_context,scan_review:'pending',
             };
             const {foreground=[],...content} = rebuilt;
-            const correct_answer = typeof row.correct_answer==='string' ? row.correct_answer.trim() : '';
+            const number = questionNumber(question_number);
+            const fromKey = answerNumbers.get(number);
+            const direct = typeof row.correct_answer==='string' && (!structured || row.verification?.status==='verified') &&
+              !hasBrokenPdfGlyph(row.correct_answer) ? row.correct_answer.trim() : '';
+            const [answerFromKey,answerPage] = fromKey?.entries().next().value || [];
+            const conflict = fromKey && (numberCounts.get(number)!==1 || fromKey.size!==1 || (direct && direct!==answerFromKey));
+            if (conflict) answerConflicts.add(index+1);
+            const correct_answer = conflict ? '' : direct || answerFromKey || '';
+            const answerNote = conflict ? 'Số câu hoặc đáp án trong bảng đáp án PDF không khớp. Cần đối chiếu thủ công.' : '';
             return {...content,exam_id:draftId,source_name:sourceName,question_group_id:groupId,question_number,question_type,source_page,subject,
               source_url:exam?.source_url || '',attachments:[...new Set([
                 ...foreground,...attachedFigures(row.figures),...(sourcePages || []).map(number=>pageAssets.get(number).id),
               ])].slice(0,structured ? 127 : 24).concat(original.id),
-              correct_answer:correct_answer || null,answer_source:correct_answer ? providerLabel + ' chép từ ' + original.name : '',
-              verification_status:correct_answer ? 'reference' : 'unanswered',verification_notes:review_note,
+              correct_answer:correct_answer || null,official_answer:correct_answer || null,
+              answer_source:correct_answer ? providerLabel + ' chép từ ' + original.name + (answerPage ? ' · trang '+answerPage : '') : '',
+              verification_status:correct_answer ? 'reference' : 'unanswered',verification_notes:[review_note,answerNote].filter(Boolean).join(' '),
               research_status:'research'};
           }),
         };
         const visuals = [...pageAssets.values(),...crops.values(),...[...regionAssets.values()].filter(Boolean)];
         const resultRows = await store.prepareImport(payload,exam?.id,true,[original,...visuals]);
+        const solverEligible = new Set();
         if (structured) {
-          const shared = new Map(resultRows.groups.map(group=>[group.id,group]));
-          for (const {value} of resultRows.rows) {
-            if (value.extraction_status!=='extracted') continue;
-            try { await validateQuestionMath(value,shared.get(value.question_group_id)); }
+          const groupsById = new Map(resultRows.groups.map(group=>[group.id,group]));
+          for (const {line,value} of resultRows.rows) {
+            if (value.extraction_status!=='extracted' || answerConflicts.has(line) || !Object.hasOwn(questionTypes,value.question_type)) continue;
+            const shared = groupsById.get(value.question_group_id);
+            try {
+              await validateQuestionMath(value,shared);
+              const sharedVerified = !shared || (shared.extraction_status==='extracted' &&
+                shared.extraction_verification?.status==='verified' && shared.content_blocks?.some(block=>block.type!=='line_break') &&
+                !shared.warnings?.length);
+              if (sharedVerified && value.extraction_verification?.status==='verified' && !value.warnings?.length &&
+                  !value.official_answer && !value.correct_answer && reviewablePdfStructure(value)) solverEligible.add(line);
+            }
             catch {
               value.extraction_status = 'needs_review';
               value.verification_notes = 'Công thức chưa qua kiểm tra KaTeX.';
@@ -522,7 +608,7 @@ export function bankAiPdf(root,store,exam,after) {
         }
         if (!node.open) return;
         disposePreview?.();
-        prepared = {...resultRows,resumePage,operationId:crypto.randomUUID(),progressKey:structured ? progressKey : null};
+        prepared = {...resultRows,resumePage,solverEligible,operationId:crypto.randomUUID(),progressKey:structured ? progressKey : null};
         const retryQuestion = structured ? async line=>{
           if (locked) return;
           const value = prepared.rows.find(row=>row.line===line)?.value;
@@ -561,7 +647,11 @@ export function bankAiPdf(root,store,exam,after) {
           } finally { setLocked(false); }
         } : undefined;
         disposePreview = renderScanReview(preview,prepared.rows,prepared.groups,visuals,
-          [...new Set(warnings),...prepared.invalid.map(row=>'Câu ' + row.line + ' · ' + row.message)],confirm,retryQuestion);
+          [...new Set(warnings),...[...answerConflicts].map(line=>'Câu ' + questions[line-1].question_number + ' · Cần đối chiếu bảng đáp án trong PDF.'),
+            ...prepared.invalid.map(row=>'Câu ' + row.line + ' · ' + row.message)],confirm,retryQuestion);
+        preview.querySelector('h3').insertAdjacentHTML('afterend','<section data-scan-solver-review hidden>' +
+          '<p data-eligible-count></p><label class="research-check"><input type="checkbox"> ' +
+          'Tôi đã đối chiếu nội dung, phương án, công thức và hình của các câu đủ điều kiện đã chọn với đề gốc.</label></section>');
         if (previousSelection) {
           for (const control of preview.querySelectorAll('[data-scan-pick]')) {
             const row = prepared.rows.find(item=>item.line===Number(control.value))?.value;
@@ -573,6 +663,7 @@ export function bankAiPdf(root,store,exam,after) {
             filter.dispatchEvent(new Event('change',{bubbles:true}));
           }
         }
+        paintSolverImport();
         const verified = prepared.rows.filter(({value})=>value.extraction_verification?.status==='verified' && value.extraction_status==='extracted').length;
         const remaining = prepared.rows.filter(({value})=>value.extraction_status==='needs_review').length;
         const reviewMessage = structured && prepared.rows.length
@@ -591,7 +682,11 @@ export function bankAiPdf(root,store,exam,after) {
   confirm.onclick = async ()=>{
     if (locked || !prepared) return;
     const picked = new Set([...preview.querySelectorAll('[data-scan-pick]:checked')].map(control=>Number(control.value)));
-    const rows = prepared.rows.filter(row=>picked.has(row.line));
+    const solverOptions = solverFormOptions(form);
+    const approved = Boolean(autoSolve.checked && paid.checked && solverConfig && !solverCapabilityError(solverConfig,'solve',solverOptions) &&
+      preview.querySelector('[data-scan-solver-review] input')?.checked);
+    const rows = prepared.rows.filter(row=>picked.has(row.line)).map(row=>approved && prepared.solverEligible.has(row.line)
+      ? {...row,value:{...row.value,scan_review:'approved',math_validated:true}} : row);
     if (!rows.length) { status(notice,'Chọn ít nhất một câu để nhập.',true); return; }
     setLocked(true);
     status(notice,'Đang nhập các câu đã chọn…');
@@ -606,15 +701,27 @@ export function bankAiPdf(root,store,exam,after) {
       }
       committing = true;
       const groupIds = new Set(rows.map(({value})=>value.question_group_id));
-      await store.commitImport({...prepared,rows,groups:prepared.groups.filter(group=>groupIds.has(group.id)),...(exam ? {assets:prepared.assets.filter(asset=>asset.id!==original.id)} : {})},(count,total)=>{
+      const savedIds = await store.commitImport({...prepared,rows,groups:prepared.groups.filter(group=>groupIds.has(group.id)),...(exam ? {assets:prepared.assets.filter(asset=>asset.id!==original.id)} : {})},(count,total)=>{
         status(notice,'Đã lưu ' + count + '/' + total + ' câu…');
       });
       if (prepared.progressKey) {
         try { localStorage.removeItem(prepared.progressKey); } catch {}
       }
+      const startSolver = node.open;
       node.close();
-      await after(exam?.id || prepared.exams[0].id,'Đã nhập ' + rows.length + ' câu từ ' + (/\.docx$/i.test(original.name) ? 'Word.' : 'PDF.') +
-        (prepared.resumePage ? ' Mở lại quét tài liệu trong bộ đề này và bắt đầu từ trang ' + prepared.resumePage + '.' : ''));
+      const examId = exam?.id || prepared.exams[0].id;
+      const solverIds = savedIds.filter((_,index)=>rows[index].value.scan_review==='approved');
+      try {
+        await after(examId,'Đã nhập ' + rows.length + ' câu từ ' + (/\.docx$/i.test(original.name) ? 'Word.' : 'PDF.') +
+          (autoSolve.checked && !solverIds.length ? ' AI giải đề yêu cầu câu chưa có đáp án, bản dựng đã duyệt và đồng ý chi phí.' : '') +
+          (prepared.resumePage ? ' Mở lại quét tài liệu trong bộ đề này và bắt đầu từ trang ' + prepared.resumePage + '.' : ''));
+      } finally {
+        if (startSolver && solverIds.length && root.isConnected) {
+          openBankSolver(root,{examId,title:exam?.title || prepared.exams[0].title,questionIds:solverIds,
+            options:solverOptions,authorized:true,confirmedConfig:solverConfig,getQuestion:id=>store.get('questions',id),
+            after:message=>afterSolve(examId,message)});
+        }
+      }
     } catch (error) { status(notice,error.message,true); }
     finally { setLocked(false); }
   };

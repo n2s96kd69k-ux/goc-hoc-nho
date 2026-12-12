@@ -1,14 +1,16 @@
-import {hasBrokenPdfGlyph} from './pdf-content.mjs?v=research-pdf-engine';
+import {hasBrokenPdfGlyph} from './pdf-content.mjs?v=research-bank-management';
 import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
-import {duplicates, filters, levels, splits, taxonomy, verification} from './model.mjs?v=research-pdf-engine';
-import {researchStore} from './store.js?v=research-pdf-engine';
-import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-pdf-engine';
-import {jsonImport, pdfImport} from './import-ui.js?v=research-pdf-engine';
-import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-pdf-engine';
-import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js?v=research-pdf-engine';
+import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verification} from './model.mjs?v=research-bank-management';
+import {researchStore} from './store.js?v=research-bank-management';
+import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-bank-management';
+import {jsonImport, pdfImport} from './import-ui.js?v=research-bank-management';
+import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-bank-management';
+import {block, button, dialog, field, renderMixedMath, saveButton, saveJson, status, submit, values} from './ui.js?v=research-bank-management';
+import {renderQuestionContent} from './content-render.js?v=pdf-rebuild';
 import {researchIcon,researchMetrics} from './layouts.js';
+import {hasBankSolverCheckpoint,openBankSolver} from './solver-ui.js?v=research-bank-solver';
 
 const researchSteps = [
   {id:'bank', step:'Bước 1', label:'Kho dữ liệu đề thi', icon:'book'},
@@ -23,8 +25,17 @@ const statsLabels = {
 const filterOptions = {difficulty:levels, verification_status:verification, research_status:splits, media:{yes:'Có',no:'Không'},duplicate_status:duplicates};
 const mainStats = ['exams','questions','withAnswer','verified'];
 const amount = new Intl.NumberFormat('vi-VN');
+const eligibleSource = row => !row.deleted && !row.deleted_at && row.scan_review !== 'pending' && row.math_validated !== false &&
+  (!row.extraction_version || row.scan_review === 'approved') && (!row.extraction_status || row.extraction_status === 'extracted') &&
+  ![row.question_text,row.question_latex,row.shared_context,row.table_text,...Object.values(row.options || {})].some(hasBrokenPdfGlyph);
+const needsAnswer = row => eligibleSource(row) && !row.correct_answer && !row.official_answer &&
+  !['solved','verified','disputed','needs_review'].includes(row.solving_status);
 const actions = (...children) => '<div class="research-actions">' + children.join('') + '</div>';
 const attribute = key => ' data-id="' + esc(key) + '"';
+function retry(target, message, action) {
+  target.innerHTML = '<p></p>' + button('Thử lại',action);
+  status(target.querySelector('p'),message,true);
+}
 const pagination = (prefix, index, next) => !index && !next ? '' : '<div class="research-pagination">' + actions(
   button('Trang trước',prefix+'-prev',index ? '' : 'disabled'),
   '<span>Trang ' + (index+1) + '</span>',
@@ -72,8 +83,11 @@ export function mountResearch(root, alive, standalone = false) {
   const notice = root.querySelector('.research-status');
   let section = 'bank', sectionTicket = 0, exam = null, examPage = pager(), questionPage = pager(), deletedExams = false, deletedQuestions = false;
   let examRows = [], questionRows = [], filter = {};
-  let examTicket = 0, questionTicket = 0, statsTicket = 0, chooseTicket = 0;
+  let examKey = '', examError = '', examCount = null;
+  let examTicket = 0, questionTicket = 0, statsTicket = 0, chooseTicket = 0, countTicket = 0, selectionTicket = 0;
+  let selectionBusy = false, allSelected = false;
   const selected = new Map();
+  const examFilters = new Map();
   const pendingCopies = new Map();
   const valid = () => alive() && root.isConnected && root.contains(content);
   const rendered = () => valid() && section === 'bank';
@@ -93,17 +107,25 @@ export function mountResearch(root, alive, standalone = false) {
           button('Thùng rác bộ đề','exam-trash','aria-pressed="false"')) + '</footer></section>' +
       '<section class="research-panel research-bank-questions"><header class="research-bank-section"><h2>' +
         researchIcon('layers') + 'Câu hỏi</h2>' + button('Thùng rác câu hỏi','question-trash','aria-pressed="false"') +
-      '</header><div data-exam-details></div>' +
+      '</header><div data-exam-details aria-live="polite"></div><div data-question-work>' +
       '<form class="research-filters"><div class="research-search-row">' +
         field('search','Tìm theo từ khóa',filter.search,{type:'search',max:160}) +
         saveButton('Tìm và lọc') + button('Xóa bộ lọc','reset') + '</div>' +
       '<details><summary>Bộ lọc</summary><div class="research-form">' +
       Object.entries(filters).map(([key,label]) => field(key,label,filter[key],{options:filterOptions[key]})).join('') +
       '</div></details></form>' +
-      '<div class="research-selection" data-selection hidden><p data-picked role="status" aria-atomic="true"></p>' +
-        actions(button('Nghiên cứu các câu đã chọn','research-selected'),button('Xuất câu đã chọn','export'),
-          button('Phân loại câu đã chọn','bulk')) + '</div>' +
-      '<div data-questions aria-live="polite"></div></section></div>';
+      '<div class="research-selection" data-selection hidden>' +
+        '<div data-exam-bulk><label class="research-check"><input type="checkbox" data-pick-page>' +
+          '<span>Chọn tất cả câu trên trang này</span></label>' +
+        '<label class="research-check"><input type="checkbox" data-pick-all>' +
+          '<span>Chọn tất cả câu hỏi trong bộ đề</span></label></div>' +
+        '<p data-picked role="status" aria-atomic="true"></p>' +
+        actions(button('Bỏ chọn tất cả','clear-picked'),button('Xóa các câu đã chọn','delete-picked','','danger'),
+          button('Xóa tất cả câu hỏi trong bộ đề','delete-all','','danger'),button('Khôi phục các câu đã chọn','restore-picked'),
+          button('AI giải các câu đã chọn','solve-picked'),button('AI giải toàn bộ câu chưa có đáp án','solve-all')) +
+        '<div data-active-selection>' + actions(button('Nghiên cứu các câu đã chọn','research-selected'),
+          button('Xuất câu đã chọn','export'),button('Phân loại câu đã chọn','bulk')) + '</div></div>' +
+      '<div data-questions aria-live="polite"></div></div></section></div>';
     const form = content.querySelector('form');
     form.onsubmit = event => {
       event.preventDefault();
@@ -115,7 +137,8 @@ export function mountResearch(root, alive, standalone = false) {
     breakdown.ontoggle = () => { if (breakdown.open && !breakdown.dataset.loaded) { breakdown.dataset.loaded = 'true'; void paintBreakdowns(); } };
     paintExam();
     paintSelected();
-    void refresh();
+    if (examKey && !exam && !examError) void choose(examKey);
+    else void refresh();
   }
 
   async function dashboard() {
@@ -169,35 +192,114 @@ export function mountResearch(root, alive, standalone = false) {
       examRows = result.rows;
       tab.next = result.cursor;
       target.innerHTML = (examRows.length ? '<ul class="research-list">' + examRows.map(row =>
-        '<li' + (row.id===exam?.id ? ' class="research-exam-current"' : '') + '><div><strong>' + esc(row.title) + '</strong><small>' +
+        '<li' + (row.id===examKey ? ' class="research-exam-current"' : '') + '><div><strong>' + esc(row.title) + '</strong><small>' +
         esc([row.exam_type,row.exam_year,row.source_name,row.archived && 'Đã lưu trữ'].filter(Boolean).join(' · ')) +
         '</small></div>' + (deletedExams ? button('Khôi phục bộ đề','restore-exam',attribute(row.id))
-          : button('Mở bộ đề','pick-exam',attribute(row.id) + (row.id===exam?.id ? ' aria-current="true"' : ''))) + '</li>').join('') + '</ul>'
+          : button('Mở bộ đề','pick-exam',attribute(row.id) + (row.id===examKey ? ' aria-current="true"' : ''))) + '</li>').join('') + '</ul>'
         : '<p class="research-empty">' + (deletedExams ? 'Thùng rác bộ đề đang trống.' : 'Chưa có bộ đề.') + '</p>') +
         pagination('exam',tab.index,tab.next);
       content.querySelector('[data-action="exam-trash"]').setAttribute('aria-pressed',String(deletedExams));
-    } catch (error) { if (rendered() && request === examTicket) status(target,error.message,true); }
+    } catch (error) {
+      if (rendered() && request === examTicket) retry(target,error.message || 'Không tải được danh sách bộ đề.','retry-exams');
+    }
+  }
+  function markExam() {
+    content.querySelectorAll('[data-action="pick-exam"]').forEach(control => {
+      const current = control.dataset.id === examKey;
+      control.closest('li').classList.toggle('research-exam-current',current);
+      if (current) control.setAttribute('aria-current','true');
+      else control.removeAttribute('aria-current');
+    });
   }
   function paintExam() {
     const node = content.querySelector('[data-exam-details]');
     if (!node) return;
+    const waiting = Boolean(examKey && !exam);
+    content.querySelector('[data-question-work]').hidden = waiting;
+    content.querySelector('[data-action="question-trash"]').disabled = waiting;
+    node.setAttribute('aria-busy',String(waiting && !examError));
+    if (waiting) {
+      if (examError) {
+        retry(node,examError,'retry-open');
+        node.insertAdjacentHTML('beforeend',button('Xem mọi bộ đề','all-exams','','quiet'));
+      } else node.textContent = 'Đang mở bộ đề…';
+      return;
+    }
+    const attached = Array.isArray(exam?.attachments) ? exam.attachments : [];
+    const sourceUrl = /^https?:[/][/]/i.test(exam?.source_url || '') ? exam.source_url : '';
     node.innerHTML = exam ? '<div class="research-exam"><div class="research-exam-heading"><h3>' + esc(exam.title) + '</h3>' +
       button('Xem mọi bộ đề','all-exams','','quiet') + '</div>' +
+      '<div data-exam-count aria-live="polite">' + (examCount === null ? 'Đang đếm câu hỏi…' : amount.format(examCount) + ' câu hỏi') + '</div>' +
       (exam.notes ? '<p class="research-text">' + esc(exam.notes) + '</p>' : '') +
-      '<div data-original class="research-attachments"></div>' +
-      actions(button('Thêm câu hỏi','add-question','','primary'),button('Nhập PDF','pdf'),button('Nhóm dữ kiện','groups')) +
+      (attached.length || sourceUrl ? '<div><strong>Tài liệu nguồn</strong>' +
+        (sourceUrl ? ' <a href="' + esc(sourceUrl) + '" target="_blank" rel="noopener noreferrer">Mở liên kết nguồn</a>' : '') +
+        '<div data-original class="research-attachments"></div></div>' : '<p>Chưa có tệp PDF nguồn.</p>') +
+      actions(button('Thêm câu hỏi','add-question','','primary'),button('Nhập PDF','pdf'),button('Nhóm dữ kiện','groups'),
+        button('Tiếp tục giải đề bằng AI','solve-resume',hasBankSolverCheckpoint(exam.id) ? '' : 'hidden')) +
       '<details class="research-exam-options"><summary>Quản lý bộ đề</summary>' +
       actions(button('Sửa bộ đề','edit-exam'),button('Sao chép bộ đề','copy'),button('Xuất bộ đề','export-exam'),
         button(exam.archived?'Bỏ lưu trữ':'Lưu trữ','archive'),button('Lịch sử bộ đề','exam-history'),
         button('Xóa bộ đề','delete-exam','','danger')) + '</details></div>'
       : '';
-    if (exam?.attachments.length) showAssets(store,node.querySelector('[data-original]'),exam.attachments);
+    if (attached.length) void showAssets(store,node.querySelector('[data-original]'),attached);
+  }
+  async function countQuestions() {
+    const target = content.querySelector('[data-exam-count]');
+    if (!target || !exam) return;
+    const key = exam.id, request = ++countTicket;
+    target.textContent = 'Đang đếm câu hỏi…';
+    try {
+      const count = await store.countExamQuestions(key);
+      if (!rendered() || !target.isConnected || request !== countTicket || exam?.id !== key) return;
+      examCount = count;
+      target.textContent = amount.format(count) + ' câu hỏi';
+      paintSelected();
+    } catch (error) {
+      if (rendered() && target.isConnected && request === countTicket && exam?.id === key) {
+        retry(target,error.message || 'Không đếm được câu hỏi.','retry-count');
+      }
+    }
+  }
+
+  function bindQuestionDetails(target, rows) {
+    const groups = new Map();
+    for (const [index,details] of target.querySelectorAll('[data-inline-question]').entries()) {
+      const row = rows[index];
+      const body = details.querySelector('div');
+      details.ontoggle = async () => {
+        if (!details.open || details.dataset.loaded) return;
+        details.dataset.loaded = 'true';
+        status(body,'Đang tải nội dung câu hỏi…');
+        try {
+          const groupId = row.question_group_id;
+          if (groupId && !groups.has(groupId)) groups.set(groupId,store.get('question_groups',groupId));
+          const shared = groupId ? await groups.get(groupId) : null;
+          if (!body.isConnected) return;
+          body.removeAttribute('role');
+          body.innerHTML = '<div data-content></div>' + block('Đáp án',row.correct_answer) +
+            block('Lời giải',row.explanation || row.reference_solution) + block('Giải nhanh',row.quick_solution);
+          await Promise.all([
+            renderQuestionContent(body.querySelector('[data-content]'),row,{shared,loadAsset:key => store.loadAsset(key)}),
+            ...Array.from(body.querySelectorAll('.research-text'),node=>renderMixedMath(node)),
+          ]);
+        } catch (error) {
+          groups.delete(row.question_group_id);
+          delete details.dataset.loaded;
+          status(body,error.message || 'Không tải được nội dung câu hỏi.',true);
+        }
+      };
+    }
   }
 
   async function questions() {
+    if (examKey && !exam) return;
     const target = content.querySelector('[data-questions]');
     const tab = questionPage, request = ++questionTicket;
+    questionRows = [];
+    paintSelected();
+    target.setAttribute('aria-busy','true');
     target.textContent = 'Đang tải câu hỏi…';
+    content.querySelector('[data-action="question-trash"]').setAttribute('aria-pressed',String(deletedQuestions));
     try {
       const result = await store.listQuestions({...filter,exam_id:exam?.id},tab.cursor[tab.index],deletedQuestions);
       if (!rendered() || request !== questionTicket) return;
@@ -208,51 +310,216 @@ export function mountResearch(root, alive, standalone = false) {
         const preview = !hasBrokenPdfGlyph(lead) ? String(lead || '').split(/\\(?:[([]|[a-zA-Z])|\$\$/u)[0].trim() : '';
         const title = esc((row.question_number ? 'Câu '+row.question_number+' · ' : '') +
           (preview || 'Xem nội dung câu hỏi').slice(0,180));
-        const meta = [row.subject,row.subtopic,verification[row.verification_status],duplicates[row.duplicate_status],splits[row.research_status]].filter(Boolean);
-        return '<li><div class="research-question-main">' + (deletedQuestions ? '<strong>' + title + '</strong>' :
+        const aiStatus = row.scan_review === 'pending' ? 'Cần kiểm duyệt' : solvingLabels[row.solving_status];
+        const meta = [...new Set([row.subject,row.subtopic,row.extraction_status === 'extracted' && 'Đã trích xuất',
+          row.official_answer && 'Có đáp án chính thức',aiStatus,verification[row.verification_status],
+          duplicates[row.duplicate_status],splits[row.research_status]].filter(Boolean))];
+        return '<li><div class="research-question-main">' + (deletedQuestions && !exam ? '<strong>' + title + '</strong>' :
           '<label class="research-check"><input type="checkbox" data-pick="' + esc(row.id) + '"' +
           (selected.has(row.id) ? ' checked' : '') + '><strong>' + title + '</strong></label>') +
           (meta.length ? '<div class="research-tags">' + meta.map(label=>'<small>'+esc(label)+'</small>').join('') + '</div>' : '') +
+          '<details data-inline-question><summary>Nội dung và đáp án</summary><div></div></details>' +
           '</div>' + actions(button('Xem câu','view',attribute(row.id)),button('Lịch sử','history',attribute(row.id),'quiet'),
           ...(deletedQuestions ? [button('Khôi phục','restore',attribute(row.id))] : [
+            needsAnswer(row) ? button('AI giải câu này','solve-one',attribute(row.id)) : '',
+            eligibleSource(row) && (row.ai_answer || row.correct_answer || row.solving_status === 'disputed') ?
+              button('Kiểm chứng lại đáp án','solve-verify',attribute(row.id)) : '',
+            eligibleSource(row) && (row.ai_answer || row.correct_answer) ?
+              button('Tạo lại lời giải','solve-regenerate',attribute(row.id)) : '',
             button('Sửa','edit',attribute(row.id),'quiet'),button('Xóa','delete',attribute(row.id),'danger'),
           ])) + '</li>';
       }).join('') + '</ul>' :
         '<p class="research-empty">' + (tab.next ? 'Không có kết quả khớp trên trang này. Xem trang sau để tiếp tục.' :
           deletedQuestions ? 'Thùng rác câu hỏi đang trống.' : 'Không có câu hỏi phù hợp.') + '</p>') +
         pagination('question',tab.index,tab.next);
-      content.querySelector('[data-action="question-trash"]').setAttribute('aria-pressed',String(deletedQuestions));
-    } catch (error) { if (rendered() && request === questionTicket) status(target,error.message,true); }
+      bindQuestionDetails(target,questionRows);
+      paintSelected();
+    } catch (error) {
+      if (rendered() && request === questionTicket) retry(target,error.message || 'Không tải được danh sách câu hỏi.','retry-questions');
+    } finally {
+      if (rendered() && request === questionTicket) target.setAttribute('aria-busy','false');
+    }
   }
   function paintSelected() {
     const bar = content.querySelector('[data-selection]');
     if (!bar) return;
-    bar.hidden = selected.size === 0;
-    bar.querySelector('[data-picked]').textContent = 'Đã chọn ' + selected.size + ' câu.';
+    const hasExam = Boolean(exam), hasSelection = selected.size > 0;
+    const hasQuestions = examCount !== 0 || deletedQuestions;
+    bar.hidden = (!hasExam && !hasSelection) || Boolean(examKey && !exam);
+    bar.setAttribute('aria-busy',String(selectionBusy));
+    bar.querySelector('[data-picked]').textContent = selectionBusy ? 'Đang chọn câu hỏi…' : 'Đã chọn ' + amount.format(selected.size) + ' câu.';
+    bar.querySelector('[data-exam-bulk]').hidden = !hasExam;
+    const selectAll = bar.querySelector('[data-pick-all]');
+    selectAll.disabled = selectionBusy || !hasQuestions;
+    selectAll.checked = selectionBusy || hasSelection && (allSelected || !deletedQuestions && selected.size === examCount);
+    selectAll.indeterminate = hasSelection && !selectAll.checked;
+    const pickPage = bar.querySelector('[data-pick-page]');
+    const pickedOnPage = questionRows.filter(row => selected.has(row.id)).length;
+    pickPage.disabled = selectionBusy || !questionRows.length;
+    pickPage.checked = questionRows.length > 0 && pickedOnPage === questionRows.length;
+    pickPage.indeterminate = pickedOnPage > 0 && !pickPage.checked;
+    bar.querySelector('[data-active-selection]').hidden = deletedQuestions || !hasSelection;
+    for (const [action,visible,enabled] of [
+      ['clear-picked',true,hasSelection],
+      ['delete-picked',hasExam && !deletedQuestions,hasSelection],
+      ['delete-all',hasExam && !deletedQuestions,hasQuestions],
+      ['restore-picked',hasExam && deletedQuestions,hasSelection],
+      ['solve-picked',hasExam && !deletedQuestions,hasSelection],
+      ['solve-all',hasExam && !deletedQuestions,hasQuestions],
+    ]) {
+      const control = bar.querySelector('[data-action="' + action + '"]');
+      control.hidden = !visible;
+      control.disabled = selectionBusy || !enabled;
+    }
+    content.querySelectorAll('[data-pick]').forEach(control => {
+      control.checked = selected.has(control.dataset.pick);
+      control.disabled = selectionBusy;
+    });
+  }
+  function clearSelection() {
+    selectionTicket++;
+    selectionBusy = false;
+    allSelected = false;
+    selected.clear();
+    paintSelected();
+  }
+  async function selectExamQuestions(checked) {
+    if (!checked) return clearSelection();
+    if (!exam) return;
+    const request = ++selectionTicket;
+    selectionBusy = true;
+    paintSelected();
+    try {
+      const rows = await store.listExamQuestions(exam.id,deletedQuestions);
+      if (!rendered() || request !== selectionTicket) return;
+      selected.clear();
+      for (const row of rows) selected.set(row.id,row);
+      allSelected = rows.length > 0;
+    } catch (error) {
+      if (rendered() && request === selectionTicket) show(error.message,true);
+    } finally {
+      if (request === selectionTicket) {
+        selectionBusy = false;
+        paintSelected();
+      }
+    }
   }
   async function refresh(message) {
     if (!rendered()) return;
     if (message) show(message);
-    await Promise.all([dashboard(),exams(),questions()]);
+    await Promise.all([dashboard(),exams(),questions(),countQuestions()]);
     if (content.querySelector('.research-breakdown[open]')) await paintBreakdowns();
   }
-  async function choose(key, message) {
-    const ticket = ++chooseTicket;
-    const next = key ? await store.get('exam_sets',key) : null;
-    if (!rendered() || ticket !== chooseTicket) return;
-    exam = next?.deleted_at ? null : next;
+  async function choose(key = '', message, opening = false) {
+    if (!rendered()) return;
+    key ||= '';
+    const request = ++chooseTicket;
+    questionTicket++;
+    if (key !== examKey) {
+      examFilters.set(examKey,filter);
+      filter = examFilters.get(key) || {};
+      for (const input of content.querySelector('.research-filters').elements) {
+        if (input.name) input.value = filter[input.name] || '';
+      }
+      deletedQuestions = false;
+      clearSelection();
+    } else if (opening && deletedQuestions) {
+      deletedQuestions = false;
+      clearSelection();
+    }
+    examKey = key;
+    exam = null;
+    examError = '';
+    examCount = null;
     questionPage = pager();
+    markExam();
     paintExam();
-    await refresh(message);
+    paintSelected();
+    if (opening) show('');
+    if (key) {
+      try {
+        const next = await store.get('exam_sets',key);
+        if (!rendered() || request !== chooseTicket) return;
+        if (!next || next.deleted || next.deleted_at) throw Error('Bộ đề không còn trong kho đang hoạt động.');
+        exam = next;
+      } catch (error) {
+        if (!rendered() || request !== chooseTicket) return;
+        examError = error.message || 'Không mở được bộ đề.';
+      }
+      paintExam();
+      paintSelected();
+      if (examError) return;
+    }
+    if (opening) {
+      if (key && content.clientWidth < 760) content.querySelector('[data-exam-details]').scrollIntoView({block:'start'});
+      await Promise.all([questions(),countQuestions()]);
+    } else await refresh(message);
   }
   async function update(message) {
-    selected.clear();
-    paintSelected();
-    await choose(exam?.id,message);
+    clearSelection();
+    await choose(examKey,message);
   }
   function confirm(title, message, handler) {
     const modal = dialog(dialogs,title,'<p>' + esc(message) + '</p><form>' + saveButton('Xác nhận') + '</form>');
     submit(modal,async () => { await handler(); modal.close(); });
+  }
+
+  async function parentExam(row) {
+    const parent = exam?.id === row.exam_id ? exam : await store.get('exam_sets',row.exam_id);
+    if (!parent || parent.deleted_at || parent.deleted) throw Error('Hãy khôi phục bộ đề trước khi thao tác với câu hỏi.');
+    return parent;
+  }
+  async function refreshTrash(message) {
+    clearSelection();
+    questionPage = pager();
+    await refresh(message);
+  }
+  function confirmTrash(parent, rows, deleted) {
+    if (!rows.length) throw Error(deleted ? 'Không có câu hỏi để xóa.' : 'Chọn câu hỏi cần khôi phục.');
+    const total = amount.format(rows.length);
+    const title = deleted ? 'Xóa câu hỏi' : 'Khôi phục câu hỏi';
+    const message = deleted ? 'Chuyển ' + total + ' câu hỏi của bộ đề “' + parent.title + '” vào thùng rác?' :
+      'Khôi phục ' + total + ' câu hỏi của bộ đề “' + parent.title + '”?';
+    const modal = dialog(dialogs,title,'<p>' + esc(message) + '</p><p data-trash-progress role="status"></p><form>' +
+      '<button type="submit" class="btn ' + (deleted ? 'btn-danger' : 'btn-primary') + '">Xác nhận</button></form>');
+    const operationId = crypto.randomUUID();
+    const close = modal.querySelector('[data-action="close"]');
+    const progress = modal.querySelector('[data-trash-progress]');
+    modal.addEventListener('cancel',event => { if (close.disabled) event.preventDefault(); });
+    submit(modal,async () => {
+      let confirmed = 0;
+      close.disabled = true;
+      try {
+        await store.changeQuestionTrash(parent.id,rows,deleted,{operationId,onProgress:(saved,count)=>{
+          confirmed = saved;
+          progress.textContent = 'Đã xử lý ' + amount.format(saved) + '/' + amount.format(count) + ' câu.';
+        }});
+        modal.close();
+        await refreshTrash(deleted ? 'Đã chuyển ' + total + ' câu hỏi vào thùng rác.' : 'Đã khôi phục ' + total + ' câu hỏi.');
+      } catch (error) {
+        if (confirmed) await refreshTrash();
+        throw error;
+      } finally { close.disabled = false; }
+    });
+  }
+  const refreshSolver = (examId,message) => {
+    if (rendered() && (!examKey || examKey === examId)) {
+      const resume = content.querySelector('[data-action="solve-resume"]');
+      if (resume) resume.hidden = !hasBankSolverCheckpoint(examId);
+      return refresh(message);
+    }
+  };
+  function launchSolver(parent, rows, mode) {
+    if (!rendered() || !parent) return;
+    let questionIds;
+    if (rows) {
+      questionIds = rows.filter(row => row.exam_id === parent.id && (mode === 'solve' ? needsAnswer(row) : eligibleSource(row))).map(row => row.id);
+      if (!questionIds.length) throw Error('Không có câu hỏi đủ điều kiện cho thao tác AI này.');
+    }
+    return openBankSolver(dialogs,{
+      examId:parent.id,title:parent.title,questionIds,mode,
+      getQuestion:key => store.get('questions',key),after:message => refreshSolver(parent.id,message),
+    });
   }
 
   function collectionDialog(kind) {
@@ -324,10 +591,14 @@ export function mountResearch(root, alive, standalone = false) {
   const handlers = {
     'new-exam':() => editExam(dialogs,store,null,choose),
     'edit-exam':() => editExam(dialogs,store,exam,choose),
-    'pick-exam':(_,key) => choose(key),
-    'all-exams':() => choose(null),
+    'pick-exam':(_,key) => choose(key,undefined,true),
+    'all-exams':() => choose('',undefined,true),
+    'retry-open':() => choose(examKey,undefined,true),
+    'retry-exams':exams,
+    'retry-questions':questions,
+    'retry-count':countQuestions,
     'exam-trash':() => { deletedExams = !deletedExams; examPage = pager(); return exams(); },
-    'question-trash':() => { deletedQuestions = !deletedQuestions; questionPage = pager(); return questions(); },
+    'question-trash':() => { deletedQuestions = !deletedQuestions; clearSelection(); questionPage = pager(); return questions(); },
     'exam-prev':() => { turn(examPage,false); return exams(); },
     'exam-next':() => { turn(examPage,true); return exams(); },
     'question-prev':() => { turn(questionPage,false); return questions(); },
@@ -337,7 +608,7 @@ export function mountResearch(root, alive, standalone = false) {
     'groups':() => collectionDialog('groups'),
     'json':() => jsonImport(dialogs,store,exam,choose),
     'gpt-search':() => bankAiSearch(dialogs,source=>editExam(dialogs,store,null,choose,source)),
-    'gpt-pdf':() => bankAiPdf(dialogs,store,exam,choose),
+    'gpt-pdf':() => bankAiPdf(dialogs,store,exam,choose,refreshSolver),
     'pdf':() => pdfImport(dialogs,store,exam,update),
     'add-question':() => editQuestion(dialogs,store,exam,null,update),
     'view':row => viewQuestion(dialogs,store,row),
@@ -349,14 +620,32 @@ export function mountResearch(root, alive, standalone = false) {
     },
     'history':row => versionHistory(dialogs,store,'questions',row),
     'exam-history':() => versionHistory(dialogs,store,'exam_sets',exam),
-    'delete':row => confirm('Xóa câu hỏi','Bạn có thể khôi phục câu hỏi từ thùng rác.',async () => {
-      await store.saveQuestions([{id:row.id,version:row.version,value:row,deleted:true}]);
-      await update('Đã chuyển câu hỏi vào thùng rác.');
-    }),
-    'restore':async row => {
-      await store.saveQuestions([{id:row.id,version:row.version,value:row}]);
-      await update('Đã khôi phục câu hỏi.');
+    'clear-picked':clearSelection,
+    'delete':async row => {
+      const parent = await parentExam(row);
+      if (rendered()) confirmTrash(parent,[row],true);
     },
+    'delete-picked':() => confirmTrash(exam,[...selected.values()],true),
+    'delete-all':async () => {
+      const parent = exam;
+      const rows = await store.listExamQuestions(parent.id);
+      if (rendered() && exam?.id === parent.id && !deletedQuestions) confirmTrash(parent,rows,true);
+    },
+    'restore-picked':() => confirmTrash(exam,[...selected.values()],false),
+    'restore':async row => {
+      await store.changeQuestionTrash(row.exam_id,[row],false);
+      await refreshTrash('Đã khôi phục câu hỏi.');
+    },
+    'solve-one':async row => launchSolver(await parentExam(row),[row],'solve'),
+    'solve-verify':async row => launchSolver(await parentExam(row),[row],'verify'),
+    'solve-regenerate':async row => launchSolver(await parentExam(row),[row],'regenerate'),
+    'solve-picked':() => launchSolver(exam,[...selected.values()],'solve'),
+    'solve-all':async () => {
+      const parent = exam;
+      const rows = await store.listExamQuestions(parent.id);
+      if (rendered() && exam?.id === parent.id && !deletedQuestions) return launchSolver(parent,rows,'solve');
+    },
+    'solve-resume':() => launchSolver(exam),
     'delete-exam':() => confirm('Xóa bộ đề','Bộ đề sẽ chuyển vào thùng rác. Các câu hỏi liên quan vẫn được lưu trong kho.',async () => {
       await store.saveRecord('exam_sets',exam,exam,[],true);
       await choose(null,'Đã chuyển bộ đề vào thùng rác.');
@@ -404,13 +693,29 @@ export function mountResearch(root, alive, standalone = false) {
     'research-selected':()=>{if(!selected.size)throw Error('Chọn ít nhất một câu trong tập Research.'); return switchSection('tasks');},
   };
   content.onchange = event => {
+    if (!rendered()) return;
+    if (event.target.matches('[data-pick-all]')) return void selectExamQuestions(event.target.checked);
+    if (event.target.matches('[data-pick-page]')) {
+      for (const row of questionRows) {
+        if (event.target.checked) selected.set(row.id,row);
+        else selected.delete(row.id);
+      }
+      if (!event.target.checked) allSelected = false;
+      paintSelected();
+      return;
+    }
     if (!event.target.dataset.pick) return;
     const row = questionRows.find(row => row.id === event.target.dataset.pick);
+    if (!row) return;
     if (event.target.checked) selected.set(row.id,row);
-    else selected.delete(row.id);
+    else {
+      selected.delete(row.id);
+      allSelected = false;
+    }
     paintSelected();
   };
   content.onclick = async event => {
+    if (!rendered()) return;
     const control = event.target.closest('[data-action]');
     const handler = control && handlers[control.dataset.action];
     if (!handler || control.disabled) return;
@@ -423,6 +728,9 @@ export function mountResearch(root, alive, standalone = false) {
   async function switchSection(next, panel) {
     if (section === next) return;
     section = next;
+    chooseTicket++;
+    selectionTicket++;
+    selectionBusy = false;
     const ticket = ++sectionTicket;
     const step = researchSteps.some(item=>item.id===next) ? next : 'research';
     const isCurrent = () => valid() && ticket===sectionTicket;
@@ -439,7 +747,7 @@ export function mountResearch(root, alive, standalone = false) {
         const {mountValidation}=await import('./phase4/page.js?v=research-studio');
         if(isCurrent())mountValidation(content,dialogs,{alive:isCurrent,go:switchSection,initialTab:panel});
       } else {
-        const {mountPhase2}=await import('./phase2/page.js?v=research-pdf-engine');
+        const {mountPhase2}=await import('./phase2/page.js?v=research-bank-management');
         if(isCurrent())mountPhase2(content,dialogs,next,{alive:isCurrent,preselected:[...selected.values()],go:switchSection});
       }
     } catch(error) {

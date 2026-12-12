@@ -5,6 +5,10 @@ export const verification = {
   unanswered:'Chưa có đáp án', reference:'Có đáp án tham khảo', pending:'Chờ xác minh',
   verified:'Đã xác minh', incorrect:'Phát hiện sai sót',
 };
+export const solvingLabels = {
+  unsolved:'Chưa có đáp án',solving:'Đang giải đề',solved:'AI đã giải',verifying:'Đang kiểm chứng',
+  verified:'Đã kiểm chứng bằng AI',disputed:'Đáp án chưa thống nhất',needs_review:'Cần kiểm duyệt',failed:'Xử lý thất bại',
+};
 export const splits = {research:'Research', validation:'Validation', holdout:'Holdout'};
 export const sourceTypes = {official:'Chính thức', reconstructed:'Tái hiện', mock:'Thi thử', authored:'Tự biên soạn'};
 export const questionTypes = {choice:'Trắc nghiệm một đáp án',multi_choice:'Trắc nghiệm nhiều đáp án',true_false:'Đúng hoặc sai',fill:'Điền đáp án'};
@@ -101,7 +105,9 @@ export function question(value) {
   const options = modern ? Object.fromEntries(['A','B','C','D'].map(key=>
     [key,text(projectContentBlocks(structured.option_blocks?.[key] || []),6000)]))
     : fields(object(d.options ?? {}), {A:0, B:0, C:0, D:0}, 6000);
-  const correct_answer = text(d.correct_answer, 6000);
+  const official_answer = text(d.official_answer,6000);
+  const correct_answer = official_answer || text(d.correct_answer,6000);
+  const solving_status = pick(d.solving_status,solvingLabels);
   const verification_status = pick(d.verification_status, verification) || (correct_answer ? 'reference' : 'unanswered');
   const research_status = pick(d.research_status, splits);
   if (verification_status === 'verified' && !correct_answer) throw Error('Câu đã xác minh cần có đáp án.');
@@ -120,7 +126,14 @@ export function question(value) {
     exam_id:id(d.exam_id), question_number:numberLabel(d.question_number, 40),
     question_type:pick(d.question_type, questionTypes), question_group_id:id(d.question_group_id),
     question_text, question_latex, options, shared_context:text(d.shared_context, 30000), table_text, attachments,
-    correct_answer:modern && !correct_answer ? null : correct_answer, reference_solution:text(d.reference_solution, 30000),
+    correct_answer:modern && !correct_answer ? null : correct_answer,
+    ...(Object.hasOwn(d,'official_answer') && {official_answer:official_answer || null}),
+    ...(Object.hasOwn(d,'ai_answer') && {ai_answer:text(d.ai_answer,6000) || null}),
+    ...(Object.hasOwn(d,'explanation') && {explanation:text(d.explanation,30000)}),
+    ...(Object.hasOwn(d,'quick_solution') && {quick_solution:text(d.quick_solution,12000)}),
+    ...(Object.hasOwn(d,'ai_verification_notes') && {ai_verification_notes:text(d.ai_verification_notes,6000)}),
+    ...(solving_status && {solving_status}),
+    reference_solution:text(d.reference_solution,30000),
     ...fields(d, taxonomy), difficulty:pick(d.difficulty, levels), tags:list(d.tags, x => text(x, 60)),
     required_knowledge:text(d.required_knowledge, 6000),
     source_name:text(d.source_name), source_url:url(d.source_url), source_page:numberLabel(d.source_page, 40),

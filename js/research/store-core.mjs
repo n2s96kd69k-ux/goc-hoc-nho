@@ -1,7 +1,7 @@
 import {
   exam, group, category, question, id, hash, digest, fingerprints, facets, queryFacets,
   adjustFamilies, limits, validateImport, text, sourceFingerprint,
-} from './model.mjs?v=research-pdf-engine';
+} from './model.mjs?v=research-bank-management';
 
 const ROOT = ['research', 'phase1'];
 const pageSize = 25;
@@ -14,6 +14,8 @@ const unique = items => [...new Set(items.filter(Boolean))];
 const data = snap => snap.exists() ? snap.data() : null;
 const row = snap => ({...snap.data(), id:snap.id});
 const sizes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+const trashChunkSize = 20;
+const trashChunkBytes = 2.5*1024*1024;
 export const wordMime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const documentTypes = new Set(['application/pdf', wordMime]);
 const fromBase64 = value => typeof Uint8Array.fromBase64 === 'function' ? Uint8Array.fromBase64(value)
@@ -56,7 +58,21 @@ export function assetBlob(asset) {
   return new Blob([bytes], {type:asset.mime});
 }
 
-const groupHasMedia = group => Boolean(group?.attachments.length || group?.table_text);
+const groupHasMedia = group => Boolean(group?.attachments?.length || group?.table_text);
+const sourceFields = ['question_type','question_text','question_latex','options','question_group_id','shared_context',
+  'table_text','attachments','content_blocks','option_blocks','source_image','source_bbox','source_page','scan_review',
+  'official_answer','correct_answer','answer_source'];
+const groupSourceFields = ['shared_context','question_latex','table_text','attachments','content_blocks','source_image','source_bbox'];
+const changed = (before, after, fields) => fields.some(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+function invalidateSolver(value) {
+  if (['AI_SOLVER','AI_VERIFIED'].includes(value.answer_source)) {
+    value.correct_answer = value.official_answer || (value.extraction_version === 3 ? null : '');
+    value.answer_source = value.official_answer ? 'OFFICIAL' : '';
+    value.verification_status = value.official_answer ? 'reference' : 'unanswered';
+    if (['holdout','validation'].includes(value.research_status)) value.research_status = 'research';
+  }
+  Object.assign(value,{ai_answer:null,explanation:'',quick_solution:'',ai_verification_notes:'',solving_status:'unsolved'});
+}
 const metrics = (doc, direction) => {
   const out = {};
   if (doc && !doc.deleted_at) {
@@ -73,7 +89,7 @@ const metrics = (doc, direction) => {
 };
 
 export function createStore(sdk, db, actor) {
-  const {collection, doc, getDocFromServer, getDocsFromServer, query, where, limit, startAfter, orderBy,
+  const {collection, doc, getDocFromServer, getDocsFromServer, getCountFromServer, query, where, limit, startAfter, orderBy,
     runTransaction, increment} = sdk;
   const ref = (...segments) => doc(db, ...ROOT, ...segments);
   const col = (...segments) => collection(db, ...ROOT, ...segments);
@@ -99,6 +115,17 @@ export function createStore(sdk, db, actor) {
     return result;
   }
   const read = async (tx, kind, key) => data(await tx.get(ref(kind, key)));
+  function checkExamScope(value, examId) {
+    if (!value || value.deleted_at || value.deleted || (value.exam_id && value.exam_id !== examId)) {
+      throw Error('Không tìm thấy bộ đề đang hoạt động.');
+    }
+  }
+  async function listExamQuestions(examId, deleted = false) {
+    const key = id(examId);
+    if (!key) throw Error('Chọn bộ đề trước.');
+    checkExamScope(await get('exam_sets',key),key);
+    return (await all('questions',[where('exam_id','==',key)])).filter(value => Boolean(value.deleted_at) === deleted);
+  }
   function putAsset(tx, asset) {
     const {id:key, base64, ...metadata} = asset;
     const chunks = Math.ceil(base64.length/chunkSize);
@@ -195,21 +222,42 @@ export function createStore(sdk, db, actor) {
   }
 
   // Read every dependency before the first write. Retries recheck edit versions and split membership.
-  async function saveQuestions(entries, {exams:newExams = [], groups:newGroups = [], assets = [], standaloneAssets = [], operationId = '', updatedGroup = null} = {}) {
+  async function saveQuestions(entries, {exams:newExams = [], groups:newGroups = [], assets = [], standaloneAssets = [], operationId = '', updatedGroup = null,
+    expectedExamId = '', expectedDeleted} = {}) {
     if (entries.length > limits.transactionQuestions || newExams.length > limits.transactionQuestions || newGroups.length > limits.transactionQuestions) {
       throw Error('Chia thành các lượt tối đa ' + limits.transactionQuestions + ' câu, bộ đề và nhóm dữ kiện.');
     }
     if (sizes({entries, newExams, newGroups, assets, standaloneAssets, updatedGroup}) > writeBytes) throw Error('Lượt lưu quá lớn. Hãy chia tệp hoặc số câu thành nhiều lượt.');
-    const items = entries.map(entry => ({...entry, key:entry.id ? id(entry.id) : uuid(), value:question(entry.value)}));
+    const scope = id(expectedExamId);
+    const trash = typeof expectedDeleted === 'boolean';
+    if (trash && (!scope || newExams.length || newGroups.length || assets.length || standaloneAssets.length || updatedGroup ||
+        entries.some(entry => !entry.id || !Number.isInteger(entry.version) || entry.version < 1 || entry.deleted !== !expectedDeleted))) {
+      throw Error('Thiếu bộ đề, phiên bản hoặc trạng thái câu hỏi cần thay đổi.');
+    }
+    const items = entries.map(entry => ({...entry, key:entry.id ? id(entry.id) : uuid(), value:trash ? null : question(entry.value)}));
     if (unique(items.map(item => item.key)).length !== items.length) throw Error('Lượt lưu chứa mã câu bị lặp.');
     const examData = new Map(newExams.map(item => [id(item.id), exam(item)]));
     const groupData = new Map(newGroups.map(item => [id(item.id), {...group(item), exam_id:id(item.exam_id)}]));
     const assetsById = new Map([...assets, ...standaloneAssets].map(asset => [asset.id, asset]));
     return runTransaction(db, async tx => {
       const receipt = operationId ? await read(tx,'operations',id(operationId)) : null;
-      if (receipt) return receipt.questions;
+      if (receipt) {
+        if (trash && (receipt.actor !== actor() || receipt.exam_id !== scope || receipt.deleted !== !expectedDeleted ||
+            JSON.stringify(receipt.questions) !== JSON.stringify(items.map(item => item.key)))) {
+          throw Error('Mã thao tác không khớp phạm vi bộ đề hoặc danh sách câu hỏi.');
+        }
+        return receipt.questions;
+      }
       const previous = await Promise.all(items.map(item => read(tx, 'questions', item.key)));
-      items.forEach((item, i) => checkVersion(previous[i], item.version));
+      items.forEach((item, i) => {
+        const old = previous[i];
+        checkVersion(old, item.version);
+        if ((scope && (old?.exam_id !== scope || (!trash && item.value.exam_id !== scope))) ||
+            (trash && Boolean(old.deleted_at) !== expectedDeleted)) {
+          throw Error('Câu hỏi không thuộc bộ đề hoặc trạng thái đã thay đổi.');
+        }
+        if (trash) item.value = old;
+      });
       const exams = new Map(examData);
       const groups = new Map(groupData);
       const updateGroupKey = updatedGroup?.id;
@@ -219,6 +267,7 @@ export function createStore(sdk, db, actor) {
         ...unique(items.map(item => item.value.question_group_id).concat(previous.map(value => value?.question_group_id),updateGroupKey)).filter(key => !groups.has(key))
           .map(async key => groups.set(key, await read(tx,'question_groups',key))),
       ]);
+      if (scope) checkExamScope(exams.get(scope),scope);
       const oldGroup = groups.get(updateGroupKey);
       const previousGroups = new Map(groups);
       if (updatedGroup) {
@@ -233,7 +282,7 @@ export function createStore(sdk, db, actor) {
       const referenced = unique([
         ...standaloneAssets.map(asset => asset.id),
         ...(updatedGroup?.attachments || []),
-        ...items.flatMap(item => item.value.attachments),
+        ...(trash ? [] : items.flatMap(item => item.value.attachments)),
         ...[...examData.values(), ...groupData.values()].flatMap(value => value.attachments),
       ]);
       const savedAssets = new Map(await Promise.all(referenced.map(async key => [key, await read(tx,'attachments',key)])));
@@ -250,7 +299,11 @@ export function createStore(sdk, db, actor) {
           throw Error('Nhóm dữ kiện phải thuộc cùng bộ đề.');
         }
         const old = previous[i];
+        if (trash) return versioned(old,{...old,group_media:groupHasMedia(shared),deleted_at:item.deleted ? stamp() : null});
         const merged = {...value};
+        const groupEdited = updatedGroup && value.question_group_id === updateGroupKey && changed(oldGroup,shared,groupSourceFields);
+        if (old && (old.ai_answer || old.solving_status && old.solving_status !== 'unsolved') &&
+            (groupEdited || changed(old,value,sourceFields))) invalidateSolver(merged);
         for (const field of ['source_name','source_url','source_type','exam_year']) {
           merged[field] ||= parent[field];
         }
@@ -327,9 +380,41 @@ export function createStore(sdk, db, actor) {
       next.forEach((value,i) => writeRecord(tx, 'questions', value.question_id, previous[i], {...value, facets:['*', 'family:'+value.family_hash, value.source_hash, ...facets(value)].filter(Boolean).map(key => (value.deleted_at ? 'deleted:' : 'active:') + key)}));
       updateMetrics(tx, metricsBefore, [...next, ...examData.values()]);
       const keys = next.map(value => value.question_id);
-      if (operationId) tx.set(ref('operations',id(operationId)),{questions:keys,created_at:stamp(),actor:actor()});
+      if (operationId) tx.set(ref('operations',id(operationId)),{questions:keys,created_at:stamp(),actor:actor(),
+        ...(trash ? {exam_id:scope,deleted:!expectedDeleted} : {})});
       return keys;
     });
+  }
+
+  async function changeQuestionTrash(examId, rows, deleted, {operationId = uuid(), onProgress = () => {}} = {}) {
+    const scope = id(examId);
+    if (!scope || typeof deleted !== 'boolean' || rows.some(value => value.exam_id !== scope ||
+        Boolean(value.deleted_at) === deleted || !id(value.id) || !Number.isInteger(value.version) || value.version < 1) ||
+        new Set(rows.map(value => value.id)).size !== rows.length) {
+      throw Error('Danh sách chứa câu hỏi sai bộ đề, phiên bản hoặc trạng thái.');
+    }
+    checkExamScope(await get('exam_sets',scope),scope);
+    let chunk = [], bytes = 0, index = 0, saved = 0;
+    async function writeChunk() {
+      await saveQuestions(chunk,{expectedExamId:scope,expectedDeleted:!deleted,operationId:operationId + '-' + index++});
+      saved += chunk.length;
+      onProgress(saved,rows.length);
+      chunk = [];
+      bytes = 0;
+    }
+    try {
+      for (const value of rows) {
+        const cost = sizes(value);
+        if (chunk.length && (chunk.length === trashChunkSize || bytes + cost > trashChunkBytes)) await writeChunk();
+        chunk.push({id:value.id,version:value.version,deleted});
+        bytes += cost;
+      }
+      if (chunk.length) await writeChunk();
+      return saved;
+    } catch (error) {
+      if (!saved) throw error;
+      throw Error('Đã hoàn tất ' + saved + '/' + rows.length + ' câu. ' + error.message,{cause:error});
+    }
   }
 
   async function saveRecord(kind, value, original, assets = [], deleted = false) {
@@ -367,7 +452,7 @@ export function createStore(sdk, db, actor) {
       }
       const record = versioned(previous, {...fields, deleted_at:deleted ? stamp() : null, deleted,
         ...(examId ? {exam_id:examId, group_id:key, membership_version:0} : {}),
-        ...(kind === 'exam_sets' ? {exam_id:key} : {}),
+        ...(kind === 'exam_sets' ? {exam_id:key,...(Object.hasOwn(previous || {},'owner_uid') && {owner_uid:previous.owner_uid})} : {}),
       });
       writeRecord(tx, kind, key, previous, record);
       if (kind === 'exam_sets') updateMetrics(tx, [previous], [record]);
@@ -521,24 +606,28 @@ export function createStore(sdk, db, actor) {
   }
 
   return {
-    get, loadAsset, saveRecord, saveQuestions, duplicateMatches, exportRows, prepareImport, commitImport,
+    get, loadAsset, saveRecord, saveQuestions, changeQuestionTrash, listExamQuestions, duplicateMatches, exportRows, prepareImport, commitImport,
     listExams:(cursor, deleted = false) => page('exam_sets', [where('deleted','==',deleted)], cursor),
     listGroups:examId => all('question_groups', [where('exam_id','==',examId)]),
     listCategories:cursor => page('categories',[],cursor),
-    listQuestions:async (values, cursor, deleted) => {
-      const {media, ...queryValues} = values;
+    countExamQuestions:async key => {
+      const result = await getCountFromServer(query(col('questions'),where('exam_id','==',id(key)),where('deleted_at','==',null)));
+      return result.data().count;
+    },
+    listQuestions:async (values, cursor, deleted = false) => {
+      const {media, exam_id:examId, ...queryValues} = values;
       const keys = queryFacets(queryValues);
-      const [primary, ...remaining] = keys;
+      const [primary, ...remaining] = examId ? [...queryFacets({exam_id:id(examId)}),...keys] : keys;
       const state = deleted ? 'deleted' : 'active';
       const constraints = [where('facets','array-contains',state + ':' + (primary || '*'))];
       const result = await page('questions', constraints, cursor);
-      result.rows = result.rows.filter(value => Boolean(value.deleted_at) === deleted &&
+      result.rows = result.rows.filter(value => (!examId || value.exam_id === examId) && Boolean(value.deleted_at) === deleted &&
         remaining.every(key => value.facets.includes(state + ':' + key)));
       if (media) {
         const groups = new Map(await Promise.all(unique(result.rows.map(value => value.question_group_id))
           .map(async key => [key, await get('question_groups',key)])));
         result.rows = result.rows.filter(value => {
-          const hasImage = Boolean(value.attachments.length || groups.get(value.question_group_id)?.attachments.length);
+          const hasImage = Boolean(value.attachments?.length || value.table_text || groupHasMedia(groups.get(value.question_group_id)));
           return hasImage === (media === 'yes');
         });
       }

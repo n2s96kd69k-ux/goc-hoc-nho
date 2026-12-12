@@ -293,4 +293,17 @@ test('practice releases only explicitly published reviewed questions and their o
   const grade=await practicePost({action:'grade',examId:'practice-release',answers:{'practice-safe':'1/3','practice-pending':'1/3'}});
   assert.deepEqual([grade.result.correct,grade.result.total],[1,1]);
   assert.equal(grade.result.items[0].correct_answer,'1/3');
+  await set(bank+'questions/practice-safe',{...practiceRow,answer_source:'AI_SOLVER',solving_status:'solved'});
+  const tentative=await practicePost({action:'grade',examId:'practice-release',answers:{'practice-safe':'1/3'}});
+  assert.deepEqual([tentative.result.correct,tentative.result.total],[0,0]);
+  assert.equal(tentative.result.items[0].correct_answer,null);
+  await set(bank+'questions/practice-safe',{...practiceRow,answer_source:'AI_VERIFIED',solving_status:'verified'});
+  const checked=await practicePost({action:'grade',examId:'practice-release',answers:{'practice-safe':'1/3'}});
+  assert.deepEqual([checked.result.correct,checked.result.total],[1,1]);
+  await set(bank+'questions/practice-safe',{...practiceRow,answer_source:'OFFICIAL',
+    correct_answer:'1/2',official_answer:'1/3',ai_answer:'1/2',solving_status:'disputed'});
+  const official=await practicePost({action:'grade',examId:'practice-release',answers:{'practice-safe':'1/3'}});
+  assert.deepEqual([official.result.correct,official.result.total],[1,1]);
+  assert.equal(official.result.items[0].correct_answer,'1/3');
+
 });
