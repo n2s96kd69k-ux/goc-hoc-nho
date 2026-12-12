@@ -201,7 +201,7 @@ export async function aiResearchCredential(env,provider,config,{preferSaved=fals
   return {provider,key,model,url:provider === 'openai' ? 'https://api.openai.com/v1/responses' : aiProviders[provider].url};
 }
 
-export function aiTextRequest(provider,key,model,maxTokens,system,prompt) {
+export function aiTextRequest(provider,key,model,maxTokens,system,prompt,images=[]) {
   const headers = {'Content-Type':'application/json'};
   let body;
   if (provider === 'claude') {
@@ -213,6 +213,18 @@ export function aiTextRequest(provider,key,model,maxTokens,system,prompt) {
       ? {model,store:false,max_output_tokens:maxTokens,instructions:system,input:prompt}
       : {model,...(provider === 'openai' ? {max_completion_tokens:maxTokens} : {max_tokens:maxTokens}),
         messages:[{role:'system',content:system},{role:'user',content:prompt}]};
+  }
+  if (images.length) {
+    if (provider === 'claude') {
+      body.messages[0].content = [{type:'text',text:prompt},...images.map(({mime,base64})=>
+        ({type:'image',source:{type:'base64',media_type:mime,data:base64}}))];
+    } else if (provider === 'teamsoclo') {
+      body.input = [{role:'user',content:[{type:'input_text',text:prompt},...images.map(({mime,base64})=>
+        ({type:'input_image',image_url:'data:'+mime+';base64,'+base64,detail:'high'}))]}];
+    } else {
+      body.messages[1].content = [{type:'text',text:prompt},...images.map(({mime,base64})=>
+        ({type:'image_url',image_url:{url:'data:'+mime+';base64,'+base64}}))];
+    }
   }
   return {url:aiProviders[provider].url,headers,body:JSON.stringify(body)};
 }

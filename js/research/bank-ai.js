@@ -2,9 +2,9 @@ import {getCurrentUser} from '../cloud.js';
 import {escapeHtml as esc} from '../utils.js';
 import {limits} from './model.mjs';
 import {openPdf,captureRegion,captureSourcePage} from './pdf.js?v=research-scan-review';
-import {readPdfLayout} from './pdf-drafts.js';
-import {renderScanReview} from './scan-review.js';
-import {fileAsset} from './store-core.mjs?v=research-documents';
+import {readPdfLayout} from './pdf-drafts.js?v=research-bank-layout';
+import {renderScanReview} from './scan-review.js?v=research-bank-layout';
+import {fileAsset} from './store-core.mjs?v=research-bank-layout';
 import {openWord} from '../vact/document-render.js?v=research-documents';
 
 async function openScanDocument(file, signal) {
@@ -25,7 +25,7 @@ async function openScanDocument(file, signal) {
     },
   };
 }
-import {button,dialog,field,saveButton,status,submit} from './ui.js';
+import {button,dialog,field,saveButton,status,submit} from './ui.js?v=research-bank-layout';
 
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
 const searchProviderLabels = {openai:'ChatGPT / OpenAI',teamsoclo:'TeamSoclo / GPT'};
@@ -87,7 +87,7 @@ async function bankRequest(action='', payload, signal) {
     }
     if (typeof data?.requestId === 'string' && /^[A-Za-z0-9_-]{6,100}$/.test(data.requestId)) details.push('Mã ' + data.requestId);
     details.push('Worker ' + response.status,code);
-    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
+    if (data?.error === 'bank-ai-provider' && !['v2','v3','v4','v5','v6'].includes(data.diagnostics)) details.push('chưa có chẩn đoán v2');
     throw Object.assign(Error(errors[code] + ' (' + details.join(' · ') + ')'),{code});
   }
   return data.result;
@@ -172,7 +172,7 @@ export function bankAiSearch(root, openExam) {
 
 export function bankAiPdf(root,store,exam,after) {
   const request = new AbortController();
-  let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, disposePreview, locked = false, committing = false;
+  let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, scanLayout, disposePreview, locked = false, committing = false;
   const node = dialog(root,'Quét PDF / Word bằng GPT',
     '<form class="research-form">' +
     (!exam ? field('title','Tên bộ đề mới','',{required:true,wide:true}) : '<p class="research-wide">Bộ đề ' + esc(exam.title) + '</p>') +
@@ -200,8 +200,11 @@ export function bankAiPdf(root,store,exam,after) {
     providerLabel = provider === 'teamsoclo' ? 'TeamSoclo / GPT' : 'OpenAI';
     if (!(config.scanConfigured ?? config.configured)) throw Error('Chưa có khóa ' + providerLabel + ' để quét tài liệu. Thêm khóa trong Quản lý → API AI.');
     scanProvider = provider;
+    scanLayout = config.scanLayout===2;
     consent.textContent = 'Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến ' + providerLabel + '.';
     rights.disabled = scan.disabled = false;
+    if (!scanLayout) status(notice,'Worker hiện tại hỗ trợ quét cơ bản. Cập nhật Worker để dựng công thức, nhóm dữ kiện và cắt hình.');
+
   }).catch(error=>{
     if (!node.open) return;
     consent.textContent = 'Cần kết nối API AI để quét tài liệu.';
@@ -259,7 +262,7 @@ export function bankAiPdf(root,store,exam,after) {
       if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start<1 || end<start) {
         throw Error('Nhập khoảng trang hợp lệ.');
       }
-      const canvas = document.createElement('canvas'), warnings = [], questions = [];
+      const canvas = document.createElement('canvas'), warnings = [], questions = [], sharedGroups = [];
       const rendered = new Map();
       let batchSize = 3, resumePage, interruption, layout, usedPdfText = false;
       const readLayout = (from,to)=>readPdfLayout(opened,from,to,request.signal,number=>
@@ -271,15 +274,15 @@ export function bankAiPdf(root,store,exam,after) {
           const pages = [];
           for (let number=first; number<=last; number++) {
             if (!rendered.has(number)) {
-              await opened.render(number,canvas);
+              await opened.render(number,canvas,{maxDimension:2000,readText:false});
               if (!node.open) return;
-              const {base64:jpeg} = await captureRegion(canvas,{x:0,y:0,width:canvas.width,height:canvas.height},number);
+              const {base64:jpeg} = await captureSourcePage(canvas,number);
               rendered.set(number,{number,jpeg});
             }
             pages.push(rendered.get(number));
           }
           status(notice,'GPT đang đọc trang ' + first + '–' + last + ' / ' + end + '…');
-          const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider},request.signal);
+          const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider,...(scanLayout ? {layout:2} : {})},request.signal);
           if (!node.open) return;
           if (questions.length + result.questions.length > limits.questions) {
             throw Error('Đã chạm giới hạn ' + limits.questions + ' câu cho một lần duyệt.');
@@ -290,6 +293,7 @@ export function bankAiPdf(root,store,exam,after) {
             return {...row,lastPage:nextPage >= row.source_page ? nextPage : last,firstPage:first};
           });
           questions.push(...batchRows);
+          sharedGroups.push(...(result.groups || []));
           if (last === end) break;
           for (const number of rendered.keys()) {
             if (number <= through) rendered.delete(number);
@@ -307,6 +311,7 @@ export function bankAiPdf(root,store,exam,after) {
               if (!node.open) return;
               if (fallback.questions.length && questions.length + fallback.questions.length <= limits.questions) {
                 questions.push(...fallback.questions);
+                sharedGroups.push(...fallback.groups);
                 if (fallback.unreadable.length) warnings.push('Trang không có lớp chữ: ' + fallback.unreadable.join(', ') + '.');
                 usedPdfText = true;
                 break;
@@ -324,7 +329,27 @@ export function bankAiPdf(root,store,exam,after) {
         }
       }
       const original = opened.original, draftId = 'gpt-pdf-import', title = data.title?.trim();
-      const pageAssets = new Map();
+      const pageAssets = new Map(), crops = new Map();
+      const grouped = new Map();
+      const groups = [];
+      for (const group of sharedGroups) {
+        const key = [group.source_page,group.from,group.to].join('-');
+        if (grouped.has(key)) continue;
+        const id = 'pdf-group-' + key;
+        const members = questions.filter(row=>!row.groupId && row.source_page>=group.source_page &&
+          Number(row.question_number)>=group.from && Number(row.question_number)<=group.to);
+        if (!members.length || !(group.text || group.latex || group.table_text || group.figures?.length)) continue;
+        grouped.set(key,id);
+        members.forEach(row=>{row.groupId=id;});
+        groups.push({...group,id});
+      }
+      const figures = new Map();
+      for (const row of [...questions,...groups]) {
+        for (const area of row.figures || []) {
+          if (!figures.has(area.page)) figures.set(area.page,[]);
+          figures.get(area.page).push(area);
+        }
+      }
       if (opened.text && questions.length) {
         const lastPage = Math.max(...questions.map(row=>row.lastPage));
         if (!layout) {
@@ -343,26 +368,47 @@ export function bankAiPdf(root,store,exam,after) {
           row.subject ??= page?.questions.get(String(Number(row.question_number))) || page?.subject || '';
           return row.sourcePages;
         }));
+        for (const group of groups) {
+          if (group.source_page>=start && group.source_page<=end) needed.add(group.source_page);
+        }
+        for (const number of figures.keys()) needed.add(number);
         for (const number of needed) {
           status(notice,'Đang lưu ảnh đề gốc · trang ' + number + '…');
           await opened.render(number,canvas,{maxDimension:2400,readText:false});
           if (!node.open) return;
           pageAssets.set(number,await captureSourcePage(canvas,number));
+          for (const area of figures.get(number) || []) {
+            const key = [area.page,area.x,area.y,area.w,area.h].join('-');
+            if (crops.has(key)) continue;
+            const x = Math.floor(area.x*canvas.width/1000), y = Math.floor(area.y*canvas.height/1000);
+            const width = Math.max(1,Math.floor(area.w*canvas.width/1000));
+            const height = Math.max(1,Math.floor(area.h*canvas.height/1000));
+            try { crops.set(key,await captureRegion(canvas,{x,y,width,height},number)); }
+            catch { warnings.push('Không lưu được vùng hình ở trang ' + number + '. Dùng ảnh trang gốc để đối chiếu.'); }
+          }
         }
       }
+      const attachedFigures = list => (list || []).map(area=>crops.get([area.page,area.x,area.y,area.w,area.h].join('-'))?.id).filter(Boolean);
       const sourceName = original.name.slice(0,160);
       const payload = {
         ...(exam ? {} : {exam_sets:[{id:draftId,title,source_name:sourceName,attachments:[original.id]}]}),
-        questions:questions.map(({review_note,lastPage,firstPage,sourcePages,...row})=>({...row,exam_id:draftId,source_name:sourceName,
-          source_url:exam?.source_url || '',attachments:[...(sourcePages || []).map(number=>pageAssets.get(number).id),original.id],
+        question_groups:groups.map(group=>({id:group.id,exam_id:draftId,title:'Dữ kiện chung · Câu ' + group.from + '–' + group.to,
+          shared_context:group.text,question_latex:group.latex,table_text:group.table_text,
+          attachments:[...new Set([...attachedFigures(group.figures),pageAssets.get(group.source_page)?.id].filter(Boolean))]})),
+        questions:questions.map(({review_note,lastPage,firstPage,sourcePages,groupId,figures,...row})=>({...row,exam_id:draftId,source_name:sourceName,
+          scan_review:'pending',question_group_id:groupId,
+          source_url:exam?.source_url || '',attachments:[...new Set([
+            ...attachedFigures(figures),...(sourcePages || []).map(number=>pageAssets.get(number).id),
+          ])].slice(0,24).concat(original.id),
           correct_answer:row.correct_answer.trim(),answer_source:row.correct_answer.trim() ? providerLabel + ' chép từ ' + original.name : '',
           verification_status:row.correct_answer.trim() ? 'reference' : 'unanswered',verification_notes:review_note,
           research_status:'research'})),
       };
-      const resultRows = await store.prepareImport(payload,exam?.id,true,[original,...pageAssets.values()]);
+      const visuals = [...pageAssets.values(),...crops.values()];
+      const resultRows = await store.prepareImport(payload,exam?.id,true,[original,...visuals]);
       if (!node.open) return;
       prepared = {...resultRows,resumePage,operationId:crypto.randomUUID()};
-      disposePreview = renderScanReview(preview,prepared.rows,[...pageAssets.values()],
+      disposePreview = renderScanReview(preview,prepared.rows,prepared.groups,visuals,
         [...new Set(warnings),...prepared.invalid.map(row=>'Câu ' + row.line + ' · ' + row.message)],confirm);
       const reviewMessage = usedPdfText
         ? 'GPT báo lỗi. Đã tạo bản nháp từ lớp chữ PDF. Đối chiếu đề gốc rồi tích chọn câu muốn nhập.'
@@ -390,7 +436,8 @@ export function bankAiPdf(root,store,exam,after) {
         }
       }
       committing = true;
-      await store.commitImport({...prepared,rows,...(exam ? {assets:prepared.assets.filter(asset=>asset.id!==original.id)} : {})},(count,total)=>{
+      const groupIds = new Set(rows.map(({value})=>value.question_group_id));
+      await store.commitImport({...prepared,rows,groups:prepared.groups.filter(group=>groupIds.has(group.id)),...(exam ? {assets:prepared.assets.filter(asset=>asset.id!==original.id)} : {})},(count,total)=>{
         status(notice,'Đã lưu ' + count + '/' + total + ' câu…');
       });
       node.close();

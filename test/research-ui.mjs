@@ -111,16 +111,18 @@ globalThis.fetch=async (url,options={})=>{
     } : {text:JSON.stringify({questions:[
       ...(firstPage===1 ? [{
         source_page:1,question_number:'8',question_type:'choice',question_text:'GPT chép câu hỏi từ trang một',
-        question_latex:'2+3',shared_context:'Dữ kiện của đề scan',table_text:'',options:{A:'4',B:'5',C:'',D:''},
+        question_latex:'\\frac{2}{3}+3',shared_context:'',table_text:'',options:{A:'4',B:'5',C:'',D:''},
+        figures:[{page:1,x:100,y:200,w:350,h:400}],
         correct_answer:'B',review_note:'',
       },{
         source_page:1,question_number:'9',question_type:'fill',question_text:'Câu có hình mờ',
         question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},
-        correct_answer:'',review_note:'Cần kiểm tra hình gốc.',
+        correct_answer:'',review_note:'Cần kiểm tra hình gốc.',figures:[],
       }] : []),
       ...(pages.includes(3) ? [{source_page:3,question_number:'10',question_type:'fill',question_text:'Câu bắt đầu ở trang chồng lấn',
-        question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:''}] : []),
-    ],warnings:[]})};
+        question_latex:'',shared_context:'',table_text:'',options:{A:'',B:'',C:'',D:''},correct_answer:'',review_note:'',figures:[]}] : []),
+    ],groups:firstPage===1 ? [{from:8,to:9,source_page:1,text:'Dữ kiện gồm \\(u_1=5\\).',
+      latex:'u_n=u_1+(n-1)d',table_text:'',figures:[{page:1,x:450,y:200,w:200,h:300}]}] : [],warnings:[]})};
     if (team) return Response.json({status:'completed',output_text:payload.text});
     return Response.json({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',...payload}]}]});
   }
@@ -645,6 +647,11 @@ try {
     const questions=await getDocs(collection(db,'research','phase1','questions'));
     const question=questions.docs.find(row=>row.data().question_number==='8').data();
     assert.equal(question.verification_status,'reference');
+    assert.equal(question.scan_review,'pending');
+    assert.equal(question.question_latex,'\\frac{2}{3}+3');
+    const shared=await getDoc(doc(db,'research','phase1','question_groups',question.question_group_id));
+    assert.equal(shared.data().question_latex,'u_n=u_1+(n-1)d');
+    assert.equal(shared.data().attachments.length,2);
     assert.equal(question.source_page,'1');
     assert.match(question.answer_source,/TeamSoclo/);
     assert.ok(question.attachments.length > 1);
@@ -653,6 +660,7 @@ try {
     assert.deepEqual(exams.docs.find(row=>row.id===question.exam_id).data().attachments,[question.attachments.at(-1)]);
     const photo=await getDoc(doc(db,'research','phase1','attachments',question.attachments[0]));
     assert.equal(photo.data().mime,'image/jpeg');
+    assert.match(photo.data().name,/Vùng chọn trang 1/);
   });
   await click('Quét PDF / Word bằng GPT');
   const word=page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT',exact:true});
@@ -729,6 +737,16 @@ try {
   const savedQuestion = page.getByRole('dialog',{name:'Câu hỏi 42',exact:true});
   await savedQuestion.getByRole('img',{name:'Trang đề gốc 3.jpg',exact:true}).waitFor();
   await savedQuestion.getByText('12',{exact:true}).waitFor();
+  await savedQuestion.getByText(/Bản dựng đang chờ đối chiếu/).waitFor();
+  await click('Đóng',savedQuestion);
+  await click('Sửa',question42);
+  const edit42 = page.locator('dialog[open]').last();
+  await edit42.getByLabel('Công thức LaTeX').fill('5+7');
+  await edit42.getByRole('checkbox',{name:'Đã đối chiếu công thức, hình và dữ kiện với đề gốc'}).check();
+  await click('Lưu câu hỏi',edit42);
+  await notice('Đã lưu câu hỏi.');
+  await click('Xem câu',question42);
+  await savedQuestion.getByRole('button',{name:'Giải bằng AI Tutor'}).waitFor();
   await click('Đóng',savedQuestion);
   await env.withSecurityRulesDisabled(async ctx=>{
     const db=ctx.firestore();
@@ -736,6 +754,7 @@ try {
     assert.equal(saved.subject,'Toán học');
     assert.equal(saved.attachments.length,3);
     assert.equal(saved.options.C,'12');
+    assert.equal(saved.scan_review,'approved');
   });
   failEveryScan = false;
   const blocked=await worker.fetch(new Request('https://worker/api/research/bank-ai',{headers:{

@@ -1,7 +1,7 @@
 import {
   exam, group, category, question, id, hash, digest, fingerprints, facets, queryFacets,
   adjustFamilies, limits, validateImport, text, sourceFingerprint,
-} from './model.mjs?v=research-documents';
+} from './model.mjs?v=research-bank-layout';
 
 const ROOT = ['research', 'phase1'];
 const pageSize = 25;
@@ -341,7 +341,9 @@ export function createStore(sdk, db, actor) {
       const current = await get(kind,key);
       checkVersion(current,original.version);
       const linked = await all('questions',[where('question_group_id','==',key)]);
-      const entries = linked.filter(row => !row.deleted_at).map(row => ({id:row.id,version:row.version,value:row}));
+      const entries = linked.filter(row => !row.deleted_at).map(row => ({
+        id:row.id,version:row.version,value:row.scan_review ? {...row,scan_review:'pending'} : row,
+      }));
       await saveQuestions(entries,{assets,updatedGroup:{...fields,id:key,exam_id:examId,
         version:current.version,membership_version:current.membership_version || 0}});
       return key;

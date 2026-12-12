@@ -99,6 +99,7 @@ export function question(value) {
     throw Error('Validation và Holdout chỉ nhận câu đã xác minh.');
   }
   return {
+    ...(d.scan_review === 'pending' || d.scan_review === 'approved' ? {scan_review:d.scan_review} : {}),
     exam_id:id(d.exam_id), question_number:numberLabel(d.question_number, 40),
     question_type:pick(d.question_type, questionTypes), question_group_id:id(d.question_group_id),
     question_text, question_latex, options, shared_context:text(d.shared_context, 30000), table_text, attachments,

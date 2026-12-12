@@ -2,10 +2,10 @@ import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
 import {duplicates, filters, levels, splits, taxonomy, verification} from './model.mjs';
-import {researchStore} from './store.js?v=research-documents';
-import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-scan-review';
+import {researchStore} from './store.js?v=research-bank-layout';
+import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-bank-layout';
 import {jsonImport, pdfImport} from './import-ui.js?v=research-documents';
-import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-scan-review';
+import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-bank-layout';
 import {button, dialog, field, saveButton, saveJson, status, submit, values} from './ui.js';
 import {researchIcon,researchMetrics} from './layouts.js';
 

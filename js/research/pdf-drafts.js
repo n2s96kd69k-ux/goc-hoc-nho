@@ -30,10 +30,10 @@ function splitOptions(text) {
 }
 
 export async function readPdfLayout(doc,start,end,signal,onPage) {
-  const drafts = [];
+  const drafts = [], groups = [];
   const pages = new Map();
   const unreadable = [];
-  let draft, subject = '';
+  let draft, passage, subject = '';
   for (let number=1; number<=end; number++) {
     signal.throwIfAborted();
     onPage(number);
@@ -44,17 +44,29 @@ export async function readPdfLayout(doc,start,end,signal,onPage) {
     for (const line of content.split(/\r?\n/)) {
       if (/^\s*(?:[-–—]+\s*)?(?:het|dap an)(?:\s*[-–—]+)?\s*$/u.test(fold(line))) {
         draft = null;
+        passage = null;
         continue;
       }
       const heading = sectionHeading(line);
       if (heading) {
-        if (subject !== heading) draft = null;
+        if (subject !== heading) {
+          draft = null;
+          passage = null;
+        }
         subject = heading;
         if (!page.questions.size) page.subject = heading;
         continue;
       }
+      const range = /^\s*(?:dua vao|su dung|doc)\b.*\bcau\s*(?:tu\s+)?(\d{1,4})\s*(?:den|toi|[–—-])\s*(?:cau\s*)?(\d{1,4})\b/u.exec(fold(line));
+      if (range && Number(range[1])<=Number(range[2])) {
+        draft = null;
+        passage = {from:Number(range[1]),to:Number(range[2]),source_page:number,lines:[]};
+        groups.push(passage);
+        continue;
+      }
       const marker = questionHeading.exec(line);
       if (marker) {
+        passage = null;
         page.questions.set(String(Number(marker[1])),subject);
         draft = null;
         if (number<start || drafts.length>limits.questions) continue;
@@ -63,7 +75,8 @@ export async function readPdfLayout(doc,start,end,signal,onPage) {
           ? number-1 : number;
         draft = {source_page:number,firstPage,lastPage:number,question_number:marker[1],subject,lines:[line.slice(marker[0].length)]};
         drafts.push(draft);
-      } else if (draft) {
+      } else if (passage) passage.lines.push(line);
+      else if (draft) {
         draft.lastPage = number;
         draft.lines.push(line);
       }
@@ -75,5 +88,6 @@ export async function readPdfLayout(doc,start,end,signal,onPage) {
     return {...row,...splitOptions(text),correct_answer:'',
       review_note:'Bản chữ trích từ PDF. Dùng ảnh đề gốc để đối chiếu ký hiệu, bố cục và hình.'};
   }).filter(row=>row.question_text);
-  return {questions,unreadable,pages};
+  return {questions,unreadable,pages,groups:groups.map(({lines,...group})=>({...group,text:lines.join('\n').trim()}))
+    .filter(group=>group.text)};
 }

@@ -1,9 +1,12 @@
 import {
   category, duplicates, levels, question, questionTypes, sourceTypes, splits, taxonomy, verification,
-} from './model.mjs';
-import {assetBlob, fileAsset} from './store-core.mjs?v=research-documents';
-import {block, button, dialog, download, field, renderMath, saveButton, saveJson, status, submit, tableBlock} from './ui.js';
+} from './model.mjs?v=research-bank-layout';
+import {assetBlob, fileAsset} from './store-core.mjs?v=research-bank-layout';
+import {block, button, dialog, download, field, renderMath, renderMixedMath, saveButton, saveJson, status, submit, tableBlock} from './ui.js?v=research-bank-layout';
 import {escapeHtml as esc} from '../utils.js';
+
+import {tutorRequest} from '../vact/tutor-api.js?v=bank-layout';
+import {renderTutorResult} from '../vact/tutor-result.js';
 
 const area = (key,label,value,max) => field(key,label,value,{type:'textarea',wide:true,max});
 const links = (label,key) => '<section class="research-wide"><strong>' + esc(label) +
@@ -142,6 +145,9 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
     field('verification_status','Trạng thái xác minh',row.verification_status,{options:verification}) +
     field('research_status','Tập dữ liệu',row.research_status,{options:splits}) +
     area('verification_notes','Ghi chú xác minh',row.verification_notes,6000) +
+    (row.scan_review || row.verification_notes?.startsWith('Bản chữ trích từ PDF.') ?
+      '<label class="research-check research-wide"><input name="scan_approved" type="checkbox"' +
+      (row.scan_review === 'approved' ? ' checked' : '') + '> Đã đối chiếu công thức, hình và dữ kiện với đề gốc</label>' : '') +
     (current ? '<label class="research-check research-wide"><input type="checkbox" name="dismiss" '+(row.duplicate_status==='dismissed'?'checked':'')+'> Đánh dấu đã rà soát trùng lặp</label>' : '') +
     '</fieldset><div class="research-wide research-actions">' + saveButton('Lưu câu hỏi') + button('Dò câu trùng','check') +
     '</div><div data-matches class="research-wide"></div>'));
@@ -160,7 +166,15 @@ export async function editQuestion(root, store, exam, current, after, seed = {},
   formNode.elements.question_group_id.onchange = previewGroup;
   previewGroup();
   function normalize(data, attachments) {
-    return question({...data,exam_id:exam.id,attachments,tags:(data.tags || '').split(','),
+    const shared = groups.find(group=>group.id===data.question_group_id);
+    const fields = [data.question_text,data.question_latex,data.shared_context,data.table_text,
+      shared?.shared_context,shared?.question_latex,shared?.table_text,
+      ...['A','B','C','D'].map(key=>data['option_'+key])];
+    if (data.scan_approved && fields.some(value=>/[\uFFFD\u25A1\p{Co}]/u.test(value || ''))) {
+      throw Error('Còn ký hiệu lỗi trong bản chép. Đối chiếu ảnh và sửa ký hiệu trước khi duyệt.');
+    }
+    const scan_review = formNode.elements.scan_approved ? data.scan_approved ? 'approved' : 'pending' : undefined;
+    return question({...data,scan_review,exam_id:exam.id,attachments,tags:(data.tags || '').split(','),
       options:Object.fromEntries(['A','B','C','D'].map(key => [key,data['option_'+key]])),
       duplicate_status:data.dismiss ? 'dismissed' : '',
     });
@@ -204,11 +218,29 @@ export async function viewQuestion(root, store, row) {
     (/^https?:[/][/]/i.test(row.source_url) ? '<a target="_blank" rel="noopener noreferrer" href="' + esc(row.source_url) + '">Mở trang nguồn</a>' : '') +
     block('Nguồn đáp án',row.answer_source) + block('Xác minh',verification[row.verification_status]) +
     block('Người xác minh',row.verified_by) + block('Ghi chú',row.verification_notes) +
+    (row.scan_review === 'pending' ? '<p>Bản dựng đang chờ đối chiếu. Mở Sửa và xác nhận sau khi duyệt.</p>' : '') +
+    (row.scan_review === 'approved' ? '<form class="research-form"><label class="research-check research-wide">' +
+      '<input type="checkbox" name="paid" required> Đồng ý gửi câu hỏi, hình và dữ kiện chung đến nhà cung cấp AI Tutor.</label>' +
+      '<div>' + saveButton('Giải bằng AI Tutor') + '</div></form><div data-bank-tutor></div>' : '') +
     '<p>Phiên bản ' + row.version + hiddenId(row) + '</p>');
   renderMath(node.querySelector('[data-math]'),row.question_latex);
   renderMath(node.querySelector('[data-group-math]'),shared?.question_latex);
   showAssets(store,node.querySelector('[data-assets="shared"]'),shared?.attachments || [],'inline');
   showAssets(store,node.querySelector('[data-assets="question"]'),row.attachments,'inline');
+  for (const element of node.querySelectorAll('.research-text,td')) renderMixedMath(element);
+  if (row.scan_review === 'approved') {
+    const controller = new AbortController();
+    node.addEventListener('close',()=>controller.abort(),{once:true});
+    submit(node,async data=>{
+      if (!data.paid) return;
+      const notice = node.querySelector('.research-status');
+      status(notice,'AI Tutor đang đọc câu hỏi và hình gốc…');
+      const result = await tutorRequest('solve',{bankQuestionId:row.id,engine:'CONNECTED',allowPaid:true,mode:'STANDARD'},controller.signal);
+      if (!node.open) return;
+      renderTutorResult(node.querySelector('[data-bank-tutor]'),result,{mode:'STANDARD'});
+      status(notice,'Đã nhận lời giải.');
+    });
+  }
 }
 
 export function versionHistory(root, store, kind, row) {

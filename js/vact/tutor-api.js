@@ -9,6 +9,8 @@ const messages = {
   'admin-required': 'Thao tác này dành cho quản trị viên.',
   'owner-required': 'Thao tác này dành cho chủ hệ thống.',
   'request-too-large': 'Nội dung quá dài. Hãy chọn phần cần dùng cho câu hỏi này.',
+  'tutor-bank-review': 'Câu trong kho cần được đối chiếu lại trước khi gửi cho AI Tutor.',
+  'tutor-bank-images': 'Tệp hình của câu bị thiếu hoặc vượt giới hạn gửi cho AI Tutor.',
   'tutor-invalid-question': 'Hãy kiểm tra nội dung đề và độ dài các trường.',
   'tutor-confirm-question': 'Hãy đối chiếu và xác nhận nội dung câu hỏi được chép từ ảnh hoặc bảng.',
   'tutor-invalid-result': 'Lời giải sai định dạng. Hãy kiểm tra JSON hoặc yêu cầu giải lại.',

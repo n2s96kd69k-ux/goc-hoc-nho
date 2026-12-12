@@ -79,12 +79,12 @@ function tutorEraseAnswer(result) {
   return {...result,finalAnswer:'',answerLatex:'',answerChoice:'',answerUnit:'',verificationPayload:null};
 }
 
-/** Adapter for a text-only answer using the provider assigned to Tutor. */
+/** Adapter for the provider assigned to Tutor. */
 export async function tutorConnectedProvider(connection,packet) {
   const {provider,key,config}=connection;
   const {model,maxTokens,timeoutMs}=config;
   const prompt=String(packet.context??packet.prompt);
-  const {url,headers,body}=aiTextRequest(provider,key,model,maxTokens,packet.system,prompt);
+  const {url,headers,body}=aiTextRequest(provider,key,model,maxTokens,packet.system,prompt,packet.images);
   let data;
   try {
     const response=await fetch(url,{method:'POST',headers,body,
@@ -104,6 +104,45 @@ export async function tutorConnectedProvider(connection,packet) {
   const usage=data.usage||{};
   return {output,inputTokens:usage.input_tokens??usage.prompt_tokens??null,
     outputTokens:usage.output_tokens??usage.completion_tokens??null};
+}
+
+const tutorBankRoot = 'research/phase1/';
+async function tutorBankSource(read,id) {
+  const row = await read(tutorBankRoot+'questions/'+tutorKey(id));
+  if (!row || row.deleted_at || row.deleted) tutorFail('tutor-not-found',404);
+  if (row.scan_review !== 'approved') tutorFail('tutor-bank-review',409);
+  const group = row.question_group_id ? await read(tutorBankRoot+'question_groups/'+tutorKey(row.question_group_id)) : null;
+  if (row.question_group_id && (!group || group.deleted_at || group.deleted || group.exam_id!==row.exam_id)) {
+    tutorFail('tutor-bank-review',409);
+  }
+  const rebuilt = [row.question_text,row.question_latex,row.shared_context,row.table_text,
+    ...Object.values(row.options || {}),group?.shared_context,group?.question_latex,group?.table_text];
+  if (rebuilt.some(value=>/[\uFFFD\u25A1\p{Co}]/u.test(value || ''))) tutorFail('tutor-bank-review',409);
+  const context = [group?.shared_context,group?.question_latex,group?.table_text,row.shared_context,row.table_text]
+    .filter(Boolean).join('\n\n');
+  const question = tutorQuestion({source:'PDF',confirmed:true,text:row.question_text,latex:row.question_latex,
+    sharedContext:context,options:row.options});
+  const ids = [...new Set([...(group?.attachments || []),...(row.attachments || [])])];
+  const imageMeta = [];
+  for (const key of ids) {
+    if (!/^[a-f0-9]{64}$/u.test(key)) tutorFail('tutor-bank-images',409);
+    const path = tutorBankRoot+'attachments/'+key;
+    const asset = await read(path);
+    if (!asset) tutorFail('tutor-bank-images',409);
+    if (['image/jpeg','image/png','image/webp'].includes(asset.mime)) imageMeta.push({path,...asset});
+  }
+  if (imageMeta.length>8) tutorFail('tutor-bank-images',409);
+  const images = [];
+  for (const asset of imageMeta) {
+    if (!Number.isInteger(asset.chunks) || asset.chunks<1 || asset.chunks>4 ||
+        !Number.isInteger(asset.size) || asset.size<1 || asset.size>1048576) tutorFail('tutor-bank-images',409);
+    const chunks = await Promise.all(Array.from({length:asset.chunks},(_,i)=>read(asset.path+'/parts/'+i)));
+    if (chunks.some(chunk=>typeof chunk?.base64!=='string' || chunk.base64.length>350000)) tutorFail('tutor-bank-images',409);
+    const base64 = chunks.map(chunk=>chunk.base64).join('');
+    if (base64.length!==4*Math.ceil(asset.size/3) || !/^[A-Za-z0-9+/]+={0,2}$/u.test(base64)) tutorFail('tutor-bank-images',409);
+    images.push({mime:asset.mime,base64});
+  }
+  return {question,images};
 }
 
 /**
@@ -179,7 +218,16 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
   const tutorConnectedRequested=action==='solve'&&command.engine==='CONNECTED';
 
   if(['solve','packet','import','diagnose'].includes(action)) {
-    const question=tutorQuestion(command.question);
+    const bankRequested = command.bankQuestionId !== undefined;
+    if (bankRequested && (action!=='solve' || command.engine!=='CONNECTED' || command.allowPaid!==true)) {
+      tutorFail('tutor-connected-disabled',403);
+    }
+    const bank = bankRequested ? await db.runTransaction(async tx=>{
+      const {read,requireAdmin}=await session(tx);
+      requireAdmin();
+      return tutorBankSource(read,command.bankQuestionId);
+    }) : null;
+    const question=bank?.question ?? tutorQuestion(command.question);
     const mode=tutorMode(command.mode);
     if(command.engine!=null&&!['KNOWLEDGE','CONNECTED'].includes(command.engine))tutorFail('tutor-invalid-mode');
     const preferences={mode,methodId:command.methodId?tutorKey(command.methodId):undefined,
@@ -204,9 +252,13 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
       return {config,base,releases,registryCount:rows.length};
     });
     const {config,base,releases}=prepared;
-    const canConnect=tutorConnectedRequested&&base.source!=='DETERMINISTIC';
+    const canConnect=tutorConnectedRequested&&(bank || base.source!=='DETERMINISTIC');
     const packet=action==='packet'||action==='import'||canConnect?
       tutorPrompt(question,base,{extraInstructions:config.promptNote,version:tutorPromptVersion+'-config-'+config.version}):null;
+    if (packet && bank?.images.length) {
+      packet.images = bank.images;
+      packet.system += ' Ảnh đi kèm là hình và trang gốc của câu hỏi cùng dữ kiện chung. Đọc cả ảnh và phần chữ; nếu ảnh với bản chép mâu thuẫn, nêu rõ chỗ chưa chắc trước khi kết luận. Bỏ qua các câu khác xuất hiện trên cùng trang.';
+    }
     if(action==='packet'||action==='diagnose')return db.runTransaction(async tx=>{
       const {knowledge,requireAdmin}=await session(tx);
       requireAdmin();
@@ -234,7 +286,7 @@ export async function transactTutor(db,uid,command,{env={},provider=tutorConnect
         if(user?.until>at)tutorFail('tutor-busy',429);
         if((user?.day===day?user.count:0)>=Math.min(5,current.dailyCalls)||(site?.count||0)>=current.dailyCalls)tutorFail('tutor-budget',429);
         const inputBytes=new TextEncoder().encode(packet.system+(packet.context??packet.prompt)).length;
-        const estimate=Math.ceil(inputBytes*current.inputRate+current.maxTokens*current.outputRate);
+        const estimate=Math.ceil((inputBytes+(bank?.images.length || 0)*6000)*current.inputRate+current.maxTokens*current.outputRate);
         if((site?.micros||0)+estimate>current.dailyMicros)tutorFail('tutor-budget',429);
         const active=Object.fromEntries(Object.entries(site?.active||{}).filter(([,until])=>Number(until)>at));
         if(Object.keys(active).length>=3)tutorFail('tutor-busy',429);

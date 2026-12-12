@@ -63,7 +63,7 @@ export function submit(node, handler) {
 }
 
 let katex;
-export async function renderMath(target, latex) {
+export async function renderMath(target, latex, displayMode = true) {
   if (!latex || !target) return;
   target.textContent = latex;
   try {
@@ -78,6 +78,27 @@ export async function renderMath(target, latex) {
     }
     const renderer = await katex;
     if (!target.isConnected || target.textContent !== latex) return;
-    renderer.render(latex, target,{displayMode:true, throwOnError:false, trust:false, maxExpand:200, maxSize:12});
+    renderer.render(latex, target,{displayMode, throwOnError:false, trust:false, maxExpand:200, maxSize:12});
   } catch { /* Keep the author's LaTeX visible when web fonts or CDN are unavailable. */ }
+}
+
+export function renderMixedMath(target) {
+  if (!target) return;
+  const value = target.textContent;
+  const tokens = /\\\(([^]*?)\\\)|\\\[([^]*?)\\\]/gu;
+  if (!tokens.test(value)) return;
+  tokens.lastIndex = 0;
+  const fragment = document.createDocumentFragment();
+  const formulas = [];
+  let offset = 0;
+  for (const match of value.matchAll(tokens)) {
+    fragment.append(document.createTextNode(value.slice(offset,match.index)));
+    const node = document.createElement('span');
+    fragment.append(node);
+    formulas.push([node,match[1] ?? match[2],match[2] !== undefined]);
+    offset = match.index+match[0].length;
+  }
+  fragment.append(document.createTextNode(value.slice(offset)));
+  target.replaceChildren(fragment);
+  for (const [node,latex,display] of formulas) void renderMath(node,latex,display);
 }

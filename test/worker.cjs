@@ -235,7 +235,7 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   const bill = await bankSearch('kiểm tra số dư');
   assert.equal(bill.status,429);
   const billText = await bill.text();
-  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v5',provider:'openai',upstreamStatus:429,requestId:'req_abc123'});
+  assert.deepEqual(JSON.parse(billText),{ok:false,error:'bank-ai-credits',diagnostics:'v6',provider:'openai',upstreamStatus:429,requestId:'req_abc123'});
   assert.ok(!billText.includes(keys.openai));
   const badParams = await bankSearch('kiểm tra cấu hình');
   assert.equal(badParams.status,502);
@@ -251,10 +251,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(docs.get(usage).count,usageBefore+1,'Recovery consumes one application search slot');
   const unreachable = await bankSearch('kiểm tra kết nối');
   assert.equal(unreachable.status,502);
-  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v5',provider:'openai',network:'connection',endpoint:'chat-completions'});
+  assert.deepEqual(await unreachable.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v6',provider:'openai',network:'connection',endpoint:'chat-completions'});
   const unreadable = await bankSearch('kiểm tra phản hồi');
   assert.equal(unreadable.status,502);
-  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v5',provider:'openai',
+  assert.deepEqual(await unreadable.json(),{ok:false,error:'bank-ai-response-format',diagnostics:'v6',provider:'openai',
    upstreamStatus:200,requestId:'req_abc123'});
   assert.equal((await settings({action:'activate',provider:'grok'})).status,200);
   readable = false;
@@ -338,10 +338,10 @@ test('V-ACT AI settings use encrypted keys, and OCR enforces access and quotas b
   assert.equal(openAiChatCalls,beforeOpenAiChatCalls);
   const dns = await bankSearch('TeamSoclo DNS lỗi','teamsoclo');
   assert.equal(dns.status,502);
-  assert.deepEqual(await dns.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v5',network:'dns',provider:'teamsoclo',endpoint:'responses'});
+  assert.deepEqual(await dns.json(),{ok:false,error:'bank-ai-connect',diagnostics:'v6',network:'dns',provider:'teamsoclo',endpoint:'responses'});
   const redirect = await bankSearch('TeamSoclo chuyển hướng','teamsoclo');
   assert.equal(redirect.status,502);
-  assert.deepEqual(await redirect.json(),{ok:false,error:'bank-ai-redirect',diagnostics:'v5',upstreamStatus:307,provider:'teamsoclo',endpoint:'responses'});
+  assert.deepEqual(await redirect.json(),{ok:false,error:'bank-ai-redirect',diagnostics:'v6',upstreamStatus:307,provider:'teamsoclo',endpoint:'responses'});
   assert.equal((await (await request('recognize',OWNER_UID)).json()).result.input,'image');
   assert.equal((await (await recognize(OWNER_UID)).json()).result.text,'Tiếng Việt');
   assert.equal(calls,13);

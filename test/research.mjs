@@ -26,3 +26,16 @@ test('imports valid and invalid rows with their source positions', () => {
   assert.equal(result.valid.length, 1);
   assert.deepEqual(result.invalid.map(row => row.line), [2, 3]);
 });
+
+test('PDF drafts keep the passage for questions 75–76 separate from preceding question text', async () => {
+  const {readPdfLayout} = await import('../js/research/pdf-drafts.js');
+  const text = [
+    'TOÁN HỌC', 'Câu 74. Tính lợi nhuận.', 'Dựa vào thông tin dưới đây để trả lời các câu từ 75 đến 76',
+    'Cho cấp số cộng.', 'Câu 75. Tính công sai.', 'Câu 76. Tính số hạng.',
+  ].join('\n');
+  const result = await readPdfLayout({text:async()=>text},1,1,new AbortController().signal,()=>{});
+  assert.deepEqual(result.groups,[{from:75,to:76,source_page:1,text:'Cho cấp số cộng.'}]);
+  assert.deepEqual(result.questions.map(row=>[row.question_number,row.question_text]),[
+    ['74','Tính lợi nhuận.'],['75','Tính công sai.'],['76','Tính số hạng.'],
+  ]);
+});

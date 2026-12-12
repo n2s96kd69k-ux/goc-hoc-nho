@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {initializeTestEnvironment,assertFails} from '@firebase/rules-unit-testing';
 import {doc,setDoc,getDocFromServer} from 'firebase/firestore';
 import {firestore} from '../worker/transport.mjs';
-import {transactTutor} from '../worker/tutor.mjs';
+import {transactTutor,tutorConnectedProvider} from '../worker/tutor.mjs';
 import {OWNER_UID} from '../worker/economy.mjs';
 import worker from '../worker/worker.js';
 
@@ -209,4 +209,52 @@ test('Tutor uses the research provider instead of the board provider after its m
         answerChoice:'',knowledgeVersionIds:[],limitations:[],unresolvedIssues:['Thiếu hàm số'],suggestedNextTopic:''}),inputTokens:10,outputTokens:10};
     }});
   assert.equal(calls,1);
+});
+
+
+test('approved bank question sends reconstructed math and original question and group images to Tutor',async()=>{
+  const transport=firestore(env);
+  const bank='research/phase1/';
+  const q=bank+'questions/rebuilt', group=bank+'question_groups/passage';
+  const first='a'.repeat(64), second='b'.repeat(64);
+  const images=[{mime:'image/jpeg',base64:'/9j/'},{mime:'image/png',base64:'iVBO'}];
+  await Promise.all([group,q].map(async path=>{
+    const data=path===group ? {exam_id:'exam',shared_context:'Dữ kiện chung',question_latex:'u_1=5',attachments:[first]} :
+      {exam_id:'exam',question_group_id:'passage',question_text:'Tìm số hạng của cấp số cộng.',question_latex:'u_2-u_1',
+        options:{A:'\\(u_1\\)'},attachments:[second],scan_review:'pending'};
+    await set(path,data);
+  }));
+  for (const [i,id] of [first,second].entries()) {
+    const path=bank+'attachments/'+id;
+    await set(path,{mime:images[i].mime,size:3,chunks:1});
+    await set(path+'/parts/0',{base64:images[i].base64});
+  }
+  const req={action:'solve',bankQuestionId:'rebuilt',engine:'CONNECTED',allowPaid:true,save:false};
+  const clock=()=>new Date(Date.now()+3*86400000);
+  await assert.rejects(transactTutor(transport,'tutor-admin',req,{env,clock}),/tutor-bank-review/);
+  await assert.rejects(transactTutor(transport,'tutor-student',req,{env,clock}),/admin-required/);
+  await rules.withSecurityRulesDisabled(async ctx=>{
+    const ref=doc(ctx.firestore(),...q.split('/'));
+    const existing=await getDocFromServer(ref);
+    await setDoc(ref,{...existing.data(),scan_review:'approved'});
+  });
+  const original=globalThis.fetch;
+  let called=0;
+  globalThis.fetch=async (url,options={})=>{
+    if (new URL(url).hostname !== 'gpt.teamsoclo.site') return original(url,options);
+    called++;
+    const blocks=JSON.parse(options.body).input[0].content;
+    const context=JSON.parse(blocks[0].text).question;
+    assert.equal(context.latex,'u_2-u_1');
+    assert.match(context.sharedContext,/Dữ kiện chung[\s\S]+u_1=5/);
+    assert.deepEqual(blocks.slice(1).map(block=>block.image_url),images.map(image=>'data:'+image.mime+';base64,'+image.base64));
+    return Response.json({status:'completed',output_text:JSON.stringify({explanation:'Dùng dữ kiện của đề.',solutionSteps:[],
+      finalAnswer:'',answerLatex:'',answerUnit:'',answerChoice:'',knowledgeVersionIds:[],limitations:[],unresolvedIssues:[],suggestedNextTopic:''}),
+    usage:{input_tokens:100,output_tokens:30}});
+  };
+  try {
+    const answer=await transactTutor(transport,'tutor-admin',req,{env,clock,provider:tutorConnectedProvider});
+    assert.equal(answer.source,'CONNECTED');
+    assert.equal(called,1);
+  } finally {globalThis.fetch=original;}
 });
