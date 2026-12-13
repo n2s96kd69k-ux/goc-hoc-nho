@@ -8,8 +8,10 @@ import {fileURLToPath} from 'node:url';
 import {resolve, extname} from 'node:path';
 import {chromium} from 'playwright';
 import {initializeTestEnvironment} from '@firebase/rules-unit-testing';
+import * as firestore from 'firebase/firestore';
 import {setDoc, doc, getDoc, getDocs, collection} from 'firebase/firestore';
 import {createPackage, envelope, REPORT} from '../js/research/phase3/protocol.mjs';
+import {createStore} from '../js/research/store-core.mjs';
 import {settings, reportFor} from './research-phase3-fixture.mjs';
 import worker from '../worker/worker.js';
 import {OWNER_UID} from '../worker/economy.mjs';
@@ -293,6 +295,12 @@ try {
   const notice = text => page.getByText(text,{exact:true}).last().waitFor();
   const activeDialogs = () => page.locator('dialog[open]');
   await page.getByRole('heading',{name:'Nghiên Cứu',exact:true}).waitFor();
+  const bulk = page.locator('[data-selection]');
+  await bulk.waitFor({timeout:4000});
+  await bulk.getByRole('checkbox',{name:'Chọn tất cả',exact:true}).waitFor({timeout:4000});
+  await bulk.getByRole('button',{name:'Xóa tất cả câu hỏi',exact:true}).waitFor({timeout:4000});
+  await bulk.getByText('Tổng số câu hỏi: 0',{exact:true}).waitFor({timeout:4000});
+  assert.equal(await bulk.evaluate(node=>getComputedStyle(node).position),'sticky');
   assert.equal(await page.getByRole('button',{name:'Cấu hình GPT',exact:true}).count(),0);
   for (const name of ['Tìm đề bằng GPT','Quét PDF / Word bằng GPT']) {
     await page.getByRole('button',{name,exact:true}).waitFor({timeout:4000});
@@ -895,8 +903,7 @@ try {
   await page.locator('[data-exam-details]').getByRole('heading',{name:'de-gpt',exact:true}).waitFor();
   const questionsPane = page.locator('[data-questions]');
   await questionsPane.getByText(/Câu 8 ·/).waitFor();
-  const bulk = page.locator('[data-selection]');
-  await bulk.getByRole('checkbox',{name:'Chọn tất cả câu hỏi trong bộ đề'}).click();
+  await bulk.getByRole('checkbox',{name:'Chọn tất cả',exact:true}).click();
   await bulk.getByText('Đã chọn 6 câu.',{exact:true}).waitFor();
   await questionsPane.getByRole('checkbox',{name:/Câu 8 ·/}).uncheck();
   await click('Xóa các câu đã chọn',bulk);
@@ -912,7 +919,7 @@ try {
   await click('Xác nhận',page.locator('dialog[open]').last());
   await page.locator('[data-exam-count]').getByText('2 câu hỏi',{exact:true}).waitFor();
   await click('Thùng rác câu hỏi');
-  await click('Xóa tất cả câu hỏi trong bộ đề',bulk);
+  await click('Xóa tất cả câu hỏi',bulk);
   await click('Xác nhận',page.locator('dialog[open]').last());
   await page.locator('[data-exam-count]').getByText('0 câu hỏi',{exact:true}).waitFor();
   await env.withSecurityRulesDisabled(async ctx=>{
@@ -954,6 +961,56 @@ try {
   assert.equal(claudeCalls.length,0);
   await click('Đóng',apiMission);
   console.log('PASS: phase 2 uses the assigned TeamSoclo key, model, and pricing from API AI');
+
+  const bank = createStore(firestore,env.authenticatedContext(testUid('admin')).firestore(),()=>testUid('admin'));
+  const largeExam = await bank.saveRecord('exam_sets',{title:'Đề kiểm tra qua hai trang'});
+  const secondExam = await bank.saveRecord('exam_sets',{title:'Đề kiểm tra xóa toàn kho'});
+  const largeIds = await bank.saveQuestions(Array.from({length:26},(_,index)=>({value:{
+    exam_id:largeExam,question_number:String(index+1),question_text:'Phân trang câu '+(index+1),
+  }})));
+  const [secondId] = await bank.saveQuestions([{value:{exam_id:secondExam,question_text:'Câu ở bộ đề khác'}}]);
+  await click('Bước 1 — Kho dữ liệu đề thi');
+  await click('Mở bộ đề',page.locator('[data-exams] li').filter({hasText:'Đề kiểm tra qua hai trang'}));
+  await bulk.getByText('Tổng số câu hỏi: 26',{exact:true}).waitFor();
+  await bulk.getByRole('checkbox',{name:'Chọn tất cả',exact:true}).click();
+  await bulk.getByText('Đã chọn 26 câu.',{exact:true}).waitFor();
+  await click('Trang sau',questionsPane);
+  await questionsPane.getByText('Trang 2',{exact:true}).waitFor();
+  assert.equal(await questionsPane.getByRole('checkbox').count(),1);
+  const lastPick = questionsPane.getByRole('checkbox');
+  assert.equal(await lastPick.isChecked(),true);
+  const lastId = await lastPick.getAttribute('data-pick');
+  await lastPick.uncheck();
+  await click('Xóa các câu đã chọn',bulk);
+  const selectedDialog = activeDialogs().last();
+  await selectedDialog.getByText(/Chuyển 25 câu hỏi thuộc bộ đề/).waitFor();
+  await click('Xác nhận',selectedDialog);
+  await bulk.getByText('Tổng số câu hỏi: 1',{exact:true}).waitFor();
+  assert.equal((await bank.get('questions',lastId)).deleted_at,null);
+  assert.equal((await bank.get('questions',secondId)).deleted_at,null);
+  assert.equal((await bank.listExamQuestions(largeExam,true)).length,25);
+
+  await click('Xem mọi bộ đề');
+  const globalCount = await bank.countQuestionScope('');
+  await bulk.getByText('Tổng số câu hỏi: ' + globalCount,{exact:true}).waitFor();
+  await bulk.getByRole('checkbox',{name:'Chọn tất cả',exact:true}).click();
+  await bulk.getByText('Đã chọn ' + globalCount + ' câu.',{exact:true}).waitFor();
+  await click('Bỏ chọn tất cả',bulk);
+  await bulk.getByText('Đã chọn 0 câu.',{exact:true}).waitFor();
+  await click('Xóa tất cả câu hỏi',bulk);
+  const globalDialog = activeDialogs().last();
+  await globalDialog.getByText(/toàn bộ .* mọi bộ đề đang hoạt động/).waitFor();
+  const consent = globalDialog.getByRole('checkbox',{name:/Xác nhận xóa câu hỏi/});
+  await click('Xác nhận',globalDialog);
+  assert.equal(await globalDialog.isVisible(),true);
+  assert.equal((await bank.get('questions',secondId)).deleted_at,null);
+  await consent.check();
+  await click('Xác nhận',globalDialog);
+  await bulk.getByText('Tổng số câu hỏi: 0',{exact:true}).waitFor();
+  assert.equal((await bank.listExamQuestions(largeExam,true)).length,largeIds.length);
+  assert.ok((await bank.get('questions',secondId)).deleted_at);
+  assert.equal((await bank.get('exam_sets',secondExam)).deleted,false);
+  console.log('PASS: persistent toolbar selects across pages and confirms global bulk trash with zero selection');
   const member=await open('member');
   await member.waitForURL(address+'/#/');
   assert.equal(await member.locator('.research-shell').count(),0);

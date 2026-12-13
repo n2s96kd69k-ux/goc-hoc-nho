@@ -332,12 +332,16 @@
 .research-search-row label { flex: 1 1 12rem; }
 .research-filters details[open] .research-form { margin-top: 4px; }
 .research-selection {
+  position: sticky;
+  top: var(--header-h, 0px);
+  z-index: 2;
   margin-block: 12px;
   padding: 10px 12px;
   border: 1px solid var(--research-accent);
   border-radius: 12px;
   background: var(--research-tint);
 }
+.research-selection-counts { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .research-selection p { margin: 0; font-weight: 800; }
 .research-selection [data-action="research-selected"] { color: var(--research-accent); border-color: var(--research-accent); }
 

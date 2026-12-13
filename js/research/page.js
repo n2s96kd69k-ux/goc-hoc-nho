@@ -3,7 +3,7 @@ import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
 import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verification} from './model.mjs?v=research-bank-management';
-import {researchStore} from './store.js?v=research-bank-management';
+import {researchStore} from './store.js?v=research-bulk-toolbar';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-bank-management';
 import {jsonImport, pdfImport} from './import-ui.js?v=research-bank-management';
 import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-bank-management';
@@ -83,7 +83,7 @@ export function mountResearch(root, alive, standalone = false) {
   const notice = root.querySelector('.research-status');
   let section = 'bank', sectionTicket = 0, exam = null, examPage = pager(), questionPage = pager(), deletedExams = false, deletedQuestions = false;
   let examRows = [], questionRows = [], filter = {};
-  let examKey = '', examError = '', examCount = null;
+  let examKey = '', examError = '', examCount = null, scopeCount = null;
   let examTicket = 0, questionTicket = 0, statsTicket = 0, chooseTicket = 0, countTicket = 0, selectionTicket = 0;
   let selectionBusy = false, allSelected = false;
   const selected = new Map();
@@ -114,14 +114,14 @@ export function mountResearch(root, alive, standalone = false) {
       '<details><summary>Bộ lọc</summary><div class="research-form">' +
       Object.entries(filters).map(([key,label]) => field(key,label,filter[key],{options:filterOptions[key]})).join('') +
       '</div></details></form>' +
-      '<div class="research-selection" data-selection hidden>' +
-        '<div data-exam-bulk><label class="research-check"><input type="checkbox" data-pick-page>' +
+      '<div class="research-selection" data-selection role="group" aria-label="Quản lý câu hỏi">' +
+        '<div class="research-actions"><label class="research-check"><input type="checkbox" data-pick-all>' +
+          '<span>Chọn tất cả</span></label><label class="research-check"><input type="checkbox" data-pick-page>' +
           '<span>Chọn tất cả câu trên trang này</span></label>' +
-        '<label class="research-check"><input type="checkbox" data-pick-all>' +
-          '<span>Chọn tất cả câu hỏi trong bộ đề</span></label></div>' +
-        '<p data-picked role="status" aria-atomic="true"></p>' +
+        '</div><div class="research-selection-counts" role="status" aria-atomic="true">' +
+          '<p data-scope-count></p><p data-picked></p></div>' +
         actions(button('Bỏ chọn tất cả','clear-picked'),button('Xóa các câu đã chọn','delete-picked','','danger'),
-          button('Xóa tất cả câu hỏi trong bộ đề','delete-all','','danger'),button('Khôi phục các câu đã chọn','restore-picked'),
+          button('Xóa tất cả câu hỏi','delete-all','','danger'),button('Khôi phục các câu đã chọn','restore-picked'),
           button('AI giải các câu đã chọn','solve-picked'),button('AI giải toàn bộ câu chưa có đáp án','solve-all')) +
         '<div data-active-selection>' + actions(button('Nghiên cứu các câu đã chọn','research-selected'),
           button('Xuất câu đã chọn','export'),button('Phân loại câu đã chọn','bulk')) + '</div></div>' +
@@ -215,7 +215,7 @@ export function mountResearch(root, alive, standalone = false) {
     const node = content.querySelector('[data-exam-details]');
     if (!node) return;
     const waiting = Boolean(examKey && !exam);
-    content.querySelector('[data-question-work]').hidden = waiting;
+    for (const control of content.querySelector('.research-filters').elements) control.disabled = waiting;
     content.querySelector('[data-action="question-trash"]').disabled = waiting;
     node.setAttribute('aria-busy',String(waiting && !examError));
     if (waiting) {
@@ -244,19 +244,27 @@ export function mountResearch(root, alive, standalone = false) {
     if (attached.length) void showAssets(store,node.querySelector('[data-original]'),attached);
   }
   async function countQuestions() {
+    if (!rendered() || examKey && !exam) return;
     const target = content.querySelector('[data-exam-count]');
-    if (!target || !exam) return;
-    const key = exam.id, request = ++countTicket;
-    target.textContent = 'Đang đếm câu hỏi…';
+    const total = content.querySelector('[data-scope-count]');
+    const key = examKey, trash = deletedQuestions, request = ++countTicket;
+    const current = () => rendered() && total.isConnected && request === countTicket && examKey === key && deletedQuestions === trash;
+    if (target && examCount === null) target.textContent = 'Đang đếm câu hỏi…';
     try {
-      const count = await store.countExamQuestions(key);
-      if (!rendered() || !target.isConnected || request !== countTicket || exam?.id !== key) return;
-      examCount = count;
-      target.textContent = amount.format(count) + ' câu hỏi';
+      const counts = key && trash ? [store.countQuestionScope(key,true),store.countExamQuestions(key)] : [store.countQuestionScope(key,trash)];
+      const [count,activeCount = count] = await Promise.all(counts);
+      if (!current()) return;
+      scopeCount = count;
+      if (target) {
+        examCount = activeCount;
+        target.textContent = amount.format(activeCount) + ' câu hỏi';
+      }
       paintSelected();
     } catch (error) {
-      if (rendered() && target.isConnected && request === countTicket && exam?.id === key) {
-        retry(target,error.message || 'Không đếm được câu hỏi.','retry-count');
+      if (current()) {
+        if (target && examCount === null) retry(target,error.message || 'Không đếm được câu hỏi.','retry-count');
+        total.textContent = 'Tổng số câu hỏi: chưa tải được.';
+        show(error.message || 'Không đếm được câu hỏi.',true);
       }
     }
   }
@@ -314,9 +322,8 @@ export function mountResearch(root, alive, standalone = false) {
         const meta = [...new Set([row.subject,row.subtopic,row.extraction_status === 'extracted' && 'Đã trích xuất',
           row.official_answer && 'Có đáp án chính thức',aiStatus,verification[row.verification_status],
           duplicates[row.duplicate_status],splits[row.research_status]].filter(Boolean))];
-        return '<li><div class="research-question-main">' + (deletedQuestions && !exam ? '<strong>' + title + '</strong>' :
-          '<label class="research-check"><input type="checkbox" data-pick="' + esc(row.id) + '"' +
-          (selected.has(row.id) ? ' checked' : '') + '><strong>' + title + '</strong></label>') +
+        return '<li><div class="research-question-main"><label class="research-check"><input type="checkbox" data-pick="' + esc(row.id) + '"' +
+          (selected.has(row.id) ? ' checked' : '') + '><strong>' + title + '</strong></label>' +
           (meta.length ? '<div class="research-tags">' + meta.map(label=>'<small>'+esc(label)+'</small>').join('') + '</div>' : '') +
           '<details data-inline-question><summary>Nội dung và đáp án</summary><div></div></details>' +
           '</div>' + actions(button('Xem câu','view',attribute(row.id)),button('Lịch sử','history',attribute(row.id),'quiet'),
@@ -344,32 +351,32 @@ export function mountResearch(root, alive, standalone = false) {
     const bar = content.querySelector('[data-selection]');
     if (!bar) return;
     const hasExam = Boolean(exam), hasSelection = selected.size > 0;
-    const hasQuestions = examCount !== 0 || deletedQuestions;
-    bar.hidden = (!hasExam && !hasSelection) || Boolean(examKey && !exam);
+    const ready = !examKey || hasExam;
+    const hasQuestions = scopeCount !== 0;
     bar.setAttribute('aria-busy',String(selectionBusy));
+    bar.querySelector('[data-scope-count]').textContent = 'Tổng số câu hỏi: ' + (scopeCount === null ? '—' : amount.format(scopeCount));
     bar.querySelector('[data-picked]').textContent = selectionBusy ? 'Đang chọn câu hỏi…' : 'Đã chọn ' + amount.format(selected.size) + ' câu.';
-    bar.querySelector('[data-exam-bulk]').hidden = !hasExam;
     const selectAll = bar.querySelector('[data-pick-all]');
-    selectAll.disabled = selectionBusy || !hasQuestions;
-    selectAll.checked = selectionBusy || hasSelection && (allSelected || !deletedQuestions && selected.size === examCount);
+    selectAll.disabled = !ready || selectionBusy || !hasQuestions;
+    selectAll.checked = selectionBusy || hasSelection && (allSelected || selected.size === scopeCount);
     selectAll.indeterminate = hasSelection && !selectAll.checked;
     const pickPage = bar.querySelector('[data-pick-page]');
     const pickedOnPage = questionRows.filter(row => selected.has(row.id)).length;
-    pickPage.disabled = selectionBusy || !questionRows.length;
+    pickPage.disabled = !ready || selectionBusy || !questionRows.length;
     pickPage.checked = questionRows.length > 0 && pickedOnPage === questionRows.length;
     pickPage.indeterminate = pickedOnPage > 0 && !pickPage.checked;
     bar.querySelector('[data-active-selection]').hidden = deletedQuestions || !hasSelection;
     for (const [action,visible,enabled] of [
       ['clear-picked',true,hasSelection],
-      ['delete-picked',hasExam && !deletedQuestions,hasSelection],
-      ['delete-all',hasExam && !deletedQuestions,hasQuestions],
-      ['restore-picked',hasExam && deletedQuestions,hasSelection],
+      ['delete-picked',!deletedQuestions,hasSelection],
+      ['delete-all',!deletedQuestions,hasQuestions],
+      ['restore-picked',deletedQuestions,hasSelection],
       ['solve-picked',hasExam && !deletedQuestions,hasSelection],
       ['solve-all',hasExam && !deletedQuestions,hasQuestions],
     ]) {
       const control = bar.querySelector('[data-action="' + action + '"]');
       control.hidden = !visible;
-      control.disabled = selectionBusy || !enabled;
+      control.disabled = !ready || selectionBusy || !enabled || control.hasAttribute('data-running');
     }
     content.querySelectorAll('[data-pick]').forEach(control => {
       control.checked = selected.has(control.dataset.pick);
@@ -383,18 +390,18 @@ export function mountResearch(root, alive, standalone = false) {
     selected.clear();
     paintSelected();
   }
-  async function selectExamQuestions(checked) {
+  async function selectScopeQuestions(checked) {
     if (!checked) return clearSelection();
-    if (!exam) return;
     const request = ++selectionTicket;
     selectionBusy = true;
     paintSelected();
     try {
-      const rows = await store.listExamQuestions(exam.id,deletedQuestions);
+      const rows = await store.listQuestionScope(examKey,deletedQuestions);
       if (!rendered() || request !== selectionTicket) return;
       selected.clear();
       for (const row of rows) selected.set(row.id,row);
       allSelected = rows.length > 0;
+      scopeCount = rows.length;
     } catch (error) {
       if (rendered() && request === selectionTicket) show(error.message,true);
     } finally {
@@ -431,6 +438,9 @@ export function mountResearch(root, alive, standalone = false) {
     exam = null;
     examError = '';
     examCount = null;
+    scopeCount = null;
+    questionRows = [];
+    content.querySelector('[data-questions]').replaceChildren();
     questionPage = pager();
     markExam();
     paintExam();
@@ -474,13 +484,18 @@ export function mountResearch(root, alive, standalone = false) {
     questionPage = pager();
     await refresh(message);
   }
-  function confirmTrash(parent, rows, deleted) {
+  function confirmTrash(parent, rows, deleted, all = false) {
     if (!rows.length) throw Error(deleted ? 'Không có câu hỏi để xóa.' : 'Chọn câu hỏi cần khôi phục.');
     const total = amount.format(rows.length);
     const title = deleted ? 'Xóa câu hỏi' : 'Khôi phục câu hỏi';
-    const message = deleted ? 'Chuyển ' + total + ' câu hỏi của bộ đề “' + parent.title + '” vào thùng rác?' :
-      'Khôi phục ' + total + ' câu hỏi của bộ đề “' + parent.title + '”?';
-    const modal = dialog(dialogs,title,'<p>' + esc(message) + '</p><p data-trash-progress role="status"></p><form>' +
+    const scope = parent ? 'bộ đề “' + parent.title + '”' : all ? 'mọi bộ đề đang hoạt động' :
+      amount.format(new Set(rows.map(row => row.exam_id)).size) + ' bộ đề được chọn';
+    const message = deleted ? 'Chuyển ' + (all ? 'toàn bộ ' : '') + total + ' câu hỏi thuộc ' + scope + ' vào thùng rác?' :
+      'Khôi phục ' + total + ' câu hỏi thuộc ' + scope + '?';
+    const modal = dialog(dialogs,title,'<p>' + esc(message) + '</p>' +
+      (all ? '<p>Phạm vi bao gồm mọi trang và cả những câu ngoài bộ lọc hiện tại.</p>' : '') +
+      '<p data-trash-progress role="status"></p><form>' +
+      (all && !parent ? '<label class="research-check"><input type="checkbox" required> Xác nhận xóa câu hỏi trong mọi bộ đề đang hoạt động</label>' : '') +
       '<button type="submit" class="btn ' + (deleted ? 'btn-danger' : 'btn-primary') + '">Xác nhận</button></form>');
     const operationId = crypto.randomUUID();
     const close = modal.querySelector('[data-action="close"]');
@@ -490,7 +505,7 @@ export function mountResearch(root, alive, standalone = false) {
       let confirmed = 0;
       close.disabled = true;
       try {
-        await store.changeQuestionTrash(parent.id,rows,deleted,{operationId,onProgress:(saved,count)=>{
+        await store.changeQuestionScopeTrash(parent?.id,rows,deleted,{operationId,onProgress:(saved,count)=>{
           confirmed = saved;
           progress.textContent = 'Đã xử lý ' + amount.format(saved) + '/' + amount.format(count) + ' câu.';
         }});
@@ -598,7 +613,13 @@ export function mountResearch(root, alive, standalone = false) {
     'retry-questions':questions,
     'retry-count':countQuestions,
     'exam-trash':() => { deletedExams = !deletedExams; examPage = pager(); return exams(); },
-    'question-trash':() => { deletedQuestions = !deletedQuestions; clearSelection(); questionPage = pager(); return questions(); },
+    'question-trash':() => {
+      deletedQuestions = !deletedQuestions;
+      scopeCount = null;
+      clearSelection();
+      questionPage = pager();
+      return Promise.all([questions(),countQuestions()]);
+    },
     'exam-prev':() => { turn(examPage,false); return exams(); },
     'exam-next':() => { turn(examPage,true); return exams(); },
     'question-prev':() => { turn(questionPage,false); return questions(); },
@@ -627,9 +648,9 @@ export function mountResearch(root, alive, standalone = false) {
     },
     'delete-picked':() => confirmTrash(exam,[...selected.values()],true),
     'delete-all':async () => {
-      const parent = exam;
-      const rows = await store.listExamQuestions(parent.id);
-      if (rendered() && exam?.id === parent.id && !deletedQuestions) confirmTrash(parent,rows,true);
+      const parent = exam, ticket = chooseTicket, scope = selectionTicket;
+      const rows = await store.listQuestionScope(examKey);
+      if (rendered() && ticket === chooseTicket && scope === selectionTicket && !deletedQuestions) confirmTrash(parent,rows,true,true);
     },
     'restore-picked':() => confirmTrash(exam,[...selected.values()],false),
     'restore':async row => {
@@ -694,7 +715,7 @@ export function mountResearch(root, alive, standalone = false) {
   };
   content.onchange = event => {
     if (!rendered()) return;
-    if (event.target.matches('[data-pick-all]')) return void selectExamQuestions(event.target.checked);
+    if (event.target.matches('[data-pick-all]')) return void selectScopeQuestions(event.target.checked);
     if (event.target.matches('[data-pick-page]')) {
       for (const row of questionRows) {
         if (event.target.checked) selected.set(row.id,row);
@@ -720,9 +741,14 @@ export function mountResearch(root, alive, standalone = false) {
     const handler = control && handlers[control.dataset.action];
     if (!handler || control.disabled) return;
     control.disabled = true;
+    control.dataset.running = '';
     try { await handler(questionRows.find(row => row.id === control.dataset.id),control.dataset.id); }
     catch (error) { show(error.message || 'Không thể thực hiện thao tác.',true); }
-    finally { control.disabled = false; }
+    finally {
+      delete control.dataset.running;
+      control.disabled = false;
+      if (rendered() && control.closest('[data-selection]')) paintSelected();
+    }
   };
 
   async function switchSection(next, panel) {

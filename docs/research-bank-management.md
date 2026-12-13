@@ -4,7 +4,7 @@
 
 Trong **Nghiên Cứu → Kho đề thi**, bấm **Mở bộ đề** để tải danh sách câu theo mã bộ đề. Nút mở PDF nguồn được đặt riêng. Khi chuyển sang bộ đề khác, danh sách dùng lại trang đầu và phạm vi của bộ đề vừa chọn. Bảng câu hỏi hiển thị lỗi tải và thao tác thử lại.
 
-Thanh công cụ có ô chọn từng câu, chọn tất cả trên trang đang hiển thị và chọn toàn bộ bộ đề. **Xóa đã chọn** chuyển các câu được tích vào thùng rác. **Xóa tất cả câu trong bộ đề** lấy phạm vi của bộ đề từ kho và xử lý qua toàn bộ các trang. Hộp xác nhận ghi số lượng và tên bộ đề. Thùng rác hỗ trợ khôi phục từng câu và các câu đã chọn. Các thao tác chỉ thay đổi câu hỏi và chỉ mục liên quan, giữ lại bộ đề và PDF nguồn.
+Thanh công cụ dưới **Bộ lọc** luôn hiển thị tổng số câu và số đã chọn. **Chọn tất cả** lấy câu qua mọi trang của bộ đề đang mở hoặc của mọi bộ đề đang hoạt động trong chế độ **Xem mọi bộ đề**. **Xóa các câu đã chọn** chuyển các câu được tích vào thùng rác. **Xóa tất cả câu hỏi** chuyển toàn bộ câu trong phạm vi hiện tại, kể cả các câu ngoài bộ lọc. Hộp thoại ghi số câu và phạm vi, đồng thời yêu cầu đánh dấu xác nhận khi xóa toàn kho. Thùng rác hỗ trợ khôi phục từng câu và các câu đã chọn. Bộ đề và PDF nguồn vẫn truy cập được sau khi chuyển câu vào thùng rác.
 
 Ngân hàng hiện dùng quyền quản trị chung với các bộ đề cũ. Nếu một bộ đề có `owner_uid`, Firestore kiểm tra chủ bộ đề hoặc chủ hệ thống khi đưa câu vào thùng rác và khôi phục. Mã bộ đề của câu là bất biến. Mỗi giao dịch kiểm tra lại mã, phiên bản và trạng thái trước khi thay đổi câu, lịch sử, chỉ mục và thống kê.
 

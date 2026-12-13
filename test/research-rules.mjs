@@ -191,6 +191,12 @@ test('question exam linkage is immutable and an owned exam can only enter or lea
   await ownerStore.saveRecord('exam_sets',{...oldExam,notes:'Đã cập nhật'},oldExam);
   assert.equal((await ownerStore.get('exam_sets',owned)).owner_uid,ownerUid);
   const [key] = await ownerStore.saveQuestions([{value:{exam_id:owned,question_text:'Câu hỏi có chủ sở hữu'}}]);
+  const [otherKey] = await store.saveQuestions([{value:{exam_id:different,question_text:'Câu hỏi thuộc bộ đề quản trị chung'}}]);
+  const globalRows = await store.listQuestionScope('');
+  const mixed = [globalRows.find(row=>row.id===otherKey),globalRows.find(row=>row.id===key)];
+  await assert.rejects(store.changeQuestionScopeTrash('',mixed,true),/Bạn không có quyền/);
+  assert.equal((await store.get('questions',otherKey)).deleted_at,null);
+  assert.equal((await store.get('questions',key)).deleted_at,null);
   const qref = firestore.doc(adminDb,'research','phase1','questions',key);
   await assertFails(firestore.updateDoc(qref,{exam_id:different}));
   await assertFails(firestore.updateDoc(qref,{deleted_at:new Date().toISOString()}));

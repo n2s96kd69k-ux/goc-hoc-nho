@@ -88,7 +88,7 @@ const metrics = (doc, direction) => {
   return out;
 };
 
-export function createStore(sdk, db, actor) {
+export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
   const {collection, doc, getDocFromServer, getDocsFromServer, getCountFromServer, query, where, limit, startAfter, orderBy,
     runTransaction, increment} = sdk;
   const ref = (...segments) => doc(db, ...ROOT, ...segments);
@@ -115,16 +115,45 @@ export function createStore(sdk, db, actor) {
     return result;
   }
   const read = async (tx, kind, key) => data(await tx.get(ref(kind, key)));
+  const openExam = (value, examId) => value && !value.deleted_at && !value.deleted && (!value.exam_id || value.exam_id === examId);
   function checkExamScope(value, examId) {
-    if (!value || value.deleted_at || value.deleted || (value.exam_id && value.exam_id !== examId)) {
+    if (!openExam(value,examId)) {
       throw Error('Không tìm thấy bộ đề đang hoạt động.');
     }
   }
+  function checkTrashScope(value, examId) {
+    checkExamScope(value,examId);
+    if (value.owner_uid && value.owner_uid !== actor() && !systemOwner) {
+      throw Error('Bạn không có quyền chuyển câu hỏi của bộ đề “' + value.title + '”.');
+    }
+  }
+  const questionFacet = (key, deleted) => (deleted ? 'deleted:' : 'active:') + (queryFacets({exam_id:key})[0] || '*');
+  const openExams = async () => (await all('exam_sets')).filter(value => openExam(value,value.id));
   async function listExamQuestions(examId, deleted = false) {
     const key = id(examId);
     if (!key) throw Error('Chọn bộ đề trước.');
     checkExamScope(await get('exam_sets',key),key);
     return (await all('questions',[where('exam_id','==',key)])).filter(value => Boolean(value.deleted_at) === deleted);
+  }
+  async function listQuestionScope(examId, deleted = false) {
+    if (examId) return listExamQuestions(examId,deleted);
+    const [exams,rows] = await Promise.all([openExams(),all('questions',[where('facets','array-contains',questionFacet('',deleted))])]);
+    const keys = new Set(exams.map(value => value.id));
+    return rows.filter(value => keys.has(value.exam_id) && Boolean(value.deleted_at) === deleted);
+  }
+  async function countExamQuestions(key, deleted = false) {
+    const result = await getCountFromServer(query(col('questions'),where('facets','array-contains',questionFacet(key,deleted))));
+    return result.data().count;
+  }
+  async function countQuestionScope(examId, deleted = false) {
+    if (examId) return countExamQuestions(examId,deleted);
+    const exams = await openExams();
+    let total = 0;
+    for (let start=0; start<exams.length; start+=12) {
+      const counts = await Promise.all(exams.slice(start,start+12).map(value => countExamQuestions(value.id,deleted)));
+      total += counts.reduce((sum,count) => sum+count,0);
+    }
+    return total;
   }
   function putAsset(tx, asset) {
     const {id:key, base64, ...metadata} = asset;
@@ -386,13 +415,16 @@ export function createStore(sdk, db, actor) {
     });
   }
 
-  async function changeQuestionTrash(examId, rows, deleted, {operationId = uuid(), onProgress = () => {}} = {}) {
-    const scope = id(examId);
+  function validateTrashRows(scope, rows, deleted) {
     if (!scope || typeof deleted !== 'boolean' || rows.some(value => value.exam_id !== scope ||
         Boolean(value.deleted_at) === deleted || !id(value.id) || !Number.isInteger(value.version) || value.version < 1) ||
         new Set(rows.map(value => value.id)).size !== rows.length) {
       throw Error('Danh sách chứa câu hỏi sai bộ đề, phiên bản hoặc trạng thái.');
     }
+  }
+  async function changeQuestionTrash(examId, rows, deleted, {operationId = uuid(), onProgress = () => {}} = {}) {
+    const scope = id(examId);
+    validateTrashRows(scope,rows,deleted);
     checkExamScope(await get('exam_sets',scope),scope);
     let chunk = [], bytes = 0, index = 0, saved = 0;
     async function writeChunk() {
@@ -414,6 +446,34 @@ export function createStore(sdk, db, actor) {
     } catch (error) {
       if (!saved) throw error;
       throw Error('Đã hoàn tất ' + saved + '/' + rows.length + ' câu. ' + error.message,{cause:error});
+    }
+  }
+
+  async function changeQuestionScopeTrash(examId, rows, deleted, {operationId = uuid(), onProgress = () => {}} = {}) {
+    if (examId) return changeQuestionTrash(examId,rows,deleted,{operationId,onProgress});
+    const groups = new Map();
+    for (const row of rows) {
+      const group = groups.get(row.exam_id) || [];
+      group.push(row);
+      groups.set(row.exam_id,group);
+    }
+    const exams = new Map((await openExams()).map(value => [value.id,value]));
+    for (const [key,group] of groups) {
+      validateTrashRows(key,group,deleted);
+      checkTrashScope(exams.get(key),key);
+    }
+    let completed = 0, saved = 0, index = 0;
+    try {
+      for (const [key,group] of groups) {
+        completed += await changeQuestionTrash(key,group,deleted,{operationId:operationId + '-' + index++,onProgress:count => {
+          saved = completed + count;
+          onProgress(saved,rows.length);
+        }});
+      }
+      return completed;
+    } catch (error) {
+      if (!saved) throw error;
+      throw Error('Đã hoàn tất ' + saved + '/' + rows.length + ' câu trong kho. ' + error.message,{cause:error});
     }
   }
 
@@ -606,14 +666,12 @@ export function createStore(sdk, db, actor) {
   }
 
   return {
-    get, loadAsset, saveRecord, saveQuestions, changeQuestionTrash, listExamQuestions, duplicateMatches, exportRows, prepareImport, commitImport,
+    get, loadAsset, saveRecord, saveQuestions, changeQuestionTrash, changeQuestionScopeTrash, listExamQuestions, listQuestionScope,
+    duplicateMatches, exportRows, prepareImport, commitImport,
     listExams:(cursor, deleted = false) => page('exam_sets', [where('deleted','==',deleted)], cursor),
     listGroups:examId => all('question_groups', [where('exam_id','==',examId)]),
     listCategories:cursor => page('categories',[],cursor),
-    countExamQuestions:async key => {
-      const result = await getCountFromServer(query(col('questions'),where('exam_id','==',id(key)),where('deleted_at','==',null)));
-      return result.data().count;
-    },
+    countExamQuestions, countQuestionScope,
     listQuestions:async (values, cursor, deleted = false) => {
       const {media, exam_id:examId, ...queryValues} = values;
       const keys = queryFacets(queryValues);
@@ -623,6 +681,11 @@ export function createStore(sdk, db, actor) {
       const result = await page('questions', constraints, cursor);
       result.rows = result.rows.filter(value => (!examId || value.exam_id === examId) && Boolean(value.deleted_at) === deleted &&
         remaining.every(key => value.facets.includes(state + ':' + key)));
+      if (!examId) {
+        const parents = new Map(await Promise.all(unique(result.rows.map(value => value.exam_id))
+          .map(async key => [key,await get('exam_sets',key)])));
+        result.rows = result.rows.filter(value => openExam(parents.get(value.exam_id),value.exam_id));
+      }
       if (media) {
         const groups = new Map(await Promise.all(unique(result.rows.map(value => value.question_group_id))
           .map(async key => [key, await get('question_groups',key)])));
