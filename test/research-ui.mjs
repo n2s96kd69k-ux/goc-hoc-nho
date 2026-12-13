@@ -11,7 +11,7 @@ import {initializeTestEnvironment} from '@firebase/rules-unit-testing';
 import * as firestore from 'firebase/firestore';
 import {setDoc, doc, getDoc, getDocs, collection} from 'firebase/firestore';
 import {createPackage, envelope, REPORT} from '../js/research/phase3/protocol.mjs';
-import {createStore} from '../js/research/store-core.mjs';
+import {createStore, makeAsset} from '../js/research/store-core.mjs';
 import {settings, reportFor} from './research-phase3-fixture.mjs';
 import worker from '../worker/worker.js';
 import {OWNER_UID} from '../worker/economy.mjs';
@@ -233,7 +233,7 @@ async function open(role) {
   page.setDefaultTimeout(15000);
   await page.route('**/js/cloud.js',route=>route.fulfill({contentType:'text/javascript',body:fixture(role)}));
   await page.route('**/js/studyPresence.js',route=>route.fulfill({contentType:'text/javascript',body:'export const startStudyPresence=()=>()=>{};'}));
-  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|practice|config|run|solve)|vact\/(?:ai-settings|research-check))$/,async route=>{
+  await page.route(/\/api\/(?:research\/(?:validation|bank-ai(?:\/(?:scan|search))?|practice|config|run|solve|trash\/purge)|vact\/(?:ai-settings|research-check))$/,async route=>{
     const headers={'Access-Control-Allow-Origin':address,'Access-Control-Allow-Headers':'Authorization, Content-Type',
       'Access-Control-Allow-Methods':'GET, POST, OPTIONS'};
     const method=route.request().method();
@@ -1011,6 +1011,70 @@ try {
   assert.ok((await bank.get('questions',secondId)).deleted_at);
   assert.equal((await bank.get('exam_sets',secondExam)).deleted,false);
   console.log('PASS: persistent toolbar selects across pages and confirms global bulk trash with zero selection');
+
+  await click('Mở bộ đề',page.locator('[data-exams] li').filter({hasText:'Đề kiểm tra xóa toàn kho'}));
+  await click('Thùng rác câu hỏi');
+  const questionBinRow = questionsPane.getByRole('listitem').filter({hasText:'Câu ở bộ đề khác'});
+  await click('Xóa vĩnh viễn',questionBinRow);
+  const questionPurge = page.getByRole('dialog',{name:'Xóa vĩnh viễn câu hỏi'});
+  await click('Xóa vĩnh viễn câu hỏi',questionPurge);
+  assert.ok(await questionPurge.isVisible());
+  assert.ok((await bank.get('questions',secondId)).deleted_at);
+  await questionPurge.getByRole('checkbox').check();
+  await click('Xóa vĩnh viễn câu hỏi',questionPurge);
+  await notice('Đã xóa vĩnh viễn 1 câu hỏi.');
+  assert.equal(await bank.get('questions',secondId),null);
+  assert.ok(await bank.get('exam_sets',secondExam));
+
+  const purgePdf = await makeAsset('ban-goc.pdf','application/pdf',pdfFixture());
+  const purgeExam = await bank.saveRecord('exam_sets',{title:'Đề cũ cần xóa vĩnh viễn',attachments:[purgePdf.id]},null,[purgePdf]);
+  const purgeGroup = await bank.saveRecord('question_groups',{exam_id:purgeExam,title:'Nhóm cần xóa',shared_context:'Dữ kiện câu cũ'});
+  const [keptUntilPurge,trashedBeforePurge] = await bank.saveQuestions(['Câu đang lưu trong đề cũ','Câu đã bỏ vào thùng rác'].map(question_text=>({
+    value:{exam_id:purgeExam,question_group_id:purgeGroup,question_text,subject:'Vật lý'},
+  })));
+  await bank.changeQuestionTrash(purgeExam,[await bank.get('questions',trashedBeforePurge)],true);
+  const groupBefore = await bank.get('question_groups',purgeGroup);
+  await bank.saveRecord('question_groups',{...groupBefore,title:'Đã sửa nhóm dữ kiện'},groupBefore);
+  const purgeRequest = (kind,key,version,uid=testUid('admin')) => worker.fetch(new Request('https://worker/api/research/trash/purge',{
+    method:'POST',headers:{Authorization:'Bearer '+uid,'Content-Type':'application/json'},
+    body:JSON.stringify({kind,id:key,version,confirmed:true}),
+  }),workerEnv);
+  const originalExam = await bank.get('exam_sets',purgeExam);
+  assert.equal((await purgeRequest('exam',purgeExam,originalExam.version)).status,409);
+  assert.equal((await purgeRequest('exam',purgeExam,originalExam.version,testUid('member'))).status,403);
+  await click('Bước 2 — Nghiên cứu AI');
+  await click('Bước 1 — Kho dữ liệu đề thi');
+  const examList = page.locator('[data-exams]');
+  const oldExamRow = examList.getByRole('listitem').filter({hasText:'Đề cũ cần xóa vĩnh viễn'});
+  await click('Xóa bộ đề',oldExamRow);
+  await click('Xác nhận',activeDialogs().last());
+  await notice('Đã chuyển bộ đề vào thùng rác.');
+  assert.ok(await bank.get('questions',keptUntilPurge));
+  const beforePurge = await bank.stats();
+  const trashedExam = await bank.get('exam_sets',purgeExam);
+  assert.equal((await purgeRequest('exam',purgeExam,originalExam.version)).status,409);
+  const beginPurge = await purgeRequest('exam',purgeExam,trashedExam.version);
+  assert.equal(beginPurge.status,200);
+  assert.equal((await beginPurge.json()).result.done,false);
+  assert.equal((await bank.get('exam_sets',purgeExam)).purging,true);
+  await assert.rejects(firestore.updateDoc(doc(env.authenticatedContext(testUid('admin')).firestore(),'research','phase1','exam_sets',purgeExam),
+    {deleted:false,deleted_at:null}),{code:'permission-denied'});
+  await click('Thùng rác bộ đề');
+  await click('Tiếp tục xóa vĩnh viễn',oldExamRow);
+  const examPurge = page.getByRole('dialog',{name:'Xóa vĩnh viễn bộ đề'});
+  await examPurge.getByText(/Đề cũ cần xóa vĩnh viễn.*2 câu hỏi/).waitFor();
+  await examPurge.getByRole('checkbox').check();
+  await click('Xóa vĩnh viễn bộ đề',examPurge);
+  await notice('Đã xóa vĩnh viễn bộ đề.');
+  for (const [bucket,key] of [['exam_sets',purgeExam],['questions',keptUntilPurge],['questions',trashedBeforePurge],['question_groups',purgeGroup]]) {
+    assert.equal(await bank.get(bucket,key),null);
+    assert.equal((await bank.history(bucket,key)).rows.length,0);
+  }
+  assert.equal((await bank.stats()).questions,beforePurge.questions-1);
+  assert.equal((await bank.stats()).exams,beforePurge.exams);
+  assert.equal((await bank.loadAsset(purgePdf.id)).base64,purgePdf.base64);
+  assert.ok(await bank.get('exam_sets',largeExam));
+  console.log('PASS: exam soft-delete shortcut, confirmed question purge, and resumed exam purge with history and counter cleanup');
   const member=await open('member');
   await member.waitForURL(address+'/#/');
   assert.equal(await member.locator('.research-shell').count(),0);

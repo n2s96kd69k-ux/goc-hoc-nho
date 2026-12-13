@@ -2,11 +2,12 @@ import {hasBrokenPdfGlyph} from './pdf-content.mjs?v=research-bank-management';
 import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
-import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verification} from './model.mjs?v=research-bank-management';
-import {researchStore} from './store.js?v=research-bulk-toolbar';
+import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verification} from './model.mjs?v=research-permanent-trash';
+import {researchStore} from './store.js?v=research-permanent-trash';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-bank-management';
 import {jsonImport, pdfImport} from './import-ui.js?v=research-bank-management';
 import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-bank-management';
+import {confirmBankPurge} from './bank-purge.js?v=research-permanent-trash';
 import {block, button, dialog, field, renderMixedMath, saveButton, saveJson, status, submit, values} from './ui.js?v=research-bank-management';
 import {renderQuestionContent} from './content-render.js?v=pdf-rebuild';
 import {researchIcon,researchMetrics} from './layouts.js';
@@ -122,6 +123,7 @@ export function mountResearch(root, alive, standalone = false) {
           '<p data-scope-count></p><p data-picked></p></div>' +
         actions(button('Bỏ chọn tất cả','clear-picked'),button('Xóa các câu đã chọn','delete-picked','','danger'),
           button('Xóa tất cả câu hỏi','delete-all','','danger'),button('Khôi phục các câu đã chọn','restore-picked'),
+          button('Xóa vĩnh viễn các câu đã chọn','purge-picked','hidden','danger'),
           button('AI giải các câu đã chọn','solve-picked'),button('AI giải toàn bộ câu chưa có đáp án','solve-all')) +
         '<div data-active-selection>' + actions(button('Nghiên cứu các câu đã chọn','research-selected'),
           button('Xuất câu đã chọn','export'),button('Phân loại câu đã chọn','bulk')) + '</div></div>' +
@@ -193,9 +195,12 @@ export function mountResearch(root, alive, standalone = false) {
       tab.next = result.cursor;
       target.innerHTML = (examRows.length ? '<ul class="research-list">' + examRows.map(row =>
         '<li' + (row.id===examKey ? ' class="research-exam-current"' : '') + '><div><strong>' + esc(row.title) + '</strong><small>' +
-        esc([row.exam_type,row.exam_year,row.source_name,row.archived && 'Đã lưu trữ'].filter(Boolean).join(' · ')) +
-        '</small></div>' + (deletedExams ? button('Khôi phục bộ đề','restore-exam',attribute(row.id))
-          : button('Mở bộ đề','pick-exam',attribute(row.id) + (row.id===examKey ? ' aria-current="true"' : ''))) + '</li>').join('') + '</ul>'
+        esc([row.exam_type,row.exam_year,row.source_name,row.archived && 'Đã lưu trữ',row.purging && 'Đang xóa vĩnh viễn'].filter(Boolean).join(' · ')) +
+        '</small></div>' + (deletedExams ? actions(
+          row.purging ? '' : button('Khôi phục bộ đề','restore-exam',attribute(row.id)),
+          button(row.purging ? 'Tiếp tục xóa vĩnh viễn' : 'Xóa vĩnh viễn','purge-exam',attribute(row.id),'danger'))
+          : actions(button('Mở bộ đề','pick-exam',attribute(row.id) + (row.id===examKey ? ' aria-current="true"' : '')),
+            button('Xóa bộ đề','delete-exam',attribute(row.id),'danger'))) + '</li>').join('') + '</ul>'
         : '<p class="research-empty">' + (deletedExams ? 'Thùng rác bộ đề đang trống.' : 'Chưa có bộ đề.') + '</p>') +
         pagination('exam',tab.index,tab.next);
       content.querySelector('[data-action="exam-trash"]').setAttribute('aria-pressed',String(deletedExams));
@@ -320,14 +325,15 @@ export function mountResearch(root, alive, standalone = false) {
           (preview || 'Xem nội dung câu hỏi').slice(0,180));
         const aiStatus = row.scan_review === 'pending' ? 'Cần kiểm duyệt' : solvingLabels[row.solving_status];
         const meta = [...new Set([row.subject,row.subtopic,row.extraction_status === 'extracted' && 'Đã trích xuất',
-          row.official_answer && 'Có đáp án chính thức',aiStatus,verification[row.verification_status],
+          row.official_answer && 'Có đáp án chính thức',row.purging && 'Đang xóa vĩnh viễn',aiStatus,verification[row.verification_status],
           duplicates[row.duplicate_status],splits[row.research_status]].filter(Boolean))];
         return '<li><div class="research-question-main"><label class="research-check"><input type="checkbox" data-pick="' + esc(row.id) + '"' +
           (selected.has(row.id) ? ' checked' : '') + '><strong>' + title + '</strong></label>' +
           (meta.length ? '<div class="research-tags">' + meta.map(label=>'<small>'+esc(label)+'</small>').join('') + '</div>' : '') +
           '<details data-inline-question><summary>Nội dung và đáp án</summary><div></div></details>' +
           '</div>' + actions(button('Xem câu','view',attribute(row.id)),button('Lịch sử','history',attribute(row.id),'quiet'),
-          ...(deletedQuestions ? [button('Khôi phục','restore',attribute(row.id))] : [
+          ...(deletedQuestions ? [row.purging ? '' : button('Khôi phục','restore',attribute(row.id)),
+            button(row.purging ? 'Tiếp tục xóa vĩnh viễn' : 'Xóa vĩnh viễn','purge-question',attribute(row.id),'danger')] : [
             needsAnswer(row) ? button('AI giải câu này','solve-one',attribute(row.id)) : '',
             eligibleSource(row) && (row.ai_answer || row.correct_answer || row.solving_status === 'disputed') ?
               button('Kiểm chứng lại đáp án','solve-verify',attribute(row.id)) : '',
@@ -370,7 +376,8 @@ export function mountResearch(root, alive, standalone = false) {
       ['clear-picked',true,hasSelection],
       ['delete-picked',!deletedQuestions,hasSelection],
       ['delete-all',!deletedQuestions,hasQuestions],
-      ['restore-picked',deletedQuestions,hasSelection],
+      ['restore-picked',deletedQuestions,hasSelection && ![...selected.values()].some(row=>row.purging)],
+      ['purge-picked',deletedQuestions,hasSelection],
       ['solve-picked',hasExam && !deletedQuestions,hasSelection],
       ['solve-all',hasExam && !deletedQuestions,hasQuestions],
     ]) {
@@ -517,6 +524,26 @@ export function mountResearch(root, alive, standalone = false) {
       } finally { close.disabled = false; }
     });
   }
+  function purgeQuestions(rows) {
+    if (!deletedQuestions || !rows.length) return;
+    confirmBankPurge(dialogs,'question',rows,{
+      description:'Xóa khỏi kho ' + amount.format(rows.length) + ' câu hỏi đã chọn trong thùng rác cùng lịch sử chỉnh sửa.',
+      onChange:refreshTrash,
+    });
+  }
+  async function purgeExam(row) {
+    if (!row || !deletedExams) return;
+    const [active,trash] = await Promise.all([store.countExamQuestions(row.id),store.countExamQuestions(row.id,true)]);
+    if (!rendered() || !deletedExams) return;
+    confirmBankPurge(dialogs,'exam',[row],{
+      description:'Xóa bộ đề “' + row.title + '” cùng ' + amount.format(active+trash) +
+        ' câu hỏi, các nhóm dữ kiện và lịch sử chỉnh sửa. Các tệp PDF và ảnh dùng chung được giữ trong kho tệp.',
+      onChange:message=>{
+        examPage = pager();
+        return refreshTrash(message);
+      },
+    });
+  }
   const refreshSolver = (examId,message) => {
     if (rendered() && (!examKey || examKey === examId)) {
       const resume = content.querySelector('[data-action="solve-resume"]');
@@ -657,6 +684,8 @@ export function mountResearch(root, alive, standalone = false) {
       await store.changeQuestionTrash(row.exam_id,[row],false);
       await refreshTrash('Đã khôi phục câu hỏi.');
     },
+    'purge-question':row => { if (row) purgeQuestions([row]); },
+    'purge-picked':() => purgeQuestions([...selected.values()]),
     'solve-one':async row => launchSolver(await parentExam(row),[row],'solve'),
     'solve-verify':async row => launchSolver(await parentExam(row),[row],'verify'),
     'solve-regenerate':async row => launchSolver(await parentExam(row),[row],'regenerate'),
@@ -667,10 +696,18 @@ export function mountResearch(root, alive, standalone = false) {
       if (rendered() && exam?.id === parent.id && !deletedQuestions) return launchSolver(parent,rows,'solve');
     },
     'solve-resume':() => launchSolver(exam),
-    'delete-exam':() => confirm('Xóa bộ đề','Bộ đề sẽ chuyển vào thùng rác. Các câu hỏi liên quan vẫn được lưu trong kho.',async () => {
-      await store.saveRecord('exam_sets',exam,exam,[],true);
-      await choose(null,'Đã chuyển bộ đề vào thùng rác.');
-    }),
+    'delete-exam':(_,key) => {
+      const row = key ? examRows.find(item=>item.id===key) : exam;
+      if (!row || row.deleted || row.deleted_at) return;
+      confirm('Xóa bộ đề','Chuyển bộ đề “' + row.title + '” vào thùng rác? Các câu hỏi sẽ đi kèm bộ đề khi khôi phục.',async () => {
+        await store.saveRecord('exam_sets',row,row,[],true);
+        const message = 'Đã chuyển bộ đề vào thùng rác.';
+        examPage = pager();
+        if (examKey===row.id) await choose('',message);
+        else await refreshTrash(message);
+      });
+    },
+    'purge-exam':(_,key) => purgeExam(examRows.find(row=>row.id===key)),
     'restore-exam':async (_,key) => {
       const row = examRows.find(item => item.id === key);
       await store.saveRecord('exam_sets',row,row);

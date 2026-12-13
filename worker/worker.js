@@ -525,9 +525,9 @@ function firestore(env) {
         };
         /**
          * @param {string} collection
-         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string, afterValue?: unknown, descending?: boolean, orderField?: string}} [options]
+         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string, afterValue?: unknown, descending?: boolean, orderField?: string, namesOnly?: boolean}} [options]
          */
-        const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after, afterValue, descending = false, orderField = '__name__'} = {}) => {
+        const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after, afterValue, descending = false, orderField = '__name__', namesOnly = false} = {}) => {
           const segments = collection.slice(prefix.length).split('/');
           const collectionId = segments.pop();
           const parent = segments.map(encodeURIComponent).join('/');
@@ -538,6 +538,7 @@ function firestore(env) {
             transaction,
             structuredQuery: {
               from: [{collectionId}], limit, orderBy,
+              ...(namesOnly ? {select:{fields:[{fieldPath:'__name__'}]}} : {}),
               ...(field ? {where: {fieldFilter: {field: {fieldPath: field}, op: operator, value: encode(value)}}} : {}),
               ...(after ? {startAt: {values: [...(afterValue === undefined ? [] : [encode(afterValue)]), {referenceValue: after}], before: false}} : {}),
             },
@@ -2566,7 +2567,7 @@ async function handleBankPractice(request,env,reply) {
   }
 }
 
-const {facets:bankSolveFacets,hash:bankSolveHash,digest:bankSolveDigest}=(()=>{
+const {facets:bankSolveFacets,hash:bankSolveHash,digest:bankSolveDigest,bankMetrics:bankPurgeMetrics}=(()=>{
 
 const verification = {
   unanswered:'Chưa có đáp án', reference:'Có đáp án tham khảo', pending:'Chờ xác minh',
@@ -2754,6 +2755,19 @@ function adjustFamilies(families, before, after) {
   }
 }
 
+function bankMetrics(doc, direction) {
+  if (!doc || doc.deleted_at) return {};
+  if (!doc.question_id) return {exams:direction};
+  return {
+    questions:direction,
+    [doc.verification_status === 'verified' ? 'verified' : 'unverified']:direction,
+    ...(doc.correct_answer && {withAnswer:direction}),
+    ...(['exact','similar'].includes(doc.duplicate_status) && {duplicates:direction}),
+    ...(doc.classification_status === 'unclassified' && {unclassified:direction}),
+    ...((doc.group_media || doc.attachments?.length || doc.table_text) && {withMedia:direction}),
+  };
+}
+
 function facets(row) {
   const media = row.attachments?.length || row.table_text || row.group_media;
   const filterRow = {...row, media:media ? 'yes' : 'no'};
@@ -2785,7 +2799,7 @@ function validateImport(payload) {
   return {valid, invalid};
 }
 
-return {facets,hash,digest};})();
+return {facets,hash,digest,bankMetrics};})();
 const bankSolveKatex=(()=>{
 class S extends Error{constructor(e,t){var a="KaTeX parse error: "+e,i,s,u=t&&t.loc;if(u&&u.start<=u.end){var h=u.lexer.input;i=u.start,s=u.end,i===h.length?a+=" at end of input: ":a+=" at position "+(i+1)+": ";var c=h.slice(i,s).replace(/[^]/g,"$&\u0332"),v;i>15?v="\u2026"+h.slice(i-15,i):v=h.slice(0,i);var p;s+15<h.length?p=h.slice(s,s+15)+"\u2026":p=h.slice(s),a+=v+c+p}super(a),this.name="ParseError",this.position=void 0,this.length=void 0,this.rawMessage=void 0,Object.setPrototypeOf(this,S.prototype),this.position=i,i!=null&&s!=null&&(this.length=s-i),this.rawMessage=e}}var J1=/([A-Z])/g,Q1=r=>r.replace(J1,"-$1").toLowerCase(),_1={"&":"&amp;",">":"&gt;","<":"&lt;",'"':"&quot;","'":"&#x27;"},ea=/[&><"']/g,i0=r=>String(r).replace(ea,e=>_1[e]),we=r=>r.type==="ordgroup"||r.type==="color"?r.body.length===1?we(r.body[0]):r:r.type==="font"?we(r.body):r,ta=new Set(["mathord","textord","atom"]),M0=r=>ta.has(we(r).type),ra=r=>{var e=/^[\x00-\x20]*([^\\/#?]*?)(:|&#0*58|&#x0*3a|&colon)/i.exec(r);return e?e[2]!==":"||!/^[a-zA-Z][a-zA-Z0-9+\-.]*$/.test(e[1])?null:e[1].toLowerCase():"_relative"},ke={displayMode:{type:"boolean",description:"Render math in display mode, which puts the math in display style (so \\int and \\sum are large, for example), and centers the math on the page on its own line.",cli:"-d, --display-mode"},output:{type:{enum:["htmlAndMathml","html","mathml"]},description:"Determines the markup language of the output.",cli:"-F, --format <type>"},leqno:{type:"boolean",description:"Render display math in leqno style (left-justified tags)."},fleqn:{type:"boolean",description:"Render display math flush left."},throwOnError:{type:"boolean",default:!0,cli:"-t, --no-throw-on-error",cliDescription:"Render errors (in the color given by --error-color) instead of throwing a ParseError exception when encountering an error."},errorColor:{type:"string",default:"#cc0000",cli:"-c, --error-color <color>",cliDescription:"A color string given in the format 'rgb' or 'rrggbb' (no #). This option determines the color of errors rendered by the -t option.",cliProcessor:r=>"#"+r},macros:{type:"object",cli:"-m, --macro <def>",cliDescription:"Define custom macro of the form '\\foo:expansion' (use multiple -m arguments for multiple macros).",cliDefault:[],cliProcessor:(r,e)=>(e.push(r),e)},minRuleThickness:{type:"number",description:"Specifies a minimum thickness, in ems, for fraction lines, `\\sqrt` top lines, `{array}` vertical lines, `\\hline`, `\\hdashline`, `\\underline`, `\\overline`, and the borders of `\\fbox`, `\\boxed`, and `\\fcolorbox`.",processor:r=>Math.max(0,r),cli:"--min-rule-thickness <size>",cliProcessor:parseFloat},colorIsTextColor:{type:"boolean",description:"Makes \\color behave like LaTeX's 2-argument \\textcolor, instead of LaTeX's one-argument \\color mode change.",cli:"-b, --color-is-text-color"},strict:{type:[{enum:["warn","ignore","error"]},"boolean","function"],description:"Turn on strict / LaTeX faithfulness mode, which throws an error if the input uses features that are not supported by LaTeX.",cli:"-S, --strict",cliDefault:!1},trust:{type:["boolean","function"],description:"Trust the input, enabling all HTML features such as \\url.",cli:"-T, --trust"},maxSize:{type:"number",default:1/0,description:"If non-zero, all user-specified sizes, e.g. in \\rule{500em}{500em}, will be capped to maxSize ems. Otherwise, elements and spaces can be arbitrarily large",processor:r=>Math.max(0,r),cli:"-s, --max-size <n>",cliProcessor:parseInt},maxExpand:{type:"number",default:1e3,description:"Limit the number of macro expansions to the specified number, to prevent e.g. infinite macro loops. If set to Infinity, the macro expander will try to fully expand as in LaTeX.",processor:r=>Math.max(0,r),cli:"-e, --max-expand <n>",cliProcessor:r=>r==="Infinity"?1/0:parseInt(r)},globalGroup:{type:"boolean",cli:!1}};function aa(r){if(typeof r!="string")return r.enum[0];switch(r){case"boolean":return!1;case"string":return"";case"number":return 0;case"object":return{};default:throw new Error("Unexpected schema type; settings must declare an explicit default.")}}function ia(r){if(r.default!==void 0)return r.default;var e=Array.isArray(r.type)?r.type[0]:r.type;return aa(e)}function na(r,e,t,a){var i=t[e];r[e]=i!==void 0?a.processor?a.processor(i):i:ia(a)}class _e{constructor(e){e===void 0&&(e={}),this.displayMode=void 0,this.output=void 0,this.leqno=void 0,this.fleqn=void 0,this.throwOnError=void 0,this.errorColor=void 0,this.macros=void 0,this.minRuleThickness=void 0,this.colorIsTextColor=void 0,this.strict=void 0,this.trust=void 0,this.maxSize=void 0,this.maxExpand=void 0,this.globalGroup=void 0,e=e||{};for(var t of Object.keys(ke)){var a=ke[t];a&&na(this,t,e,a)}}reportNonstrict(e,t,a){var i=this.strict;if(typeof i=="function"&&(i=i(e,t,a)),!(!i||i==="ignore")){if(i===!0||i==="error")throw new S("LaTeX-incompatible input and strict mode is set to 'error': "+(t+" ["+e+"]"),a);i==="warn"?typeof console<"u"&&console.warn("LaTeX-incompatible input and strict mode is set to 'warn': "+(t+" ["+e+"]")):typeof console<"u"&&console.warn("LaTeX-incompatible input and strict mode is set to "+("unrecognized '"+i+"': "+t+" ["+e+"]"))}}useStrictBehavior(e,t,a){var i=this.strict;if(typeof i=="function")try{i=i(e,t,a)}catch{i="error"}return!i||i==="ignore"?!1:i===!0||i==="error"?!0:i==="warn"?(typeof console<"u"&&console.warn("LaTeX-incompatible input and strict mode is set to 'warn': "+(t+" ["+e+"]")),!1):(typeof console<"u"&&console.warn("LaTeX-incompatible input and strict mode is set to "+("unrecognized '"+i+"': "+t+" ["+e+"]")),!1)}isTrusted(e){if("url"in e&&e.url&&!e.protocol){var t=ra(e.url);if(t==null)return!1;e.protocol=t}var a=typeof this.trust=="function"?this.trust(e):this.trust;return!!a}}class F0{constructor(e,t,a){this.id=void 0,this.size=void 0,this.cramped=void 0,this.id=e,this.size=t,this.cramped=a}sup(){return w0[sa[this.id]]}sub(){return w0[la[this.id]]}fracNum(){return w0[ua[this.id]]}fracDen(){return w0[oa[this.id]]}cramp(){return w0[ha[this.id]]}text(){return w0[ma[this.id]]}isTight(){return this.size>=2}}var et=0,Se=1,Q0=2,T0=3,oe=4,p0=5,_0=6,n0=7,w0=[new F0(et,0,!1),new F0(Se,0,!0),new F0(Q0,1,!1),new F0(T0,1,!0),new F0(oe,2,!1),new F0(p0,2,!0),new F0(_0,3,!1),new F0(n0,3,!0)],sa=[oe,p0,oe,p0,_0,n0,_0,n0],la=[p0,p0,p0,p0,n0,n0,n0,n0],ua=[Q0,T0,oe,p0,_0,n0,_0,n0],oa=[T0,T0,p0,p0,n0,n0,n0,n0],ha=[Se,Se,T0,T0,p0,p0,n0,n0],ma=[et,Se,Q0,T0,Q0,T0,Q0,T0],N={DISPLAY:w0[et],TEXT:w0[Q0],SCRIPT:w0[oe],SCRIPTSCRIPT:w0[_0]},tt=[{name:"latin",blocks:[[256,591],[768,879]]},{name:"cyrillic",blocks:[[1024,1279]]},{name:"armenian",blocks:[[1328,1423]]},{name:"brahmic",blocks:[[2304,4255]]},{name:"georgian",blocks:[[4256,4351]]},{name:"cjk",blocks:[[12288,12543],[19968,40879],[65280,65376]]},{name:"hangul",blocks:[[44032,55215]]}];function ca(r){for(var e=0;e<tt.length;e++)for(var t=tt[e],a=0;a<t.blocks.length;a++){var i=t.blocks[a];if(r>=i[0]&&r<=i[1])return t.name}return null}var ze=[];tt.forEach(r=>r.blocks.forEach(e=>ze.push(...e)));function ir(r){for(var e=0;e<ze.length;e+=2)if(r>=ze[e]&&r<=ze[e+1])return!0;return!1}var r0=r=>r+" "+r,ee=80,da=function(e,t){return"M95,"+(622+e+t)+`
 c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
@@ -4228,6 +4242,135 @@ async function verifyReport(file,job) {
 
 return {PACKAGE,REPORT,sha,unwrap,validateSettings,verifyReport};
 })();
+
+const bankPurgeRoot = 'research/phase1/';
+const bankPurgeId = /^(?!__.*__$)[A-Za-z0-9_-]{1,100}$/u;
+const bankPurgeHistorySize = 40;
+const bankPurgeRecordSize = 6;
+const bankPurgeTrashed = row => Boolean(row.deleted_at || row.deleted);
+const bankPurgeErrors = {unauthenticated:401,'admin-required':403,'bank-purge-owner':403,
+  'invalid-request':400,'request-too-large':413,'method-not-allowed':405,'bank-purge-active':409,
+  'bank-purge-stale':409,'bank-purge-parent':409,'bank-purge-exam-running':409,
+  'configuration-error':503,'service-auth-failed':503,'database-error':503};
+
+function bankPurgeInput(input) {
+  if (!input || !['exam','question'].includes(input.kind) || typeof input.id !== 'string' ||
+      !bankPurgeId.test(input.id) || !Number.isSafeInteger(input.version) || input.version < 1 || input.confirmed !== true) {
+    throw Error('invalid-request');
+  }
+  return {kind:input.kind,id:input.id,version:input.version};
+}
+
+async function bankPurgePlan(tx, rows) {
+  return Promise.all(rows.map(async row => {
+    const history = await tx.list(row.name+'/versions',{namesOnly:true,limit:bankPurgeHistorySize});
+    return {row,history,complete:history.length<bankPurgeHistorySize};
+  }));
+}
+
+function bankPurgeWritePlan(tx, plan) {
+  for (const {row,history,complete} of plan) {
+    for (const item of history) tx.delete(item.name);
+    if (complete) tx.delete(row.name);
+  }
+}
+
+async function bankPurgeQuestionStats(db, tx, records) {
+  const changes = new Map();
+  function add(bucket, key, deltas, labels = {}) {
+    const path = db.doc(bankPurgeRoot+bucket+'/'+key);
+    const entry = changes.get(path) || {deltas:{},labels};
+    for (const [field,delta] of Object.entries(deltas)) entry.deltas[field] = (entry.deltas[field] || 0)+delta;
+    changes.set(path,entry);
+  }
+  for (const {name,data:row} of records) {
+    if (row.deleted_at) continue;
+    add('statistics','totals',bankPurgeMetrics({...row,question_id:name.split('/').at(-1)},-1));
+    for (const digest of [row.content_hash,row.source_hash]) {
+      if (typeof digest === 'string' && bankPurgeId.test(digest)) add('hashes',digest,{count:-1});
+    }
+    if (typeof row.family_hash === 'string' && bankPurgeId.test(row.family_hash)) {
+      add('families',row.family_hash,{count:-1,
+        ...(['research','validation','holdout'].includes(row.research_status) && {[row.research_status]:-1})});
+    }
+    for (const kind of ['subject','subtopic','source_name']) {
+      const label = row[kind];
+      if (label) add('breakdowns',await bankSolveHash(kind+':'+label),{count:-1},{kind,label});
+    }
+  }
+  const paths = [...changes.keys()];
+  if (!paths.length) return;
+  const previous = await tx.getAll(...paths);
+  paths.forEach((path,index) => {
+    const stored = previous[index].data() || {};
+    const {labels,deltas} = changes.get(path);
+    tx.set(path,{...stored,...labels,...Object.fromEntries(Object.entries(deltas)
+      .map(([field,delta])=>[field,Math.max(0,(stored[field] || 0)+delta)]))});
+  });
+}
+
+async function transactBankPurge(db, uid, command) {
+  const {kind,id,version} = bankPurgeInput(command);
+  const doc = path => db.doc(bankPurgeRoot+path);
+  const rootPath = doc((kind==='exam' ? 'exam_sets/' : 'questions/')+id);
+  return db.runTransaction(async tx => {
+    const row = (await tx.get(rootPath)).data();
+    if (!row) return {done:true,questions:0,groups:0};
+    if (!bankPurgeTrashed(row)) throw Error('bank-purge-active');
+    if (row.version !== version) throw Error('bank-purge-stale');
+
+    const examId = kind==='exam' ? id : row.exam_id;
+    if (typeof examId !== 'string' || !bankPurgeId.test(examId)) throw Error('bank-purge-parent');
+    const exam = kind==='exam' ? row : (await tx.get(doc('exam_sets/'+examId))).data();
+    if (!exam || (exam.exam_id && exam.exam_id!==examId)) throw Error('bank-purge-parent');
+    if (exam.owner_uid && exam.owner_uid!==uid && uid!==OWNER_UID) throw Error('bank-purge-owner');
+    if (kind==='question' && exam.purging) throw Error('bank-purge-exam-running');
+
+    // The lock survives a network or browser interruption and blocks restores during the purge.
+    if (!row.purging) {
+      tx.update(rootPath,{purging:true});
+      return {done:false,questions:0,groups:0};
+    }
+    if (kind==='exam') {
+      const questions = await tx.list(doc('questions'),{field:'exam_id',value:id,limit:bankPurgeRecordSize});
+      if (questions.length) {
+        const plan = await bankPurgePlan(tx,questions);
+        const finished = plan.filter(item=>item.complete).map(item=>item.row);
+        await bankPurgeQuestionStats(db,tx,finished);
+        bankPurgeWritePlan(tx,plan);
+        for (const item of finished) tx.delete(doc('solveState/'+item.name.split('/').at(-1)));
+        return {done:false,questions:finished.length,groups:0};
+      }
+      const groups = await tx.list(doc('question_groups'),{field:'exam_id',value:id,limit:bankPurgeRecordSize,namesOnly:true});
+      if (groups.length) {
+        const plan = await bankPurgePlan(tx,groups);
+        bankPurgeWritePlan(tx,plan);
+        return {done:false,questions:0,groups:plan.filter(item=>item.complete).length};
+      }
+    }
+    const [item] = await bankPurgePlan(tx,[{name:rootPath,data:row}]);
+    bankPurgeWritePlan(tx,[item]);
+    const deletedQuestion = kind==='question' && item.complete;
+    if (deletedQuestion) tx.delete(doc('solveState/'+id));
+    return {done:item.complete,questions:Number(deletedQuestion),groups:0};
+  });
+}
+
+async function handleBankPurge(request, env, reply) {
+  if (request.method!=='POST') return reply({ok:false,error:'method-not-allowed'},405);
+  try {
+    const uid = await verifiedUid(request,env);
+    const account = await readDocument(env,'users/'+uid);
+    if (!account || account.status==='banned' || (uid!==OWNER_UID && account.role!=='admin')) throw Error('admin-required');
+    const input = await researchBody(request,2048);
+    return reply({ok:true,result:await transactBankPurge(firestore(env),uid,input)});
+  } catch (error) {
+    const code = error.code || error.message;
+    const known = Object.hasOwn(bankPurgeErrors,code);
+    return reply({ok:false,error:known ? code : 'database-error'},known ? bankPurgeErrors[code] : 503);
+  }
+}
+
 
 const v4Root='research/phase4/';
 const v4Id=/^[A-Za-z0-9_-]{1,100}$/;
@@ -6448,6 +6591,7 @@ export default {async fetch(request,env){
   if(path==='/api/vact/tutor')return handleTutor(request,env,reply);
   if(path==='/api/research/bank-ai'||path.startsWith('/api/research/bank-ai/'))return handleResearchBankAi(request,env,path,reply);
   if(path==='/api/research/solve')return handleBankSolver(request,env,reply);
+  if(path==='/api/research/trash/purge')return handleBankPurge(request,env,reply);
   if(path==='/api/research/practice')return handleBankPractice(request,env,reply);
   if(path.startsWith('/api/research/'))return handleResearch(request,env,path,reply);
   const diagnostic=path==='/api/status'&&request.method==='GET';

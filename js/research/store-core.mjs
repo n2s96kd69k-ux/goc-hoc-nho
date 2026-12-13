@@ -1,7 +1,7 @@
 import {
   exam, group, category, question, id, hash, digest, fingerprints, facets, queryFacets,
-  adjustFamilies, limits, validateImport, text, sourceFingerprint,
-} from './model.mjs?v=research-bank-management';
+  adjustFamilies, bankMetrics, limits, validateImport, text, sourceFingerprint,
+} from './model.mjs?v=research-permanent-trash';
 
 const ROOT = ['research', 'phase1'];
 const pageSize = 25;
@@ -73,21 +73,6 @@ function invalidateSolver(value) {
   }
   Object.assign(value,{ai_answer:null,explanation:'',quick_solution:'',ai_verification_notes:'',solving_status:'unsolved'});
 }
-const metrics = (doc, direction) => {
-  const out = {};
-  if (doc && !doc.deleted_at) {
-    if (doc.question_id) {
-      out.questions = direction;
-      if (doc.correct_answer) out.withAnswer = direction;
-      out[doc.verification_status === 'verified' ? 'verified' : 'unverified'] = direction;
-      if (['exact','similar'].includes(doc.duplicate_status)) out.duplicates = direction;
-      if (doc.classification_status === 'unclassified') out.unclassified = direction;
-      if (doc.group_media || doc.attachments.length || doc.table_text) out.withMedia = direction;
-    } else out.exams = direction;
-  }
-  return out;
-};
-
 export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
   const {collection, doc, getDocFromServer, getDocsFromServer, getCountFromServer, query, where, limit, startAfter, orderBy,
     runTransaction, increment} = sdk;
@@ -225,7 +210,7 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
 
   function updateMetrics(tx, before, after) {
     const deltas = {};
-    for (const m of [...before.map(value => metrics(value, -1)), ...after.map(value => metrics(value, 1))]) {
+    for (const m of [...before.map(value => bankMetrics(value, -1)), ...after.map(value => bankMetrics(value, 1))]) {
       for (const [key, delta] of Object.entries(m)) deltas[key] = (deltas[key] || 0) + delta;
     }
     const fields = Object.entries(deltas).filter(([, delta]) => delta).map(([key, delta]) => [key, increment(delta)]);
@@ -281,6 +266,7 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
       items.forEach((item, i) => {
         const old = previous[i];
         checkVersion(old, item.version);
+        if (old?.purging) throw Error('Câu hỏi đang được xóa vĩnh viễn.');
         if ((scope && (old?.exam_id !== scope || (!trash && item.value.exam_id !== scope))) ||
             (trash && Boolean(old.deleted_at) !== expectedDeleted)) {
           throw Error('Câu hỏi không thuộc bộ đề hoặc trạng thái đã thay đổi.');
@@ -498,6 +484,7 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
     return runTransaction(db, async tx => {
       const previous = await read(tx, kind, key);
       checkVersion(previous, original?.version);
+      if (previous?.purging) throw Error('Bản ghi đang được xóa vĩnh viễn.');
       if (examId) {
         const parent = await read(tx, 'exam_sets', examId);
         if (!parent || parent.deleted_at || (previous && previous.exam_id !== examId)) throw Error('Bộ đề không hợp lệ.');

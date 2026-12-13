@@ -187,6 +187,19 @@ export function adjustFamilies(families, before, after) {
   }
 }
 
+export function bankMetrics(doc, direction) {
+  if (!doc || doc.deleted_at) return {};
+  if (!doc.question_id) return {exams:direction};
+  return {
+    questions:direction,
+    [doc.verification_status === 'verified' ? 'verified' : 'unverified']:direction,
+    ...(doc.correct_answer && {withAnswer:direction}),
+    ...(['exact','similar'].includes(doc.duplicate_status) && {duplicates:direction}),
+    ...(doc.classification_status === 'unclassified' && {unclassified:direction}),
+    ...((doc.group_media || doc.attachments?.length || doc.table_text) && {withMedia:direction}),
+  };
+}
+
 export function facets(row) {
   const media = row.attachments?.length || row.table_text || row.group_media;
   const filterRow = {...row, media:media ? 'yes' : 'no'};

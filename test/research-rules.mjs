@@ -188,6 +188,10 @@ test('question exam linkage is immutable and an owned exam can only enter or lea
   });
   const ownerStore = createStore(firestore,env.authenticatedContext(ownerUid).firestore(),()=>ownerUid);
   const oldExam = await ownerStore.get('exam_sets',owned);
+  const examRef = firestore.doc(adminDb,'research','phase1','exam_sets',owned);
+  await assertFails(firestore.updateDoc(examRef,{deleted:true,deleted_at:new Date().toISOString()}));
+  await assertFails(firestore.updateDoc(examRef,{purging:true}));
+  await assertFails(firestore.deleteDoc(examRef));
   await ownerStore.saveRecord('exam_sets',{...oldExam,notes:'Đã cập nhật'},oldExam);
   assert.equal((await ownerStore.get('exam_sets',owned)).owner_uid,ownerUid);
   const [key] = await ownerStore.saveQuestions([{value:{exam_id:owned,question_text:'Câu hỏi có chủ sở hữu'}}]);

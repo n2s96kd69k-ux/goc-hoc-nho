@@ -8,6 +8,10 @@ Thanh công cụ dưới **Bộ lọc** luôn hiển thị tổng số câu và 
 
 Ngân hàng hiện dùng quyền quản trị chung với các bộ đề cũ. Nếu một bộ đề có `owner_uid`, Firestore kiểm tra chủ bộ đề hoặc chủ hệ thống khi đưa câu vào thùng rác và khôi phục. Mã bộ đề của câu là bất biến. Mỗi giao dịch kiểm tra lại mã, phiên bản và trạng thái trước khi thay đổi câu, lịch sử, chỉ mục và thống kê.
 
+Trong danh sách **Bộ đề thi**, nút **Xóa bộ đề** chuyển đề vào **Thùng rác bộ đề**. Khôi phục bộ đề sẽ mở lại các câu vẫn thuộc đề. **Xóa vĩnh viễn** trong thùng rác xóa bộ đề, câu hỏi, nhóm dữ kiện và lịch sử của các bản ghi đó. Trong **Thùng rác câu hỏi**, có thể xóa riêng từng câu hoặc các câu đã chọn. Kho tệp tiếp tục giữ PDF và ảnh mà các bản ghi khác có thể đang dùng.
+
+Triển khai `worker/worker.js` và Publish `firestore.rules` để bật thao tác xóa vĩnh viễn. Worker xác minh quyền, chỉ bắt đầu với bản ghi đã vào thùng rác và xóa theo từng giao dịch. Firestore khóa thao tác khôi phục khi quá trình đã bắt đầu. Nếu kết nối gián đoạn, mở lại thùng rác và chọn **Tiếp tục xóa vĩnh viễn**.
+
 ## AI giải câu hỏi
 
 **Quét PDF / Word bằng GPT** có tùy chọn tự động giải để trống theo mặc định. Mở tùy chọn để chọn lời giải chi tiết, đối chiếu độc lập, phân loại hoặc độ khó. Người dùng xác nhận gửi dữ liệu tới các nhà cung cấp đã cấu hình trước khi gọi Solver. Với PDF có cấu trúc, câu được chọn đưa vào hàng đợi sau khi bản dựng đủ dữ kiện, công thức hợp lệ và người duyệt đã đối chiếu.

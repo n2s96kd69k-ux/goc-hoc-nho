@@ -68,9 +68,9 @@ export function firestore(env) {
         };
         /**
          * @param {string} collection
-         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string, afterValue?: unknown, descending?: boolean, orderField?: string}} [options]
+         * @param {{field?: string, value?: unknown, operator?: string, limit?: number, after?: string, afterValue?: unknown, descending?: boolean, orderField?: string, namesOnly?: boolean}} [options]
          */
-        const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after, afterValue, descending = false, orderField = '__name__'} = {}) => {
+        const list = async (collection, {field, value, operator = 'EQUAL', limit = 100, after, afterValue, descending = false, orderField = '__name__', namesOnly = false} = {}) => {
           const segments = collection.slice(prefix.length).split('/');
           const collectionId = segments.pop();
           const parent = segments.map(encodeURIComponent).join('/');
@@ -81,6 +81,7 @@ export function firestore(env) {
             transaction,
             structuredQuery: {
               from: [{collectionId}], limit, orderBy,
+              ...(namesOnly ? {select:{fields:[{fieldPath:'__name__'}]}} : {}),
               ...(field ? {where: {fieldFilter: {field: {fieldPath: field}, op: operator, value: encode(value)}}} : {}),
               ...(after ? {startAt: {values: [...(afterValue === undefined ? [] : [encode(afterValue)]), {referenceValue: after}], before: false}} : {}),
             },
