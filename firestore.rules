@@ -453,7 +453,7 @@ service cloud.firestore {
 
     // Kho Nghiên Cứu: chỉ quản trị viên truy cập dữ liệu, lịch sử và tệp gốc.
     match /research/phase1/{bucket}/{id} {
-      allow read: if admin() && !(bucket in ['scanCache','solveCache','solveOperations','solveLeases','solveState','solveBudget']);
+      allow read: if admin() && !(bucket in ['scanCache','scanJobs','scanJobRuntime','scanUsage','solveCache','solveOperations','solveLeases','solveState','solveBudget']);
       allow create: if admin() && bucket in [
         'exam_sets', 'questions', 'question_groups', 'categories',
         'families', 'hashes', 'statistics', 'breakdowns', 'operations'

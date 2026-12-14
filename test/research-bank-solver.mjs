@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPairSync} from 'node:crypto';
 import worker from '../worker/index.mjs';
-import {transactBankSolve} from '../worker/bank-solver.mjs';
+import {compareBankScanAnswers,runBankScanSolveStage,transactBankSolve} from '../worker/bank-solver.mjs';
 import {decode,encode} from '../worker/transport.mjs';
 import {digest,hash} from '../js/research/model.mjs';
 
@@ -31,6 +31,120 @@ const sourceRow = (id,changes={})=>seedRow(id,{extraction_version:3,extraction_s
   ...changes});
 const request = (questionId,fields={})=>({action:'solve',examId:'exam',questionId,expectedVersion:1,
   operationId:'op-'+questionId,authorized:true,options:{},...fields});
+
+const scanSolveEnv = {VACT_OPENAI_API_KEY:'scan-solver',RESEARCH_CLAUDE_KEY:'scan-verifier'};
+const scanSolveBox = {page:2,x:.1,y:.4,w:.5,h:.2};
+const scanSolveRow = fields=>({question_number:'18',question_type:'choice',source_page:2,source_bbox:[scanSolveBox],
+  extraction_status:'extracted',verification:{status:'verified',issues:[]},
+  question_text:'Tính số hạng.',content_blocks:[{type:'text',text:'Tính số hạng.'},{type:'math',latex:'\\sum_{n=0}^3 n^2'}],
+  option_blocks:Object.fromEntries(['A','B','C','D'].map((key,index)=>[key,[{type:'text',text:String(index+13)}]])),
+  correct_answer:'OFFICIAL_ANSWER',official_answer:'PRINTED_ANSWER',ai_answer:'PREVIOUS_AI_ANSWER',
+  review_note:'DOCUMENT_REVIEW_NOTE',...fields});
+
+test('scan solve and independent answer checks isolate official and previously proposed answers',async()=>{
+  const row = scanSolveRow();
+  const calls = [];
+  const adapters = {readConfig:async()=>({}),fetcher:async(url,opts)=>{
+    const {hostname} = new URL(url);
+    const outgoing = JSON.parse(opts.body);
+    calls.push({hostname,outgoing});
+    assert.equal(opts.redirect,'manual');
+    assert.doesNotMatch(JSON.stringify(outgoing),/OFFICIAL_ANSWER|PRINTED_ANSWER|PREVIOUS_AI_ANSWER|DOCUMENT_REVIEW_NOTE|EARLIER_SOLUTION/u);
+    if (hostname==='api.openai.com') return Response.json({usage:{total_tokens:23},choices:[{message:{content:solution('B')}}]});
+    return Response.json({usage:{input_tokens:26,output_tokens:7},content:[{type:'text',text:reading('D')}]});
+  }};
+  const solve = await runBankScanSolveStage(scanSolveEnv,{stage:'solve',options:{detailed:true,classify:true,difficulty:true},row},adapters);
+  assert.deepEqual(solve.usage,{calls:1,tokens:23});
+  assert.equal(solve.result.answer,'B');
+  assert.equal(solve.result.subject,'');
+  assert.match(solve.result.explanation,/2\+3/u);
+  assert.equal(calls[0].outgoing.max_completion_tokens,3600);
+  assert.match(calls[0].outgoing.messages[1].content,/sum_/u);
+
+  const verify = await runBankScanSolveStage(scanSolveEnv,{stage:'answer_verify',options:{solverVerifierProvider:'claude'},row,
+    solution:{...solve.result,notes:'EARLIER_SOLUTION'}},adapters);
+  assert.deepEqual(verify.usage,{calls:1,tokens:33});
+  assert.equal(verify.result.provider,'claude');
+  assert.equal(verify.result.answer,'D');
+  assert.equal(compareBankScanAnswers(solve.result.answer,verify.result.answer,row.question_type),false);
+  assert.equal(compareBankScanAnswers('00,500','0.5','fill'),true);
+  assert.equal(compareBankScanAnswers('B,A','AB','multi_choice'),true);
+  await assert.rejects(runBankScanSolveStage(scanSolveEnv,{stage:'answer_verify',options:{solverVerifierProvider:'claude'},row,
+    solution:{provider:'claude'}},adapters),{code:'bank-ai-disabled'});
+  assert.equal(calls.length,2);
+});
+
+test('scan classification runs independently and sends only original pages containing figures',async()=>{
+  const row = scanSolveRow({content_blocks:[{type:'image',region:scanSolveBox}]});
+  const groupBox = {...scanSolveBox,page:1};
+  const group = {source_page:1,source_bbox:[groupBox],warnings:[],
+    content_blocks:[{type:'table',rows:[['Thứ tự','\\(x_n\\)'],['1','2']]}]};
+  const pages = [1,2,3].map(number=>({number,mime:'image/png',base64}));
+  const classified = await runBankScanSolveStage(scanSolveEnv,{stage:'classify',options:{difficulty:true},row,group,pages},
+    {readConfig:async()=>null,fetcher:async(url,opts)=>{
+      const text = JSON.parse(opts.body).messages[1].content;
+      assert.equal(text.length,2);
+      const packet = JSON.parse(text[0].text);
+      assert.deepEqual(packet.image_order,[{image:1,source_page:2}]);
+      assert.equal(packet.shared.content_blocks[0].rows[0].cells[1],'\\(x_n\\)');
+      const content = JSON.stringify({status:'classified',subject:'Toán',topic:'Dãy số',difficulty:'hard',notes:''});
+      return Response.json({choices:[{message:{content}}]});
+    }});
+  assert.equal(classified.result.status,'classified');
+  assert.equal(classified.result.difficulty,'hard');
+  assert.equal(classified.result.subject,'');
+  assert.equal(classified.result.topic,'');
+});
+
+test('scan completion rejects unverified or unsafe math before a paid call and retains paid error usage',async()=>{
+  const row = scanSolveRow();
+  const rejected = {stage:'solve',row:{...row,verification:{status:'needs_review'}}};
+  const unsafe = {stage:'solve',row:{...row,content_blocks:[{type:'math',latex:'\\href{https://example.test}{x}'}]}};
+  const adapters = {readConfig:async()=>assert.fail('source review must happen before provider setup')};
+  await assert.rejects(runBankScanSolveStage(scanSolveEnv,rejected,adapters),{code:'bank-solve-review'});
+  await assert.rejects(runBankScanSolveStage(scanSolveEnv,unsafe,adapters),{code:'bank-solve-review'});
+
+  const input = {stage:'solve',row};
+  const respond = response=>({readConfig:async()=>({}),fetcher:async()=>response});
+  const rateLimit = Response.json({error:{type:'rate_limit_error'}},{status:429,headers:{'Retry-After':'10'}});
+  await assert.rejects(runBankScanSolveStage(scanSolveEnv,input,respond(rateLimit)),{
+    code:'bank-ai-quota',retryAfterMs:10000,usage:{calls:1,tokens:0},
+  });
+  const credits = Response.json({error:{code:'insufficient_quota'}},{status:429});
+  await assert.rejects(runBankScanSolveStage(scanSolveEnv,input,respond(credits)),{
+    code:'bank-ai-credits',usage:{calls:1,tokens:0},
+  });
+  const truncated = Response.json({choices:[{finish_reason:'length'}],usage:{prompt_tokens:18,completion_tokens:15}});
+  await assert.rejects(runBankScanSolveStage(scanSolveEnv,input,respond(truncated)),{
+    code:'bank-ai-incomplete',usage:{calls:1,tokens:33},
+  });
+});
+
+test('scan answer verification surfaces a temporary Grok failure and retries using its saved key',async()=>{
+  const keyBytes = new Uint8Array(32).fill(17);
+  const iv = new Uint8Array(12).fill(27);
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw',keyBytes,'AES-GCM',false,['encrypt']);
+  const bytes = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode('vact-ai:grok')},key,
+    encoder.encode('saved-verifier'));
+  const b64 = data=>btoa(String.fromCharCode(...data));
+  const env = {...scanSolveEnv,VACT_AI_CONFIG_KEY:b64(keyBytes)};
+  const keys = {grok:{source:'secret',iv:b64(iv),ciphertext:b64(new Uint8Array(bytes))}};
+  let attempts = 0;
+  const adapters = {readConfig:async()=>({keys}),fetcher:async(url,opts)=>{
+    assert.equal(new URL(url).hostname,'api.x.ai');
+    assert.equal(opts.headers.Authorization,'Bearer saved-verifier');
+    if (++attempts===1) return Response.json({error:{type:'overloaded_error'}},{status:503,headers:{'Retry-After':'7'}});
+    return Response.json({choices:[{message:{content:reading('B')}}],usage:{total_tokens:25}});
+  }};
+  const input = {stage:'answer_verify',options:{solverVerifierProvider:'grok'},row:scanSolveRow(),
+    solution:{provider:'openai',answer:'B'}};
+  await assert.rejects(runBankScanSolveStage(env,input,adapters),{code:'bank-ai-provider',status:503,retryAfterMs:7000});
+  const retried = await runBankScanSolveStage(env,input,adapters);
+  assert.equal(retried.result.provider,'grok');
+  assert.equal(retried.result.answer,'B');
+  assert.equal(retried.usage.tokens,25);
+});
 
 function solveMemory(rows) {
   const docs = new Map([

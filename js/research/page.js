@@ -2,12 +2,12 @@ import {hasBrokenPdfGlyph} from './pdf-content.mjs?v=research-bank-management';
 import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
-import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verification} from './model.mjs?v=research-permanent-trash';
-import {researchStore} from './store.js?v=research-permanent-trash';
+import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verification} from './model.mjs?v=research-scan-jobs';
+import {researchStore} from './store.js?v=research-scan-jobs';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-bank-management';
 import {jsonImport, pdfImport} from './import-ui.js?v=research-bank-management';
-import {bankAiPdf,bankAiSearch} from './bank-ai.js?v=research-bank-management';
-import {confirmBankPurge} from './bank-purge.js?v=research-permanent-trash';
+import {bankAiPdf,bankAiSearch,openBankScanJobs,resumePendingBankScanUploads} from './bank-ai.js?v=research-scan-jobs';
+import {confirmBankPurge} from './bank-purge.js?v=research-scan-jobs';
 import {block, button, dialog, field, renderMixedMath, saveButton, saveJson, status, submit, values} from './ui.js?v=research-bank-management';
 import {renderQuestionContent} from './content-render.js?v=pdf-rebuild';
 import {researchIcon,researchMetrics} from './layouts.js';
@@ -50,8 +50,11 @@ function turn(state, forward) {
 
 let generation = 0;
 let active;
+let stopScanUploads;
 export function disposeResearch() {
   generation++;
+  stopScanUploads?.();
+  stopScanUploads = null;
   active?.querySelectorAll('dialog[open]').forEach(node => node.close());
   active = null;
 }
@@ -67,6 +70,8 @@ export async function renderResearch(root) {
 
 export function mountResearch(root, alive, standalone = false) {
   active?.querySelectorAll('dialog[open]').forEach(node => node.close());
+  stopScanUploads?.();
+  stopScanUploads = null;
   active = root;
   const store = researchStore();
   root.innerHTML = '<section class="research-shell" aria-label="Kho dữ liệu nghiên cứu">' +
@@ -95,9 +100,11 @@ export function mountResearch(root, alive, standalone = false) {
   const show = (message, error) => { if (valid()) status(notice,message,error); };
 
   function workspace() {
+    stopScanUploads ||= resumePendingBankScanUploads(content,store);
     content.innerHTML = '<div class="research-bank-head"><h2>Kho đề thi</h2>' +
       actions(button('Tạo bộ đề','new-exam','','primary'),
-        button('Tìm đề bằng GPT','gpt-search'),button('Quét PDF / Word bằng GPT','gpt-pdf')) + '</div>' +
+        button('Tìm đề bằng GPT','gpt-search'),button('Quét PDF / Word bằng GPT','gpt-pdf'),
+        button('Theo dõi tác vụ AI','scan-jobs')) + '</div>' +
       '<div data-stats aria-live="polite"></div>' +
       '<details class="research-breakdown"><summary>Thống kê chi tiết</summary><div data-extra-stats></div>' +
       '<h3>Thống kê theo môn, chuyên đề và nguồn</h3><div data-breakdown></div></details>' +
@@ -657,6 +664,7 @@ export function mountResearch(root, alive, standalone = false) {
     'json':() => jsonImport(dialogs,store,exam,choose),
     'gpt-search':() => bankAiSearch(dialogs,source=>editExam(dialogs,store,null,choose,source)),
     'gpt-pdf':() => bankAiPdf(dialogs,store,exam,choose,refreshSolver),
+    'scan-jobs':() => openBankScanJobs(dialogs,store,choose,refreshSolver),
     'pdf':() => pdfImport(dialogs,store,exam,update),
     'add-question':() => editQuestion(dialogs,store,exam,null,update),
     'view':row => viewQuestion(dialogs,store,row),
@@ -801,6 +809,8 @@ export function mountResearch(root, alive, standalone = false) {
     dialogs.querySelectorAll('dialog[open]').forEach(node=>node.close());
     show('');
     if(next==='bank') {workspace();return;}
+    stopScanUploads?.();
+    stopScanUploads = null;
     content.innerHTML='<p role="status">Đang tải phần nghiên cứu…</p>';
     try {
       if(next==='lab') {

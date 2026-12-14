@@ -14,6 +14,8 @@ Triển khai `worker/worker.js` và Publish `firestore.rules` để bật thao t
 
 ## AI giải câu hỏi
 
+Khi đã bật lịch Cron quét trên Worker, **Theo dõi tác vụ AI** cho phép xem tác vụ đã lưu, tạm dừng, tiếp tục, thử lại phần lỗi và mở kết quả đang có. Chế độ ưu tiên hoàn thành giảm nhóm ba trang xuống nhóm nhỏ hơn, sau đó dùng ảnh vùng hoặc câu hỏi nhận diện được nếu lượt trước bị lỗi. Việc giải, kiểm chứng đáp án và phân loại dùng checkpoint riêng của câu. Trang còn thiếu hoặc chưa chắc chắn được đánh dấu **Cần duyệt**, kèm ảnh gốc. [Cấu hình triển khai](../worker/README.md#tác-vụ-quét-pdf--word)
+
 **Quét PDF / Word bằng GPT** có tùy chọn tự động giải để trống theo mặc định. Mở tùy chọn để chọn lời giải chi tiết, đối chiếu độc lập, phân loại hoặc độ khó. Người dùng xác nhận gửi dữ liệu tới các nhà cung cấp đã cấu hình trước khi gọi Solver. Với PDF có cấu trúc, câu được chọn đưa vào hàng đợi sau khi bản dựng đủ dữ kiện, công thức hợp lệ và người duyệt đã đối chiếu.
 
 Từ bộ đề đã mở, quản trị viên có thể giải một câu, các câu đã chọn hoặc toàn bộ các câu chưa có đáp án. Kiểm chứng lại và tạo lại lời giải là thao tác riêng. Hàng đợi tuần tự hiển thị tiến độ và cho phép dừng, tiếp tục hoặc thử lại. Câu còn lỗi công thức, mất dữ kiện hoặc thiếu tệp ảnh cần được sửa trước.

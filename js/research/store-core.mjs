@@ -179,6 +179,14 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
     }
     return inline;
   }
+  async function saveScanAsset(asset) {
+    const [inline] = await stageLargeAssets([asset]);
+    if (!inline) return asset.id;
+    await runTransaction(db,async tx=>{
+      if (!await read(tx,'attachments',inline.id)) putAsset(tx,inline);
+    });
+    return asset.id;
+  }
   async function loadAsset(key) {
     const value = await get('attachments', key);
     if (!value || !Number.isInteger(value.chunks) || value.chunks < 1 || value.chunks > Math.ceil(Math.ceil(limits.pdf/3)*4/chunkSize)) {
@@ -262,6 +270,11 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
         }
         return receipt.questions;
       }
+      const existingScanRecords = await Promise.all([
+        ...[...examData.keys()].filter(key=>key.startsWith('scan-')).map(key=>read(tx,'exam_sets',key)),
+        ...[...groupData.keys()].filter(key=>key.startsWith('scan-')).map(key=>read(tx,'question_groups',key)),
+      ]);
+      if (existingScanRecords.some(Boolean)) throw Error('Một phần tác vụ đã được nhập ở phiên khác. Hãy mở lại kết quả trước khi nhập tiếp.');
       const previous = await Promise.all(items.map(item => read(tx, 'questions', item.key)));
       items.forEach((item, i) => {
         const old = previous[i];
@@ -533,26 +546,27 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
     if (includeFiles) for (const key of keys) attachments.push(await loadAsset(key));
     return {format:'gochocnho-research-v1', exported_at:stamp(), exam_sets, question_groups, questions, attachments};
   }
-  async function prepareImport(payload, selectedExam, detectDuplicates = true, localAssets = []) {
+  async function prepareImport(payload, selectedExam, detectDuplicates = true, localAssets = [], {scanJobId} = {}) {
     const input = Array.isArray(payload) ? {} : payload;
     const candidates = Array.isArray(payload) ? payload : input.questions;
     const pending = Array.isArray(candidates) ? candidates.map(row=>row?.extraction_version===3 ?
       {...row,scan_review:'pending',math_validated:false,
         research_status:row.research_status && row.research_status!=='research' ? 'research' : row.research_status} : row) : candidates;
     const checked = validateImport(Array.isArray(payload) ? pending : {...input,questions:pending});
-    const parseRecords = (records, parse) => {
+    const scanId = (kind,key) => hash(JSON.stringify([scanJobId,kind,key])).then(value=>'scan-'+value);
+    const parseRecords = async (records, parse, kind) => {
       if (records == null) return new Map();
       if (!Array.isArray(records) || records.length > limits.questions) throw Error('Số bộ đề hoặc nhóm dữ kiện vượt giới hạn.');
       const entries = new Map();
       for (const value of records) {
         const old = id(value.id || value.exam_id);
         if (!old || entries.has(old)) throw Error('Bản nhập chứa mã bộ đề hoặc nhóm rỗng hoặc bị lặp.');
-        entries.set(old, {old, id:uuid(), ...parse(value)});
+        entries.set(old, {old,id:scanJobId ? await scanId(kind,old) : uuid(),...parse(value)});
       }
       return entries;
     };
-    const exams = parseRecords(input.exam_sets,value=>({...exam(value),practice_published:false}));
-    const groups = parseRecords(input.question_groups, value => ({...group(value), exam_id:id(value.exam_id)}));
+    const exams = await parseRecords(input.exam_sets,value=>({...exam(value),practice_published:false}),'exam');
+    const groups = await parseRecords(input.question_groups, value => ({...group(value), exam_id:id(value.exam_id)}),'group');
     for (const value of groups.values()) {
       value.exam_id = (exams.get(value.exam_id)?.id || selectedExam);
       if (!value.exam_id) throw Error('Thiếu bộ đề của nhóm dữ kiện.');
@@ -565,7 +579,18 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
       if (value.id !== entry.id) throw Error('Mã kiểm tra tệp không khớp.');
       assets.push(value);
     }
-    const rows = [];
+    const rows = [], imported = new Set();
+    if (scanJobId) {
+      const records = await Promise.all([
+        ...[...exams.values()].map(async value=>[value,await get('exam_sets',value.id)]),
+        ...[...groups.values()].map(async value=>[value,await get('question_groups',value.id)]),
+      ]);
+      for (const [value,existing] of records) {
+        if (!existing) continue;
+        if (existing.deleted_at || existing.deleted || existing.purging) throw Error('Bộ đề hoặc nhóm của tác vụ đã vào thùng rác.');
+        imported.add(value.id);
+      }
+    }
     const knownAssets = new Map(assets.map(asset => [asset.id, true]));
     async function missingFiles(attachments) {
       for (const key of attachments) {
@@ -577,11 +602,16 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
     for (const record of [...exams.values(), ...groups.values()]) {
       if (await missingFiles(record.attachments)) throw Error('Bộ đề hoặc nhóm tham chiếu tệp chưa có.');
     }
-    const seen = new Set(), seenFamilies = new Set(), seenOrigins = new Set();
+    const seen = new Set(), seenFamilies = new Set(), seenOrigins = new Set(), seenScanRows = new Set();
     for (const {line,data:value} of checked.valid) {
       try {
         value.exam_id = exams.get(value.exam_id)?.id || selectedExam;
         if (!value.exam_id) throw Error('Chọn một bộ đề hoặc cung cấp bộ đề trong bản JSON.');
+        const sourceId = scanJobId && await scanId('question',candidates[line-1]._scanQuestionId || [value.source_page,value.question_number]);
+        if (sourceId) {
+          if (seenScanRows.has(sourceId) || await get('questions',sourceId)) continue;
+          seenScanRows.add(sourceId);
+        }
         let shared = null;
         if (value.question_group_id) {
           shared = groups.get(value.question_group_id) || await get('question_groups',value.question_group_id);
@@ -593,17 +623,18 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
         const [sample,origin] = await Promise.all([detectDuplicates ? duplicateMatches(value,shared || {}) : [],sourceFingerprint(value)]);
         const match = seen.has(exact) || sample.some(item => item.match === 'exact') ? 'exact'
           : seenFamilies.has(family) || seenOrigins.has(origin) || sample.length ? 'similar' : '';
-        rows.push({line, value, match});
+        rows.push({line,value,match,...(sourceId && {id:sourceId})});
         seen.add(exact);
         seenFamilies.add(family);
         if (origin) seenOrigins.add(origin);
       } catch (error) { checked.invalid.push({line, message:error.message}); }
     }
-    return {rows, invalid:checked.invalid, exams:[...exams.values()], groups:[...groups.values()], assets};
+    return {rows,invalid:checked.invalid,examId:selectedExam || exams.values().next().value?.id,
+      exams:[...exams.values()].filter(value=>!imported.has(value.id)),groups:[...groups.values()].filter(value=>!imported.has(value.id)),assets};
   }
   async function commitImport(prepared, onProgress = () => {}) {
     const {rows, exams = [], groups = [], assets = [], operationId = uuid()} = prepared;
-    const entries = rows.map(entry => ({value:entry.value}));
+    const entries = rows.map(entry => ({value:entry.value,...(entry.id && {id:entry.id})}));
     const files = new Map(assets.map(asset => [asset.id,asset]));
     const included = await stageLargeAssets(unique([...entries.map(entry => entry.value), ...exams, ...groups]
       .flatMap(value => value.attachments)).map(key => files.get(key)).filter(Boolean));
@@ -653,7 +684,7 @@ export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
   }
 
   return {
-    get, loadAsset, saveRecord, saveQuestions, changeQuestionTrash, changeQuestionScopeTrash, listExamQuestions, listQuestionScope,
+    get, loadAsset, saveScanAsset, saveRecord, saveQuestions, changeQuestionTrash, changeQuestionScopeTrash, listExamQuestions, listQuestionScope,
     duplicateMatches, exportRows, prepareImport, commitImport,
     listExams:(cursor, deleted = false) => page('exam_sets', [where('deleted','==',deleted)], cursor),
     listGroups:examId => all('question_groups', [where('exam_id','==',examId)]),

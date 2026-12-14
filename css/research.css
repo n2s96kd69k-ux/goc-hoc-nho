@@ -616,6 +616,75 @@ pre.research-text { max-height: 480px; overflow: auto; background: var(--researc
 .research-scan-controls [data-scan-count] { align-self: center; }
 .research-dialog [data-scan-row][hidden] { display: none; }
 
+.research-scan-jobs .research-job-picker {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.research-scan-jobs .research-job-detail {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--research-line);
+  overflow-wrap: anywhere;
+}
+.research-scan-jobs .research-job-detail header p {
+  margin: 3px 0 0;
+  color: var(--research-muted);
+}
+.research-scan-jobs .research-job-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--research-accent);
+  font-variant-numeric: tabular-nums;
+}
+.research-scan-jobs progress {
+  flex: 1;
+  min-width: 0;
+  height: .8rem;
+  accent-color: var(--research-accent);
+}
+.research-scan-jobs .research-job-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(8.4rem,100%),1fr));
+  gap: 1px;
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--research-line);
+  border-radius: 10px;
+  background: var(--research-line);
+}
+.research-scan-jobs .research-job-metrics > div {
+  padding: 8px 10px;
+  background: var(--research-bg);
+}
+.research-scan-jobs .research-job-metrics dt {
+  color: var(--research-muted);
+  font-size: .84rem;
+}
+.research-scan-jobs .research-job-metrics dd {
+  margin: 2px 0 0;
+  font-variant-numeric: tabular-nums;
+  font-weight: 750;
+}
+.research-scan-jobs .research-job-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--research-bad);
+  background: var(--research-bad-bg);
+}
+.research-scan-jobs [data-job-budget] form { margin-top: 8px; }
+.research-scan-jobs [data-job-logs] { margin: 8px 0 0; padding-inline-start: 1.25rem; }
+.research-scan-jobs [data-job-cancel] {
+  padding: 0 10px 10px;
+  border: 1px solid var(--research-line);
+  border-radius: 10px;
+}
+
 .question-content { min-width: 0; }
 .question-body > .question-content-blocks + .question-content-blocks { margin-top: .55em; }
 .question-content-blocks { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -11,6 +11,17 @@ The API supports purchases, administrator adjustments, Pomodoro, and task comman
 
 Tests use unit fixtures and the bundled Worker over Firestore emulator REST with simulated Google authentication. Actual OAuth exchange, Firestore REST transport against production and Cloudflare runtime compatibility must be verified after deployment. No private credentials were used in local tests. /health alone does not prove that Firestore credentials work.
 
+## Tác vụ quét PDF / Word
+
+1. Publish `firestore.rules` và Deploy toàn bộ `worker/worker.js` vào Worker đang phục vụ `gochocnho.id.vn`.
+2. Trong **Settings → Triggers → Cron Triggers**, thêm lịch `* * * * *`. Worker dùng Firestore để lưu hàng đợi, khóa xử lý và kết quả từng bước. Mỗi lượt Cron nhận một bước đủ điều kiện xử lý.
+3. Thêm biến văn bản **Production** `RESEARCH_SCAN_JOBS` có giá trị `1` và triển khai cấu hình. Tùy chọn `RESEARCH_SCAN_DAILY_CALLS` đặt trần lượt trích xuất và kiểm định nguồn trên toàn Worker. Mặc định là 100, với giá trị từ 1 đến 1.000. Giới hạn theo tác vụ áp dụng cả các bước giải và kiểm chứng đáp án.
+4. Trong **Nghiên Cứu**, chọn tài liệu và mở **Theo dõi tác vụ AI**. Kiểm tra bước quét chuyển từ chờ sang xử lý theo lịch Cron. Sau khi đã lưu ảnh và đưa vào hàng đợi, đóng cửa sổ và mở lại để kiểm tra tiến độ.
+
+Trình duyệt chuẩn bị ảnh PDF/Word và cắt vùng ở độ phân giải giữ được công thức. Có thể tiếp tục chuẩn bị từ ảnh đã lưu. Sau khi đưa đủ trang vào hàng đợi, Cloudflare tiếp tục xử lý khi đã đóng trình duyệt. Người dùng duyệt và nhập kết quả vào kho đề. Phiên bản quét trực tiếp vẫn dùng được khi biến `RESEARCH_SCAN_JOBS` chưa bật.
+
+Mỗi tác vụ có giới hạn lượt gọi và token do người dùng chọn. Worker tính token do nhà cung cấp báo và dừng trước lượt tiếp theo khi chạm ngưỡng. API key, số dư và hạn mức ngày có thể làm tác vụ tạm dừng. Hãy cập nhật cấu hình hoặc đợi hạn mức làm mới, rồi bấm **Tiếp tục**. Trang chưa đọc chắc chắn vẫn có ảnh đối chiếu và trạng thái **Cần duyệt**.
+
 ## Bật AI nhận dạng chữ V-ACT
 
 1. Tạo một khóa mã hóa riêng bằng `openssl rand -base64 32` trên máy của chủ hệ thống. Thêm kết quả vào **Settings → Variables and Secrets → Production** của Worker dưới dạng **Secret** tên `VACT_AI_CONFIG_KEY`. Giữ lại khóa riêng để khôi phục các cấu hình đã mã hóa.

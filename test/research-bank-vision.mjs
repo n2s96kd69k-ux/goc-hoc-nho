@@ -3,15 +3,17 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync} from 'node:crypto';
 import worker from '../worker/index.mjs';
 import {OWNER_UID} from '../worker/economy.mjs';
+import {runBankScanJobStage} from '../worker/research-bank-ai.mjs';
 import {decode,encode} from '../worker/transport.mjs';
 
-test('layout 3 uses explicit independent vision, page-hash cache and targeted re-extraction',async()=>{
+test('layout 3 uses explicit independent vision, page-hash cache and targeted re-extraction',async t=>{
   const {privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
   const env = {
     FIREBASE_PROJECT_ID:'layout-test',FIREBASE_WEB_API_KEY:'public',
     FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:'layout-test',client_email:'layout-test@example.com',
       private_key:privateKey.export({type:'pkcs8',format:'pem'})}),
     VACT_OPENAI_API_KEY:'scanner',RESEARCH_CLAUDE_KEY:'verifier',
+    RESEARCH_SCAN_JOBS:'1',RESEARCH_SCAN_DAILY_CALLS:'4',
   };
   const document = name=>'projects/layout-test/databases/(default)/documents/'+name;
   const docs = new Map([[document('users/'+OWNER_UID),{role:'admin'}]]);
@@ -26,10 +28,11 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     option_blocks:{A:[block('text',{text:'0'})],B:[block('text',{text:'1'})],C:[],D:[]},
     extraction_confidence:.98,extraction_status:'extracted',warnings:[],
   };
-  const v3 = {questions:[row],groups:[],warnings:[]};
+  const v3 = {questions:[row],groups:[],answer_key:[],warnings:[]};
   const issue = {message:'Chữ số trong ảnh không khớp.',region:area,suggestion:'Kiểm tra chữ số.'};
   let verdict = {questions:[{index:0,status:'verified',issues:[]}],issues:[]};
   let scans=0, verifies=0, brokenVerifier=false, invalidGeometry=false, legacy=false;
+  let timedOut=false, durable=false;
   const initialFetch=globalThis.fetch;
   globalThis.fetch=async(url,opts={})=>{
     const {hostname,pathname}=new URL(url);
@@ -53,10 +56,12 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.equal(body.store,false);
       assert.equal(body.input[0].content[2].type,'input_image');
       assert.equal(body.input[0].content[2].image_url,(legacy ? 'data:image/jpeg;base64,/9j/test' : 'data:image/png;base64,'+image));
+      if (timedOut) return Response.json({error:{}},{status:504,headers:{'Retry-After':'2'}});
       const result=legacy
         ? {questions:[{...row,question_type:'choice',figures:[{page:1,x:10,y:20,w:10,h:20}]}],groups:[],warnings:[]}
-        : invalidGeometry ? {...v3,questions:[{...row,source_bbox:[{...area,w:1}]}]} : v3;
-      return Response.json({status:'completed',output:[{type:'message',role:'assistant',
+        : invalidGeometry ? {...v3,questions:[{...row,source_bbox:[{...area,w:1}]}]}
+        : durable ? {...v3,answer_key:[{question_number:'3',answer:'A',region:area}]} : v3;
+      return Response.json({status:'completed',usage:{total_tokens:78},output:[{type:'message',role:'assistant',
         content:[{type:'output_text',text:JSON.stringify(result)}]}]});
     }
     if (hostname==='api.anthropic.com') {
@@ -65,8 +70,9 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.equal(body.messages[0].content[1].source.data,image);
       assert.equal(body.messages[0].content[1].source.media_type,'image/png');
       assert.ok(body.messages[0].content[0].text.includes('"question_number":"3"'));
-      if (brokenVerifier) return Response.json({error:{type:'overloaded_error'}},{status:529});
-      return Response.json({role:'assistant',stop_reason:'end_turn',content:[{type:'text',text:JSON.stringify(verdict)}]});
+      if (brokenVerifier) return Response.json({error:{type:'overloaded_error'}},{status:529,headers:{'Retry-After':'4'}});
+      return Response.json({role:'assistant',stop_reason:'end_turn',usage:{input_tokens:61,output_tokens:18},
+        content:[{type:'text',text:JSON.stringify(verdict)}]});
     }
     throw Error('Unexpected host '+hostname);
   };
@@ -80,6 +86,8 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     const settings=(await (await worker.fetch(new Request(url,{headers}),env)).json()).result;
     assert.equal(settings.scanLayout,3);
     assert.deepEqual(settings.scanVerifierProviders,['claude']);
+    assert.equal(settings.scanJobs,true);
+    assert.equal(settings.scanJobDailyLimit,4);
 
     const denied=await scan({verifier:'grok'});
     assert.equal(denied.status,409);
@@ -137,5 +145,42 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     assert.equal(old.layout,2);
     assert.deepEqual(old.questions[0].figures,[{page:1,x:10,y:20,w:10,h:20}]);
     assert.equal(usage(),9);
+
+    await t.test('durable extraction and verification reuse only successful checkpoints',async()=>{
+      legacy=false;
+      invalidGeometry=false;
+      durable=true;
+      const scope={region:{page:1,x:.2,y:.25,w:.5,h:.5}};
+      const mapped={page:1,x:.2+area.x*.5,y:.25+area.y*.5,w:area.w*.5,h:area.h*.5};
+      const context={pages,through:1,options:{provider:'openai',verifier:'claude'},scope};
+      const extract=extra=>runBankScanJobStage(env,{...context,stage:'extract',...extra});
+      timedOut=true;
+      await assert.rejects(extract(),{code:'bank-ai-timeout',status:504,retryAfterMs:2000,usage:{calls:1,tokens:0}});
+      timedOut=false;
+      const {result:extraction,usage:extractUse}=await extract();
+      assert.deepEqual(extractUse,{calls:1,tokens:78});
+      assert.deepEqual(extraction.questions[0].source_bbox,[mapped,nextArea]);
+      assert.deepEqual(extraction.questions[0].content_blocks[3].region,mapped);
+      assert.deepEqual(extraction.answer_key[0].region,mapped);
+      assert.deepEqual(await extract(),{result:extraction,usage:{calls:0,tokens:0}});
+
+      const verify=extra=>runBankScanJobStage(env,{...context,stage:'verify',extraction,...extra});
+      const unverified=await verify({options:{...context.options,verifier:null}});
+      assert.equal(unverified.result.questions[0].verification.status,'needs_review');
+      assert.deepEqual(unverified.result.answer_key,[]);
+      assert.deepEqual(unverified.usage,{calls:0,tokens:0});
+      brokenVerifier=true;
+      await assert.rejects(verify(),{code:'bank-ai-provider',status:529,retryAfterMs:4000,usage:{calls:1,tokens:0}});
+      assert.deepEqual((await extract()).result,extraction);
+      brokenVerifier=false;
+      verdict={questions:[{index:0,status:'needs_review',issues:[issue]}],answer_key:[{index:0,status:'verified',issues:[]}],issues:[]};
+      const checked=await verify();
+      assert.deepEqual(checked.result.questions[0].verification.issues,[{...issue,region:mapped}]);
+      assert.deepEqual(checked.result.answer_key,extraction.answer_key);
+      assert.deepEqual(checked.usage,{calls:1,tokens:79});
+      assert.deepEqual(await verify(),{result:checked.result,usage:{calls:0,tokens:0}});
+      await assert.rejects(extract({scope:undefined}),{code:'bank-ai-limit',status:429,usage:{calls:0,tokens:0}});
+      assert.equal(usage(),9);
+    });
   } finally { globalThis.fetch=initialFetch; }
 });
