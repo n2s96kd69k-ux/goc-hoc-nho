@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync} from 'node:crypto';
 import worker from '../worker/index.mjs';
 import {OWNER_UID} from '../worker/economy.mjs';
-import {runBankScanJobStage} from '../worker/research-bank-ai.mjs';
+import {bankAiProviderRequest,bankAiStageTimeoutMs,runBankScanJobStage} from '../worker/research-bank-ai.mjs';
 import {decode,encode} from '../worker/transport.mjs';
 
 test('layout 3 uses explicit independent vision, page-hash cache and targeted re-extraction',async t=>{
@@ -33,6 +33,7 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
   let verdict = {questions:[{index:0,status:'verified',issues:[]}],issues:[]};
   let scans=0, verifies=0, brokenVerifier=false, invalidGeometry=false, legacy=false;
   let timedOut=false, durable=false;
+  let scanReply,lastScanBody,lastVerificationBody;
   const initialFetch=globalThis.fetch;
   globalThis.fetch=async(url,opts={})=>{
     const {hostname,pathname}=new URL(url);
@@ -52,11 +53,13 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     }
     if (hostname==='api.openai.com') {
       scans++;
+      lastScanBody = body;
       assert.equal(opts.headers.Authorization,'Bearer scanner');
       assert.equal(body.store,false);
       assert.equal(body.input[0].content[2].type,'input_image');
       assert.equal(body.input[0].content[2].image_url,(legacy ? 'data:image/jpeg;base64,/9j/test' : 'data:image/png;base64,'+image));
       if (timedOut) return Response.json({error:{}},{status:504,headers:{'Retry-After':'2'}});
+      if (scanReply) return scanReply();
       const result=legacy
         ? {questions:[{...row,question_type:'choice',figures:[{page:1,x:10,y:20,w:10,h:20}]}],groups:[],warnings:[]}
         : invalidGeometry ? {...v3,questions:[{...row,source_bbox:[{...area,w:1}]}]}
@@ -66,10 +69,12 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     }
     if (hostname==='api.anthropic.com') {
       verifies++;
+      lastVerificationBody = body;
       assert.equal(opts.headers['x-api-key'],'verifier');
       assert.equal(body.messages[0].content[1].source.data,image);
       assert.equal(body.messages[0].content[1].source.media_type,'image/png');
-      assert.ok(body.messages[0].content[0].text.includes('"question_number":"3"'));
+      assert.ok(body.messages[0].content[0].text.includes('"question_number":"3"') ||
+        body.messages[0].content[0].text.includes('"from":2'));
       if (brokenVerifier) return Response.json({error:{type:'overloaded_error'}},{status:529,headers:{'Retry-After':'4'}});
       return Response.json({role:'assistant',stop_reason:'end_turn',usage:{input_tokens:61,output_tokens:18},
         content:[{type:'text',text:JSON.stringify(verdict)}]});
@@ -110,6 +115,7 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     assert.deepEqual(accepted.questions[0].source_bbox,[area,nextArea]);
     assert.equal(accepted.questions[0].content_blocks[2].type,'math');
     assert.deepEqual(accepted.questions[0].content_blocks[4].rows,[['x','2'],['y','4']]);
+    assert.equal(accepted.questions[0].table_text,'x\t2\ny\t4');
     assert.deepEqual(accepted.questions[0].figures,[{page:1,x:200,y:250,w:600,h:700}]);
     assert.equal(scans,1);
     assert.equal(verifies,1);
@@ -155,7 +161,13 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       const context={pages,through:1,options:{provider:'openai',verifier:'claude'},scope};
       const extract=extra=>runBankScanJobStage(env,{...context,stage:'extract',...extra});
       timedOut=true;
-      await assert.rejects(extract(),{code:'bank-ai-timeout',status:504,retryAfterMs:2000,usage:{calls:1,tokens:0}});
+      await assert.rejects(extract(),error=>{
+        const {code,status,retryAfterMs,usage,diagnostics:{httpStatus,upstreamStatus,dailyCalls,dailyLimit}} = error;
+        assert.deepEqual({code,status,retryAfterMs,usage,httpStatus,upstreamStatus,dailyCalls,dailyLimit},
+          {code:'bank-ai-upstream-timeout',status:504,retryAfterMs:2000,usage:{calls:1,tokens:0,unknownTokenCalls:1},
+            httpStatus:504,upstreamStatus:504,dailyCalls:1,dailyLimit:4});
+        return true;
+      });
       timedOut=false;
       const {result:extraction,usage:extractUse}=await extract();
       assert.deepEqual(extractUse,{calls:1,tokens:78});
@@ -170,7 +182,8 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.deepEqual(unverified.result.answer_key,[]);
       assert.deepEqual(unverified.usage,{calls:0,tokens:0});
       brokenVerifier=true;
-      await assert.rejects(verify(),{code:'bank-ai-provider',status:529,retryAfterMs:4000,usage:{calls:1,tokens:0}});
+      await assert.rejects(verify(),{code:'bank-ai-overloaded',status:529,retryAfterMs:4000,
+        usage:{calls:1,tokens:0,unknownTokenCalls:1}});
       assert.deepEqual((await extract()).result,extraction);
       brokenVerifier=false;
       verdict={questions:[{index:0,status:'needs_review',issues:[issue]}],answer_key:[{index:0,status:'verified',issues:[]}],issues:[]};
@@ -182,5 +195,107 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       await assert.rejects(extract({scope:undefined}),{code:'bank-ai-limit',status:429,usage:{calls:0,tokens:0}});
       assert.equal(usage(),9);
     });
+
+    await t.test('canonical output, context geometry, and independent group and answer-key checks',async()=>{
+      env.RESEARCH_SCAN_DAILY_CALLS = '30';
+      const primary = {page:1,x:.15,y:.24,w:.5,h:.5};
+      const sharedArea = {page:1,x:.1,y:.06,w:.8,h:.15};
+      const contextPages = [{...pages[0],kind:'shared',region:sharedArea}];
+      const group = {from:2,to:4,source_page:1,source_bbox:[sharedArea],warnings:[],
+        content_blocks:[block('text',{text:'Dữ kiện nguồn'}),block('math',{latex:'x^2+1'}),block('image',{region:sharedArea})]};
+      const target = {source_page:1,question_number:'3',source_bbox:[primary]};
+      const context = {pages:[pages[0]],through:1,target,scope:{region:primary,attempt:2,mode:'targets',batchSize:1},contextPages,
+        options:{provider:'openai',verifier:'claude'}};
+      scanReply = ()=>Response.json({status:'completed',id:'resp_safe123',usage:{input_tokens:64,output_tokens:35,
+        output_tokens_details:{reasoning_tokens:7}},output:[{type:'message',role:'assistant',
+        content:[{type:'output_text',text:JSON.stringify({questions:[{...row,question_text:'Sai',
+          source_bbox:[primary],shared_group:{from:2,to:4,source_page:1}}],groups:[group],warnings:[]})}]}]},
+      {headers:{'x-request-id':'req_safe123'}});
+      const initial = await runBankScanJobStage(env,{...context,stage:'extract'});
+      assert.deepEqual(initial.result.questions[0].source_bbox,[primary]);
+      assert.equal(initial.result.questions[0].question_text,'Cho hàm số');
+      assert.deepEqual(initial.result.questions[0].shared_group,{from:2,to:4,source_page:1});
+      assert.deepEqual(initial.result.groups[0].content_blocks[2].region,sharedArea);
+      assert.equal(initial.diagnostics.requestId,'req_safe123');
+      assert.equal(initial.diagnostics.responseId,'resp_safe123');
+      assert.equal(initial.diagnostics.reasoningTokens,7);
+      assert.equal(initial.diagnostics.targetQuestion,'3');
+      assert.equal(initial.diagnostics.attempt,2);
+      assert.equal(initial.diagnostics.imageCount,2);
+      assert.equal(initial.diagnostics.imageBytes,2*Buffer.from(image,'base64').length);
+      assert.equal(lastScanBody.text.format.name,'exam_target');
+      assert.ok(lastScanBody.max_output_tokens<4800);
+      assert.ok(lastScanBody.instructions.includes('x_trang=x_vùng'));
+      assert.equal(lastScanBody.input[0].content.filter(item=>item.type==='input_image').length,2);
+      assert.equal(lastScanBody.text.format.schema.properties.questions.items.properties.question_text,undefined);
+      assert.equal(lastScanBody.text.format.schema.properties.questions.items.properties.option_blocks.type,'object');
+
+      verdict={questions:[{index:0,status:'verified',issues:[]}],groups:[{index:0,status:'verified',issues:[]}],
+        answer_key:[],issues:[]};
+      const checked = await runBankScanJobStage(env,{...context,stage:'verify',extraction:initial.result});
+      assert.equal(checked.result.groups[0].verification.status,'verified');
+      assert.equal(checked.result.questions[0].verification.status,'verified');
+      const answer_key = [{question_number:'3',answer:'A',region:area}];
+      verdict={questions:[],groups:[],answer_key:[{index:0,status:'verified',issues:[]}],issues:[]};
+      const key = await runBankScanJobStage(env,{...context,target:undefined,contextPages:[],scope:undefined,stage:'verify',
+        extraction:{questions:[],groups:[],answer_key,warnings:[]}});
+      assert.deepEqual(key.result.answer_key,answer_key);
+      assert.match(lastVerificationBody.system,/Chỉ đối chiếu bảng đáp án/);
+    });
+
+    await t.test('incomplete, malformed and truncated output preserves usage and is never cached',async()=>{
+      const context = {stage:'extract',pages:[pages[0]],through:1,options:{provider:'openai'},
+        scope:{region:{page:1,x:.13,y:.1,w:.8,h:.8},attempt:1,mode:'region'}};
+      const envelope = fields=>Response.json({id:'resp_diagnostics',usage:{total_tokens:311},...fields},
+        {headers:{'x-request-id':'req_diagnostics'}});
+      const output = text=>({status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text}]}]});
+      scanReply = ()=>envelope({status:'incomplete',incomplete_details:{reason:'max_output_tokens'}});
+      await assert.rejects(runBankScanJobStage(env,context),error=>{
+        const {code,incompleteReason,usage,diagnostics:{responseStatus,responseId,requestId,totalTokens}} = error;
+        assert.deepEqual({code,incompleteReason,usage,responseStatus,responseId,requestId,totalTokens},
+          {code:'bank-ai-output-limit',incompleteReason:'max_output_tokens',usage:{calls:1,tokens:311},responseStatus:'incomplete',
+            responseId:'resp_diagnostics',requestId:'req_diagnostics',totalTokens:311});
+        return true;
+      });
+      scanReply = ()=>envelope(output('{"questions":[{"question_number":"3"},'));
+      await assert.rejects(runBankScanJobStage(env,context),{code:'bank-ai-truncated',usage:{calls:1,tokens:311}});
+      scanReply = ()=>envelope(output('{"questions":wrong}'));
+      await assert.rejects(runBankScanJobStage(env,context),{code:'bank-ai-malformed-json'});
+      scanReply = ()=>envelope({status:'incomplete',incomplete_details:{reason:'content_filter'}});
+      await assert.rejects(runBankScanJobStage(env,context),{code:'bank-ai-content-filter',incompleteReason:'content_filter'});
+      scanReply = ()=>Response.json({error:{code:'unsupported_response_format',message:'secret scanner'}},{status:400});
+      await assert.rejects(runBankScanJobStage(env,context),error=>{
+        assert.equal(error.code,'bank-ai-response-format');
+        assert.doesNotMatch(JSON.stringify(error),/secret scanner/);
+        return true;
+      });
+      scanReply = ()=>envelope(output(JSON.stringify({...v3,answer_key:[]})));
+      assert.equal((await runBankScanJobStage(env,context)).result.questions.length,1);
+      assert.equal((await runBankScanJobStage(env,context)).usage.calls,0);
+      const before = scans;
+      await assert.rejects(runBankScanJobStage(env,{...context,stage:'layout',remainingTokens:500}),
+        {code:'bank-ai-job-budget',usage:{calls:0,tokens:0}});
+      assert.equal(scans,before);
+      scanReply = ()=>envelope(output(JSON.stringify({regions:[{kind:'question',question_number:'',region:area,continues:false}],warnings:[]})));
+      const layout = await runBankScanJobStage(env,{...context,stage:'layout',scope:undefined});
+      assert.deepEqual(layout.result.regions,[{kind:'question',question_number:'',region:area,continues:false}]);
+      assert.equal(lastScanBody.text.format.name,'exam_layout');
+    });
   } finally { globalThis.fetch=initialFetch; }
+});
+
+test('duration settings and abort origins distinguish worker work from clients and local budget deferrals',async()=>{
+  const env={RESEARCH_SCAN_EXTRACT_TIMEOUT_MS:'90000',RESEARCH_SCAN_EXTRACT_TIMEOUT_MS_OPENAI:'70000',
+    RESEARCH_SCAN_VERIFY_TIMEOUT_MS:'999999'};
+  assert.equal(bankAiStageTimeoutMs(env,'extract','openai'),70000);
+  assert.equal(bankAiStageTimeoutMs(env,'extract','teamsoclo'),90000);
+  assert.equal(bankAiStageTimeoutMs(env,'verify','claude'),75000);
+  const usage={calls:0,tokens:0};
+  const call = (signal,fetcher,context)=>bankAiProviderRequest('https://test.invalid',{},'{}',signal,usage,'responses',fetcher,context);
+  const aborted=AbortSignal.abort();
+  const unreachable=async()=>assert.fail('must not dispatch an aborted request');
+  await assert.rejects(call(aborted,unreachable,{signal:aborted}),{code:'bank-ai-client-timeout'});
+  await assert.rejects(call(aborted,unreachable,{signal:aborted,clientSignal:false}),{code:'bank-ai-worker-timeout'});
+  await assert.rejects(call(new AbortController().signal,async()=>{throw Error('scan-job-runtime-budget');}),/scan-job-runtime-budget/);
+  assert.deepEqual(usage,{calls:0,tokens:0});
 });

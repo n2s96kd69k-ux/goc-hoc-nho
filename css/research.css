@@ -635,14 +635,17 @@ pre.research-text { max-height: 480px; overflow: auto; background: var(--researc
   color: var(--research-muted);
 }
 .research-scan-jobs .research-job-progress {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0,10rem) minmax(2rem,1fr) 3rem;
   align-items: center;
   gap: 10px;
   color: var(--research-accent);
   font-variant-numeric: tabular-nums;
 }
+.research-scan-jobs .research-job-progress label { color: var(--research-ink); }
+.research-scan-jobs .research-job-progress strong { text-align: end; }
 .research-scan-jobs progress {
-  flex: 1;
+  width: 100%;
   min-width: 0;
   height: .8rem;
   accent-color: var(--research-accent);

@@ -1,3 +1,20 @@
+const scanWorkerMeter = Symbol('scanWorkerMeter');
+
+export function scanWorkerEnvironment(env,meter) {
+  return Object.defineProperty(Object.create(env),scanWorkerMeter,{value:meter});
+}
+
+export function scanWorkerFetch(env,url,options={},database=false) {
+  const meter = env[scanWorkerMeter];
+  if (!meter) return fetch(url,options);
+  if (meter.requests>=meter.limit-(meter.settling ? 0 : 8)) throw Error('scan-job-runtime-budget');
+  meter.requests++;
+  const signals = [options.signal];
+  if (!meter.settling) signals.push(meter.signal);
+  if (database) signals.push(AbortSignal.timeout(meter.settling ? 6000 : 20000));
+  return fetch(url,{...options,redirect:'manual',signal:AbortSignal.any(signals.filter(Boolean))});
+}
+
 const enc = new TextEncoder();
 const b64 = bytes => btoa(String.fromCharCode(...bytes)).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
 const json64 = v => b64(enc.encode(JSON.stringify(v)));
@@ -14,7 +31,7 @@ export async function accessToken(env) {
   const pem=account.private_key.replace(/-----[^-]+-----/g,'').replace(/\s/g,'');
   const key=await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(pem),c=>c.charCodeAt(0)),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
   const signature=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,enc.encode(unsigned));
-  const response=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:unsigned+'.'+b64(new Uint8Array(signature))})});
+  const response=await scanWorkerFetch(env,'https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion:unsigned+'.'+b64(new Uint8Array(signature))})},true);
   const result=await response.json();if(!response.ok || !result.access_token)throw Error('service-auth-failed');
   cachedToken={email:account.client_email,exp:now+result.expires_in,token:result.access_token};return result.access_token;
 }
@@ -49,7 +66,7 @@ export function firestore(env) {
   const base=`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)`;
   const prefix=`projects/${env.FIREBASE_PROJECT_ID}/databases/(default)/documents/`;
   async function api(path,body) {
-    const response=await fetch(base+path,{method:'POST',headers:{Authorization:'Bearer '+await accessToken(env),'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const response=await scanWorkerFetch(env,base+path,{method:'POST',headers:{Authorization:'Bearer '+await accessToken(env),'Content-Type':'application/json'},body:JSON.stringify(body)},true);
     const data=await response.json();if(!response.ok){throw Object.assign(new Error('database-error'), {retry:data.error?.status==='ABORTED'});}return data;
   }
   return {doc:path=>prefix+path,async runTransaction(fn){
@@ -112,7 +129,7 @@ export function firestore(env) {
 
 export async function readDocument(env, path) {
   const url=`https://firestore.googleapis.com/v1/projects/${encodeURIComponent(env.FIREBASE_PROJECT_ID)}/databases/(default)/documents/${path.split('/').map(encodeURIComponent).join('/')}`;
-  const response=await fetch(url,{headers:{Authorization:'Bearer '+await accessToken(env)}});
+  const response=await scanWorkerFetch(env,url,{headers:{Authorization:'Bearer '+await accessToken(env)}},true);
   if(response.status===404)return null;
   if(!response.ok)throw Error('database-error');
   const doc=await response.json();return decode({mapValue:{fields:doc.fields}});

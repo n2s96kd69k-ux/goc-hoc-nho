@@ -29,7 +29,10 @@ export default {async scheduled(_controller,env){
   if(path==='/api/vact/tutor')return handleTutor(request,env,reply);
   if(path==='/api/research/bank-ai'||path.startsWith('/api/research/bank-ai/'))return handleResearchBankAi(request,env,path,reply);
   if(path==='/api/research/solve')return handleBankSolver(request,env,reply);
-  if(path==='/api/research/scan-jobs')return handleScanJobs(request,env,reply);
+  if(path==='/api/research/scan-jobs'){
+    Object.assign(headers,{'X-Research-Scan-Version':'2'});
+    return handleScanJobs(request,env,reply);
+  }
   if(path==='/api/research/trash/purge')return handleBankPurge(request,env,reply);
   if(path==='/api/research/practice')return handleBankPractice(request,env,reply);
   if(path.startsWith('/api/research/'))return handleResearch(request,env,path,reply);

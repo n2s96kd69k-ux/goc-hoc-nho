@@ -33,6 +33,7 @@ const request = (questionId,fields={})=>({action:'solve',examId:'exam',questionI
   operationId:'op-'+questionId,authorized:true,options:{},...fields});
 
 const scanSolveEnv = {VACT_OPENAI_API_KEY:'scan-solver',RESEARCH_CLAUDE_KEY:'scan-verifier'};
+const reserveScanCall = async()=>({dailyCalls:1,dailyLimit:100});
 const scanSolveBox = {page:2,x:.1,y:.4,w:.5,h:.2};
 const scanSolveRow = fields=>({question_number:'18',question_type:'choice',source_page:2,source_bbox:[scanSolveBox],
   extraction_status:'extracted',verification:{status:'verified',issues:[]},
@@ -44,7 +45,7 @@ const scanSolveRow = fields=>({question_number:'18',question_type:'choice',sourc
 test('scan solve and independent answer checks isolate official and previously proposed answers',async()=>{
   const row = scanSolveRow();
   const calls = [];
-  const adapters = {readConfig:async()=>({}),fetcher:async(url,opts)=>{
+  const adapters = {readConfig:async()=>({}),reserve:reserveScanCall,fetcher:async(url,opts)=>{
     const {hostname} = new URL(url);
     const outgoing = JSON.parse(opts.body);
     calls.push({hostname,outgoing});
@@ -81,7 +82,7 @@ test('scan classification runs independently and sends only original pages conta
     content_blocks:[{type:'table',rows:[['Thứ tự','\\(x_n\\)'],['1','2']]}]};
   const pages = [1,2,3].map(number=>({number,mime:'image/png',base64}));
   const classified = await runBankScanSolveStage(scanSolveEnv,{stage:'classify',options:{difficulty:true},row,group,pages},
-    {readConfig:async()=>null,fetcher:async(url,opts)=>{
+    {readConfig:async()=>null,reserve:reserveScanCall,fetcher:async(url,opts)=>{
       const text = JSON.parse(opts.body).messages[1].content;
       assert.equal(text.length,2);
       const packet = JSON.parse(text[0].text);
@@ -105,18 +106,18 @@ test('scan completion rejects unverified or unsafe math before a paid call and r
   await assert.rejects(runBankScanSolveStage(scanSolveEnv,unsafe,adapters),{code:'bank-solve-review'});
 
   const input = {stage:'solve',row};
-  const respond = response=>({readConfig:async()=>({}),fetcher:async()=>response});
+  const respond = response=>({readConfig:async()=>({}),reserve:reserveScanCall,fetcher:async()=>response});
   const rateLimit = Response.json({error:{type:'rate_limit_error'}},{status:429,headers:{'Retry-After':'10'}});
   await assert.rejects(runBankScanSolveStage(scanSolveEnv,input,respond(rateLimit)),{
-    code:'bank-ai-quota',retryAfterMs:10000,usage:{calls:1,tokens:0},
+    code:'bank-ai-quota',retryAfterMs:10000,usage:{calls:1,tokens:0,unknownTokenCalls:1},
   });
   const credits = Response.json({error:{code:'insufficient_quota'}},{status:429});
   await assert.rejects(runBankScanSolveStage(scanSolveEnv,input,respond(credits)),{
-    code:'bank-ai-credits',usage:{calls:1,tokens:0},
+    code:'bank-ai-credits',usage:{calls:1,tokens:0,unknownTokenCalls:1},
   });
   const truncated = Response.json({choices:[{finish_reason:'length'}],usage:{prompt_tokens:18,completion_tokens:15}});
   await assert.rejects(runBankScanSolveStage(scanSolveEnv,input,respond(truncated)),{
-    code:'bank-ai-incomplete',usage:{calls:1,tokens:33},
+    code:'bank-ai-output-limit',incompleteReason:'max_output_tokens',usage:{calls:1,tokens:33},
   });
 });
 
@@ -131,7 +132,7 @@ test('scan answer verification surfaces a temporary Grok failure and retries usi
   const env = {...scanSolveEnv,VACT_AI_CONFIG_KEY:b64(keyBytes)};
   const keys = {grok:{source:'secret',iv:b64(iv),ciphertext:b64(new Uint8Array(bytes))}};
   let attempts = 0;
-  const adapters = {readConfig:async()=>({keys}),fetcher:async(url,opts)=>{
+  const adapters = {readConfig:async()=>({keys}),reserve:reserveScanCall,fetcher:async(url,opts)=>{
     assert.equal(new URL(url).hostname,'api.x.ai');
     assert.equal(opts.headers.Authorization,'Bearer saved-verifier');
     if (++attempts===1) return Response.json({error:{type:'overloaded_error'}},{status:503,headers:{'Retry-After':'7'}});
@@ -139,7 +140,7 @@ test('scan answer verification surfaces a temporary Grok failure and retries usi
   }};
   const input = {stage:'answer_verify',options:{solverVerifierProvider:'grok'},row:scanSolveRow(),
     solution:{provider:'openai',answer:'B'}};
-  await assert.rejects(runBankScanSolveStage(env,input,adapters),{code:'bank-ai-provider',status:503,retryAfterMs:7000});
+  await assert.rejects(runBankScanSolveStage(env,input,adapters),{code:'bank-ai-overloaded',status:503,retryAfterMs:7000});
   const retried = await runBankScanSolveStage(env,input,adapters);
   assert.equal(retried.result.provider,'grok');
   assert.equal(retried.result.answer,'B');

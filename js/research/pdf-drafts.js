@@ -4,8 +4,11 @@ import {limits} from './model.mjs';
 export const scanSubjects = Object.values(sections).map(section=>section.label);
 const questionHeading = /^\s*(?:Câu|Cau|Question)\s+(?:hỏi\s+)?(\d{1,4})(?:\s*[.):]|(?=\s|$))\s*/iu;
 const questionLabel = /^(?:Câu|Cau|Question)$/iu;
-const endHeading = /^\s*(?:[-–—]+\s*)?(?:het|dap an)(?:\s*[-–—]+)?\s*$/u;
-const passageHeading = /^\s*(?:dua vao|su dung|doc)\b.*\bcau\s*(?:tu\s+)?(\d{1,4})\s*(?:den|toi|[–—-])\s*(?:cau\s*)?(\d{1,4})\b/u;
+const answerHeading = /^\s*(?:[-–—]+\s*)?(?:(?:bang|goi y)\s+)?dap an(?:\s+(?:chinh thuc|tham khao|trac nghiem))?(?:\s*[-–—]+)?\s*[:.]?\s*$/u;
+const endHeading = /^\s*(?:[-–—]+\s*)?het(?:\s*[-–—]+)?\s*$/u;
+const isEndHeading = text => endHeading.test(text) || answerHeading.test(text);
+const passageHeading = /^\s*(?:dua vao|su dung|doc|thong tin|du kien|ngu lieu)\b.*\bcau\s*(?:tu\s+)?(\d{1,4})\s*(?:den|toi|[–—-])\s*(?:cau\s*)?(\d{1,4})\b/u;
+const possibleHeading = /^\s*(?:(?:cau|question)\s+(?:hoi\s+)?[\dIlO]{1,4}\s*[.):]|\d{1,4}[.):]\s+\D)/iu;
 const fold = value => value.normalize('NFD').replace(/\p{M}/gu,'').replace(/[đĐ]/g,'d').toLowerCase();
 const unit = value=>Math.min(1,Math.max(0,value));
 
@@ -86,12 +89,12 @@ function layoutLines({width,height,items}) {
     for (const line of rows) {
       const text = fold(line.text);
       if (line.bottom>height*0.91 && /^(?:(?:trang|page)\s+)?\d+(?:\s*(?:\/|of|tren)\s*\d+)?\s*$/u.test(text)) continue;
-      lines.push({text:line.text,top:unit(line.top/height),column});
+      lines.push({text:line.text,left:unit(line.left/width),top:unit(line.top/height),bottom:unit(line.bottom/height),column});
     }
   };
   if (!gutter) {
     append(bands.map(band=>joinLine(band.items)),0,1,0,1);
-    return lines;
+    return {lines,gutter:0};
   }
 
   let left = [], right = [], top = 0;
@@ -103,7 +106,7 @@ function layoutLines({width,height,items}) {
   };
   for (const row of separated) {
     const centeredHeading = row.length===1 && row[0].left>width*0.30 && row[0].right<width*0.72 &&
-      (sectionHeading(row[0].text) || endHeading.test(fold(row[0].text)));
+      (sectionHeading(row[0].text) || isEndHeading(fold(row[0].text)));
     const spanning = centeredHeading || row.some(line=>line.left<gutter-width*0.02 && line.right>gutter+width*0.02);
     if (spanning) {
       const line = joinLine(row.flatMap(run=>run.items));
@@ -119,36 +122,50 @@ function layoutLines({width,height,items}) {
     }
   }
   flush(1);
-  return lines;
+  return {lines,gutter:gutter/width};
 }
 
-export async function readPdfLayout(doc,start,end,signal,onPage=()=>{}) {
+export async function readPdfLayout(doc,start,end,signal,onPage=()=>{},{scan=false}={}) {
   const drafts = [], groups = [];
   const pages = new Map();
   const unreadable = [];
-  let draft, passage, subject = '';
+  let draft, passage, contextGroup, subject = '';
   for (let number=1; number<=end; number++) {
     signal.throwIfAborted();
     onPage(number);
-    const lines = doc.layout ? layoutLines(await doc.layout(number))
-      : (await doc.text(number)).split(/\r?\n/).map(text=>({text}));
+    let lines, gutter = 0;
+    try {
+      if (doc.layout) ({lines,gutter} = layoutLines(await doc.layout(number)));
+      else lines = (await doc.text(number)).split(/\r?\n/).map(text=>({text}));
+    } catch (error) {
+      if (!scan) throw error;
+      signal.throwIfAborted();
+      lines = [];
+    }
     signal.throwIfAborted();
     const hasText = lines.some(line=>line.text.trim());
     if (number>=start && !hasText) unreadable.push(number);
-    const page = {subject,questions:new Map()};
+    const page = {subject,questions:new Map(),...(scan && {anchors:[],gutter,possibleMissing:false,keyPage:false})};
     pages.set(number,page);
-    let region;
+    let region, answerStart = false, answerPairs = 0, answerNumbers = false, answerLetters = false;
     const finishRegion = (bottom=1)=>{
       if (!region) return;
       const {row,column,y} = region;
       const h = Math.min(bottom,column.bottom)-y;
-      if (h>0) (row.source_bbox ||= []).push({page:number,x:column.x,y,w:column.w,h});
+      if (h>0) {
+        (row.source_bbox ||= []).push({page:number,x:column.x,y,w:column.w,h});
+        if (scan) (row.regionText ||= []).push({text:region.lines.join('\n').trim(),bottom:region.bottom});
+      }
       region = null;
     };
-    const markRegion = (row,line,heading=false)=>{
+    const markRegion = (row,line,heading=false,text=line.text)=>{
       if (line.column && !region) {
         const y = heading ? Math.max(line.column.top,line.top-0.004) : line.column.top;
-        region = {row,column:line.column,y};
+        region = {row,column:line.column,y,lines:[],bottom:y};
+      }
+      if (scan && region) {
+        region.lines.push(text);
+        region.bottom = Math.max(region.bottom,line.bottom);
       }
     };
     for (const position of lines) {
@@ -156,10 +173,12 @@ export async function readPdfLayout(doc,start,end,signal,onPage=()=>{}) {
       if (region && region.column!==position.column) finishRegion();
       const boundary = position.top-0.004;
       const normalized = fold(line);
-      if (endHeading.test(normalized)) {
+      if (isEndHeading(normalized)) {
         finishRegion(boundary);
         draft = null;
         passage = null;
+        contextGroup = null;
+        answerStart ||= scan && answerHeading.test(normalized);
         continue;
       }
       const heading = sectionHeading(line);
@@ -168,6 +187,7 @@ export async function readPdfLayout(doc,start,end,signal,onPage=()=>{}) {
           finishRegion(boundary);
           draft = null;
           passage = null;
+          contextGroup = null;
         }
         subject = heading;
         if (!page.questions.size) page.subject = heading;
@@ -178,6 +198,7 @@ export async function readPdfLayout(doc,start,end,signal,onPage=()=>{}) {
         finishRegion(boundary);
         draft = null;
         passage = {from:Number(range[1]),to:Number(range[2]),source_page:number,lines:[]};
+        contextGroup = passage;
         markRegion(passage,position,true);
         groups.push(passage);
         continue;
@@ -186,16 +207,31 @@ export async function readPdfLayout(doc,start,end,signal,onPage=()=>{}) {
       if (marker) {
         finishRegion(boundary);
         passage = null;
-        page.questions.set(String(Number(marker[1])),subject);
+        const numberLabel = String(Number(marker[1]));
+        page.questions.set(numberLabel,subject);
+        if (scan) page.anchors.push({label:numberLabel,subject});
         draft = null;
-        if (number<start || drafts.length>=limits.questions) continue;
+        if (contextGroup && (Number(numberLabel)<contextGroup.from || Number(numberLabel)>contextGroup.to)) contextGroup = null;
+        if (number<start || (!scan && drafts.length>=limits.questions)) continue;
         const previous = pages.get(number-1);
         const firstPage = page.questions.size === 1 && subject && previous?.subject === subject && !previous.questions.size
           ? number-1 : number;
-        draft = {source_page:number,firstPage,lastPage:number,question_number:marker[1],subject,lines:[line.slice(marker[0].length)]};
-        markRegion(draft,position,true);
+        const stem = line.slice(marker[0].length);
+        draft = {source_page:number,firstPage,lastPage:number,question_number:marker[1],subject,lines:[stem]};
+        if (scan && contextGroup) draft.contextGroup = contextGroup;
+        markRegion(draft,position,true,stem);
         drafts.push(draft);
-      } else if (passage) {
+        continue;
+      }
+      if (scan && answerStart) {
+        answerPairs += (line.match(/\b\d{1,4}\s*[.):–—-]?\s*[A-D]\b/gu) || []).length;
+        answerNumbers ||= /^\s*\d{1,4}(?:\s+\d{1,4}){2,}\s*$/u.test(line);
+        answerLetters ||= /^\s*[A-D](?:\s+[A-D]){2,}\s*$/u.test(line);
+      }
+      if (scan && !answerStart && position.column && position.left-position.column.x<0.16 && possibleHeading.test(normalized)) {
+        page.possibleMissing = true;
+      }
+      if (passage) {
         markRegion(passage,position);
         passage.lines.push(line);
       } else if (draft) {
@@ -205,6 +241,7 @@ export async function readPdfLayout(doc,start,end,signal,onPage=()=>{}) {
       }
     }
     finishRegion();
+    if (scan) page.keyPage = !page.anchors.length && (answerPairs >= 2 || (answerNumbers && answerLetters));
     if (!hasText && draft) draft.lastPage = number;
   }
   const questions = drafts.map(({lines,...row})=>{

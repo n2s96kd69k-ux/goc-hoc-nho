@@ -55,8 +55,8 @@ test('Scan job center polls checkpoints, reopens after reload, and sends explici
       let result = call.id === upload.id ? upload : job;
       if (call.action === 'list') result = [job,upload];
       if (call.action === 'pause') job.status = 'paused';
-      if (call.action === 'resume') job.status = 'queued';
-      if (call.action === 'retry') job.failed_pages = 0;
+      if (call.action === 'resume') Object.assign(job,{status:'queued',retry_requires_budget:true});
+      if (call.action === 'retry') Object.assign(job,{failed_pages:0,can_retry:false,retry_requires_budget:false});
       if (call.action === 'cancel') result.status = 'canceled';
       return route.fulfill({json:{ok:true,result}});
     });
@@ -64,13 +64,52 @@ test('Scan job center polls checkpoints, reopens after reload, and sends explici
     await page.goto('http://127.0.0.1:' + server.address().port);
     await page.evaluate(()=>{ window.openJobs('math-scan'); });
     const center = page.getByRole('dialog',{name:'Theo dõi tác vụ AI'});
+    const extractionProgress = center.getByRole('progressbar',{name:'Tiến độ trích xuất'});
+    const overallProgress = center.getByRole('progressbar',{name:'Tiến độ toàn bộ tác vụ'});
+    const metric = label => center.locator('dl > div').filter({has:page.getByText(label,{exact:true})}).locator('dd');
+    const currentError = center.locator('[data-job-error]');
     await center.getByRole('heading',{name:job.name}).waitFor();
-    assert.equal(await center.getByRole('progressbar').getAttribute('value'),'23');
+    assert.equal(await overallProgress.getAttribute('value'),'23');
+    assert.equal(await extractionProgress.getAttribute('value'),'22');
+    assert.equal(await metric('Trang chờ xử lý').textContent(),'15');
     await center.getByText('Nhật ký lỗi và xử lý').click();
-    await center.getByText(/Trang 6.*bank-ai-timeout/).waitFor();
-    job.completed_pages = 6;
-    job.percent = 27;
-    await center.getByText('27%',{exact:true}).waitFor();
+    const history = center.getByText(/Trang 6.*bank-ai-timeout/);
+    await history.waitFor();
+    Object.assign(job,{
+      completed_pages:6,pending_pages:12,active_pages:1,retry_pages:1,review_pages:1,failed_pages:1,
+      active_page:7,active_stage:'extract',active_question:'12b',active_provider:'openai',active_since:now,active_attempt:2,
+      extracted_pages:10,extraction_percent:45,source_verified_questions:11,answer_verified_questions:8,
+      next_retry_at:new Date(Date.now()+60_000).toISOString(),retry_reason:'bank-ai-quota',
+      daily_calls:34,daily_call_limit:100,estimated_calls:88,unknown_usage_calls:1,percent:27,can_retry:true,
+    });
+    job.logs.push({at:now,page:8,stage:'extract',code:'bank-ai-output-limit',diagnostics:{provider:'openai',
+      targetQuestion:'13',httpStatus:200,incompleteReason:'max_output_tokens',durationMs:17600,attempt:1}});
+    await center.getByText('12b',{exact:true}).waitFor();
+    assert.equal(await overallProgress.getAttribute('value'),'27');
+    assert.equal(await extractionProgress.getAttribute('value'),'45');
+    assert.deepEqual(await Promise.all(['Trang chờ xử lý','Trang đang chạy','Trang chờ thử lại','Trang đã hoàn thành',
+      'Trang cần kiểm duyệt','Trang thất bại'].map(label=>metric(label).textContent())),['12','1','1','6','1','1']);
+    assert.equal(await metric('Trang đang xử lý').textContent(),'7');
+    assert.equal(await metric('Giai đoạn').textContent(),'Trích xuất câu hỏi');
+    assert.equal(await metric('Nhà cung cấp').textContent(),'OpenAI');
+    assert.match(await metric('Thời gian yêu cầu').textContent(),/giây/);
+    assert.equal(await metric('Lần thử').textContent(),'2');
+    assert.equal(await metric('Câu đã kiểm định').textContent(),'11');
+    assert.equal(await metric('Câu đã kiểm chứng').textContent(),'8');
+    assert.equal(await metric('Lượt gọi AI hôm nay').textContent(),'34/100');
+    assert.equal(await metric('Ước tính lượt gọi').textContent(),'88');
+    assert.equal(await metric('Token chưa xác định').textContent(),'1 lượt gọi');
+    assert.match(await metric('Lý do thử lại').textContent(),/bank-ai-quota/);
+    assert.equal(await metric('Dự kiến thử lại lúc').textContent(),new Intl.DateTimeFormat('vi-VN',{
+      dateStyle:'short',timeStyle:'medium',
+    }).format(new Date(job.next_retry_at)));
+    assert.match(await currentError.textContent(),/bank-ai-timeout/);
+    await center.getByText(/Trang 8 · Câu 13.*OpenAI.*HTTP 200 · max_output_tokens · 17 giây · Lần thử 1/).waitFor();
+    Object.assign(job,{active_page:null,active_pages:0,pending_pages:14,retry_pages:0,last_error:'',retry_reason:null,next_retry_at:null});
+    await currentError.waitFor({state:'hidden'});
+    assert.equal(await history.isVisible(),true);
+    assert.equal(await center.locator('[data-job-active]').isVisible(),false);
+    assert.equal(await center.locator('[data-job-retry]').isVisible(),false);
 
     await center.getByRole('button',{name:'Đóng',exact:true}).click();
     await center.waitFor({state:'detached'});
@@ -78,7 +117,7 @@ test('Scan job center polls checkpoints, reopens after reload, and sends explici
     await page.reload();
     await page.evaluate(()=>{ window.openJobs(); });
     await center.getByRole('heading',{name:job.name}).waitFor();
-    assert.equal(await center.getByRole('progressbar').getAttribute('value'),'27');
+    assert.equal(await overallProgress.getAttribute('value'),'27');
     await center.getByRole('button',{name:'Tạm dừng',exact:true}).click();
     await center.getByText(/Đã tạm dừng ·/).waitFor();
     await center.getByText('Hạn mức API khi tiếp tục').click();
@@ -86,6 +125,11 @@ test('Scan job center polls checkpoints, reopens after reload, and sends explici
     await center.getByLabel('Tổng số token').fill('100000');
     await center.getByRole('button',{name:'Tiếp tục',exact:true}).click();
     await center.getByText(/Chờ xử lý ·/).waitFor();
+    await center.getByText('Cần cấp thêm hạn mức API để thử lại các phần bị lỗi.').waitFor();
+    await center.getByRole('button',{name:'Thử lại các phần bị lỗi'}).click();
+    assert.equal(calls.some(call=>call.action === 'retry'),false);
+    await center.getByLabel('Tổng số lượt gọi').fill('250');
+    await center.getByLabel('Tổng số token').fill('120000');
     await center.getByRole('button',{name:'Thử lại các phần bị lỗi'}).click();
     await center.getByRole('button',{name:'Thử lại các phần bị lỗi'}).waitFor({state:'hidden'});
     await center.getByRole('button',{name:'Xem kết quả đã xử lý'}).click();
@@ -103,7 +147,7 @@ test('Scan job center polls checkpoints, reopens after reload, and sends explici
     assert.deepEqual(calls.filter(call=>!['get','list'].includes(call.action)),[
       {action:'pause',id:job.id},
       {action:'resume',id:job.id,maxCalls:200,maxTokens:100000},
-      {action:'retry',id:job.id},
+      {action:'retry',id:job.id,maxCalls:250,maxTokens:120000},
       {action:'cancel',id:upload.id},
     ]);
     assert.deepEqual(errors,[]);

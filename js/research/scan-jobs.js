@@ -12,8 +12,10 @@ const stageLabels = {
   extract:'Trích xuất câu hỏi', validate:'Đối chiếu với đề gốc', review:'Đối chiếu với đề gốc',
   solve:'Giải câu hỏi', verify:'Đối chiếu với đề gốc', answer_verify:'Kiểm chứng đáp án', classify:'Phân loại câu hỏi',
   questions:'Xử lý từng câu hỏi', 'retry-questions':'Thử lại các câu còn lỗi',
-  audit:'Kiểm tra tính đầy đủ', finalize:'Lưu kết quả',
+  audit:'Kiểm tra tính đầy đủ', finalize:'Lưu kết quả', layout:'Nhận diện câu hỏi trên trang',
+  shared:'Trích xuất dữ kiện chung', answer_key:'Trích xuất đáp án chính thức',
 };
+const providerLabels = {openai:'OpenAI',teamsoclo:'TeamSoclo / GPT',claude:'Claude',grok:'Grok'};
 const errorLabels = {
   'not-found':'Không tìm thấy tác vụ hoặc Worker chưa có tính năng quét nền.',
   'scan-job-not-found':'Không tìm thấy tác vụ quét.',
@@ -23,19 +25,31 @@ const errorLabels = {
   'scan-job-input':'Tài liệu, bộ đề hoặc ảnh trang lưu trên máy chủ chưa hợp lệ.',
   'scan-job-paused':'Đã tạm dừng tác vụ.',
   'scan-job-budget':'Tác vụ đã chạm hạn mức API.',
+  'bank-ai-job-budget':'Ngân sách token còn lại chưa đủ cho lượt AI này.',
   'scan-job-budget-exhausted':'Tác vụ đã chạm hạn mức API.',
   'bank-ai-limit':'Đã dùng hết lượt GPT hôm nay.',
   'scan-job-duplicate':'Có câu trùng bản chép giữa hai trang. Cần đối chiếu đề gốc.',
   'scan-job-interrupted':'Lượt xử lý trước bị gián đoạn. Đã giữ các bước có kết quả.',
+  'scan-job-target-missing':'Chưa tìm thấy câu hỏi trong vùng ảnh đã chọn.',
   'bank-ai-provider-changed':'Nhà cung cấp trích xuất đã thay đổi. Kiểm tra cấu hình API AI.',
   'bank-ai-verifier-changed':'Nhà cung cấp đối chiếu nguồn đã thay đổi. Kiểm tra cấu hình API AI.',
   'bank-solve-review':'Câu hỏi hoặc dữ kiện chung cần được kiểm duyệt trước khi giải.',
   'bank-ai-timeout':'Nhà cung cấp AI phản hồi quá thời gian.',
+  'bank-ai-client-timeout':'Yêu cầu đã hết thời gian chờ phía máy khách.',
+  'bank-ai-worker-timeout':'Worker đã đạt thời gian chờ phản hồi của nhà cung cấp.',
+  'bank-ai-upstream-timeout':'Nhà cung cấp báo hết thời gian xử lý.',
+  'bank-ai-overloaded':'Nhà cung cấp đang quá tải.',
   'bank-ai-quota':'Nhà cung cấp đang giới hạn lượt gọi.',
   'bank-ai-key':'Nhà cung cấp từ chối khóa hoặc quyền dùng mô hình.',
   'bank-ai-credits':'Tài khoản API đã hết số dư hoặc chạm hạn mức chi tiêu.',
   'bank-ai-disabled':'Chưa cấu hình khóa API cho tác vụ.',
   'bank-ai-connect':'Worker chưa kết nối được với nhà cung cấp AI.',
+  'bank-ai-incomplete':'Nhà cung cấp trả kết quả chưa đầy đủ.',
+  'bank-ai-output-limit':'Kết quả đã chạm giới hạn token đầu ra hoặc ngữ cảnh của mô hình.',
+  'bank-ai-malformed-json':'Nhà cung cấp trả dữ liệu JSON không hợp lệ.',
+  'bank-ai-truncated':'Phản hồi bị cắt trước khi có kết quả đầy đủ.',
+  'bank-ai-response-format':'Nhà cung cấp trả định dạng phản hồi không được hỗ trợ.',
+  'bank-ai-content-filter':'Nhà cung cấp đã lọc nội dung phản hồi.',
   'configuration-error':'Worker thiếu cấu hình máy chủ.',
   'database-error':'Worker chưa đọc hoặc cập nhật được dữ liệu của tác vụ.',
   'unauthenticated':'Phiên đăng nhập đã hết hạn.',
@@ -83,19 +97,25 @@ const count = value => Array.isArray(value) ? value.length : Math.max(0,Number(v
 const formatCount = value => numberFormat.format(count(value));
 const jobName = job => job.name || job.title || job.id;
 const timeOf = value => typeof value === 'number' ? value : Date.parse(value);
+const formatDate = value => {
+  const time = timeOf(value);
+  return Number.isFinite(time) ? dateFormat.format(time) : '';
+};
 const jobIsActive = job => ['uploading','queued','running'].includes(job.status);
-const canRetry = job => ['review','paused','queued'].includes(job.status) && count(job.failed_pages) > 0;
+const canRetry = job => job.can_retry ?? (['review','paused','queued'].includes(job.status) && count(job.failed_pages) > 0);
 const canView = job => Boolean(count(job.completed_pages) || count(job.extracted_questions) ||
   ['review','completed'].includes(job.status));
 
-function elapsedTime(job) {
-  const updated = timeOf(job.updated_at);
-  const started = timeOf(job.started_at ?? job.created_at);
-  const elapsed = Number(job.elapsed_ms ?? (jobIsActive(job) ? Date.now() - started : updated - started));
+function formatDuration(elapsed) {
   if (!Number.isFinite(elapsed)) return '—';
   const seconds = Math.max(0,Math.floor(elapsed/1000));
   return [Math.floor(seconds/3600) && Math.floor(seconds/3600) + ' giờ',
     Math.floor(seconds/60)%60 && Math.floor(seconds/60)%60 + ' phút',seconds%60 + ' giây'].filter(Boolean).join(' ');
+}
+
+function elapsedTime(job) {
+  const ended = jobIsActive(job) ? Date.now() : timeOf(job.updated_at);
+  return formatDuration(Number(job.elapsed_ms ?? (ended - timeOf(job.started_at ?? job.created_at))));
 }
 
 function displayError(error) {
@@ -104,52 +124,117 @@ function displayError(error) {
   return error?.message || (message && message !== code ? message + ' (' + code + ')' : message);
 }
 
+function describeLog(entry) {
+  const details = entry?.diagnostics;
+  return [formatDate(entry?.at ?? entry?.time ?? entry?.timestamp),
+    entry?.page ? 'Trang ' + entry.page : '',
+    details?.targetQuestion ? 'Câu ' + details.targetQuestion : '',
+    getLabel(stageLabels,entry?.stage ?? details?.stage),
+    getLabel(providerLabels,details?.provider),displayError(entry),
+    details?.httpStatus ? 'HTTP ' + details.httpStatus : '',
+    details?.upstreamStatus && details.upstreamStatus !== details.httpStatus ? 'Upstream ' + details.upstreamStatus : '',
+    details?.incompleteReason,
+    Number.isFinite(details?.durationMs) ? formatDuration(details.durationMs) : '',
+    details?.attempt ? 'Lần thử ' + formatCount(details.attempt) : '',
+  ].filter(Boolean).join(' · ');
+}
+
+function renderMetrics(node,metrics) {
+  node.innerHTML = metrics.map(([label,value])=>
+    '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('');
+}
+
+function syncProgress(node,name,percent) {
+  const progress = node.querySelector('[data-job-progress="' + name + '"]');
+  progress.value = percent;
+  progress.nextElementSibling.textContent = formatCount(percent) + '%';
+}
+
+function syncActiveRequest(node,job) {
+  const active = node.querySelector('[data-job-active]');
+  active.hidden = job.status !== 'running' || !job.active_page;
+  if (active.hidden) return;
+  const question = job.active_question?.question_number ?? job.active_question;
+  const metrics = [
+    ['Trang đang xử lý',formatCount(job.active_page)],
+    ['Câu đang xử lý',typeof question === 'number' || typeof question === 'string' && question ? question : '—'],
+    ['Giai đoạn',getLabel(stageLabels,job.active_stage || job.current_stage) || '—'],
+    ['Nhà cung cấp',getLabel(providerLabels,job.active_provider) || '—'],
+    ['Thời gian yêu cầu',formatDuration(Date.now() - timeOf(job.active_since))],
+    ['Lần thử',job.active_attempt ? formatCount(job.active_attempt) : '—'],
+  ];
+  renderMetrics(active,metrics);
+}
+
 function syncJobDetails(node,job) {
   const name = node.querySelector('[data-job-name]');
   const state = node.querySelector('[data-job-state]');
-  const progress = node.querySelector('progress');
   const range = job.start && job.end ? ' · Trang ' + job.start + '–' + job.end : '';
-  const stage = Object.hasOwn(stageLabels,job.current_stage) ? stageLabels[job.current_stage] : '';
+  const stage = !job.active_page && Object.hasOwn(stageLabels,job.current_stage) ? stageLabels[job.current_stage] : '';
   const percent = job.status === 'completed' ? 100 : Math.min(99,count(job.percent));
+  const total = count(job.total_pages);
+  const completed = count(job.completed_pages);
+  const extracted = count(job.extracted_pages ?? completed);
+  const extractionPercent = Math.min(100,count(job.extraction_percent ?? (total ? Math.floor(extracted/total*100) : 0)));
   name.textContent = jobName(job);
   state.textContent = [getLabel(statusLabels,job.status),stage].filter(Boolean).join(' · ') + range;
-  progress.value = percent;
-  node.querySelector('[data-job-percent]').textContent = formatCount(percent) + '%';
+  syncProgress(node,'extraction',extractionPercent);
+  syncProgress(node,'overall',percent);
+  syncActiveRequest(node,job);
 
   const apiCalls = job.options?.maxCalls ?? job.maxCalls;
   const apiTokens = job.options?.maxTokens ?? job.maxTokens;
   const used = (value,limit) => formatCount(value) + (limit == null ? '' : '/' + formatCount(limit));
+  const active = count(job.active_pages ?? job.processing_pages ?? (job.status === 'running' ? 1 : 0));
+  const retry = count(job.retry_pages);
+  const review = count(job.review_pages);
+  const failed = count(job.failed_pages);
+  const pending = job.review_pages == null && job.total_pages != null
+    ? Math.max(0,total - completed - active - retry - failed) : count(job.pending_pages);
   const metrics = [
-    ['Tổng số trang',formatCount(job.total_pages)],['Đã xử lý',formatCount(job.completed_pages)],
-    ['Đang xử lý',formatCount(job.active_pages ?? job.processing_pages ?? (job.status === 'running' ? 1 : 0))],
-    ['Đang chờ',formatCount(job.pending_pages)],['Đang thử lại',formatCount(job.retry_pages)],
-    ['Trang gặp lỗi',formatCount(job.failed_pages)],['Câu đã trích xuất',formatCount(job.extracted_questions)],
-    ['Câu đã giải',formatCount(job.solved_questions)],['Câu đã kiểm chứng',formatCount(job.verified_questions)],
-    ['Số lần thử lại',formatCount(job.retry_count)],['Lượt gọi AI',used(job.calls,apiCalls)],
-    ['Token đã dùng',used(job.tokens,apiTokens)],['Thời gian xử lý',elapsedTime(job)],
+    ['Tổng số trang',formatCount(total)],['Trang chờ xử lý',formatCount(pending)],
+    ['Trang đang chạy',formatCount(active)],['Trang chờ thử lại',formatCount(retry)],
+    ['Trang đã hoàn thành',formatCount(completed)],['Trang cần kiểm duyệt',formatCount(review)],
+    ['Trang thất bại',formatCount(failed)],['Câu đã trích xuất',formatCount(job.extracted_questions)],
+    ['Câu đã kiểm định',job.source_verified_questions == null ? '—' : formatCount(job.source_verified_questions)],
+    ['Câu đã giải',formatCount(job.solved_questions)],
+    ['Câu đã kiểm chứng',formatCount(job.answer_verified_questions ?? job.verified_questions)],
+    ['Số lần thử lại',formatCount(job.retry_count)],['Lượt gọi AI của tác vụ',used(job.calls,apiCalls)],
+    ['Token đã ghi nhận',used(job.tokens,apiTokens)],
+    ...(job.reserved_unknown_tokens ? [['Token tạm giữ trong hạn mức',formatCount(job.reserved_unknown_tokens)]] : []),
   ];
   if (job.status === 'uploading' && Array.isArray(job.missingPages)) {
-    metrics.splice(1,0,['Trang đã tải',formatCount(count(job.total_pages)-job.missingPages.length)]);
+    metrics.splice(1,0,['Trang đã tải',formatCount(total-job.missingPages.length)]);
   }
-  const updated = timeOf(job.updated_at);
-  if (Number.isFinite(updated)) metrics.push(['Cập nhật lúc',dateFormat.format(updated)]);
-  node.querySelector('[data-job-metrics]').innerHTML = metrics.map(([label,value])=>
-    '<div><dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd></div>').join('');
+  if (job.daily_call_limit != null) metrics.push(['Lượt gọi AI hôm nay',job.daily_calls == null
+    ? 'Tối đa ' + formatCount(job.daily_call_limit) : used(job.daily_calls,job.daily_call_limit)]);
+  if (job.estimated_calls != null) metrics.push(['Ước tính lượt gọi',formatCount(job.estimated_calls)]);
+  if (count(job.unknown_usage_calls)) metrics.push(['Token chưa xác định',formatCount(job.unknown_usage_calls) + ' lượt gọi']);
+  metrics.push(['Thời gian xử lý',elapsedTime(job)]);
+  const updated = formatDate(job.updated_at);
+  if (updated) metrics.push(['Cập nhật lúc',updated]);
+  renderMetrics(node.querySelector('[data-job-metrics]'),metrics);
+
+  const retryDetails = node.querySelector('[data-job-retry]');
+  const retryAt = formatDate(job.next_retry_at);
+  const retryReason = displayError(job.retry_reason);
+  retryDetails.hidden = !(retryAt || retryReason);
+  node.querySelector('[data-job-retry-time]').textContent = retryAt;
+  node.querySelector('[data-job-retry-reason]').textContent = retryReason;
+  node.querySelector('[data-job-retry-time]').parentElement.hidden = !retryAt;
+  node.querySelector('[data-job-retry-reason]').parentElement.hidden = !retryReason;
 
   const lastError = node.querySelector('[data-job-error]');
-  lastError.textContent = job.last_error && job.last_error !== 'scan-job-paused'
+  const unresolved = job.review_pages != null || retry || ['paused','review','failed'].includes(job.status);
+  const error = unresolved && !['completed','canceled'].includes(job.status) && job.last_error && job.last_error !== 'scan-job-paused'
     ? displayError(job.last_error) || 'Lỗi xử lý tác vụ.' : '';
+  lastError.textContent = error !== retryReason ? error : '';
   lastError.hidden = !lastError.textContent;
   const logs = node.querySelector('[data-job-logs]');
   const journal = node.querySelector('[data-job-journal]');
   const entries = Array.isArray(job.logs) ? job.logs : [];
   journal.hidden = !entries.length;
-  logs.innerHTML = entries.map(entry=>{
-    const time = timeOf(entry?.at ?? entry?.time ?? entry?.timestamp);
-    const label = [Number.isFinite(time) ? dateFormat.format(time) : '',
-      entry?.page ? 'Trang ' + entry.page : '',getLabel(stageLabels,entry?.stage),displayError(entry)].filter(Boolean);
-    return '<li>' + esc(label.join(' · ')) + '</li>';
-  }).join('');
+  logs.innerHTML = entries.map(entry=>'<li>' + esc(describeLog(entry)) + '</li>').join('');
 }
 
 export function openScanJobs(root,{onResult,upload,initialId} = {}) {
@@ -170,11 +255,18 @@ export function openScanJobs(root,{onResult,upload,initialId} = {}) {
     '<option value="">Đang tải tác vụ…</option></select></label>' +
     button('Cập nhật','refresh') + '</div><p data-job-empty hidden>Chưa có tác vụ quét tài liệu.</p>' +
     '<section data-job-detail hidden class="research-job-detail"><header><h3 data-job-name></h3><p data-job-state></p></header>' +
-    '<div class="research-job-progress"><progress max="100" value="0" aria-label="Tiến độ quét"></progress>' +
-    '<strong data-job-percent aria-hidden="true"></strong></div><dl data-job-metrics class="research-job-metrics"></dl>' +
+    '<div class="research-job-progress"><label for="research-scan-extraction">Tiến độ trích xuất</label>' +
+    '<progress id="research-scan-extraction" data-job-progress="extraction" max="100" value="0"></progress><strong aria-hidden="true"></strong></div>' +
+    '<div class="research-job-progress"><label for="research-scan-overall">Tiến độ toàn bộ tác vụ</label>' +
+    '<progress id="research-scan-overall" data-job-progress="overall" max="100" value="0"></progress><strong aria-hidden="true"></strong></div>' +
+    '<dl data-job-active class="research-job-metrics" aria-label="Yêu cầu đang xử lý" hidden></dl>' +
+    '<dl data-job-retry class="research-job-metrics" aria-label="Lần thử lại tiếp theo" hidden>' +
+    '<div><dt>Lý do thử lại</dt><dd data-job-retry-reason></dd></div><div><dt>Dự kiến thử lại lúc</dt><dd data-job-retry-time></dd></div></dl>' +
+    '<dl data-job-metrics class="research-job-metrics" aria-label="Thống kê tác vụ"></dl>' +
     '<p data-job-error class="research-job-error" hidden></p>' +
     '<details data-job-journal hidden><summary>Nhật ký lỗi và xử lý</summary><ul data-job-logs></ul></details>' +
     '<details data-job-budget hidden><summary>Hạn mức API khi tiếp tục</summary>' +
+    '<p data-job-budget-required hidden>Cần cấp thêm hạn mức API để thử lại các phần bị lỗi.</p>' +
     '<form class="research-form">' +
     '<label><span>Tổng số lượt gọi</span><input name="maxCalls" type="number" min="1" max="5000" step="1" placeholder="Giữ hạn mức hiện tại"></label>' +
     '<label><span>Tổng số token</span><input name="maxTokens" type="number" min="1" max="100000000" step="1" placeholder="Giữ hạn mức hiện tại"></label>' +
@@ -197,6 +289,7 @@ export function openScanJobs(root,{onResult,upload,initialId} = {}) {
   const empty = node.querySelector('[data-job-empty]');
   const notice = node.querySelector('.research-status');
   const budget = node.querySelector('[data-job-budget]');
+  const budgetRequired = node.querySelector('[data-job-budget-required]');
   const form = budget.querySelector('form');
   const cancelPanel = node.querySelector('[data-job-cancel]');
 
@@ -229,12 +322,15 @@ export function openScanJobs(root,{onResult,upload,initialId} = {}) {
       control(action).hidden = !visible;
       control(action).disabled = busy;
     }
-    budget.hidden = !actions.resume;
-    if (budgetId !== job.id || !actions.resume) {
+    budget.hidden = !actions.resume && !actions.retry;
+    const changedBudget = budgetId !== job.id;
+    if (changedBudget || budget.hidden) {
       budget.open = false;
       form.reset();
       budgetId = job.id;
     }
+    if (job.retry_requires_budget && (changedBudget || budgetRequired.hidden)) budget.open = true;
+    budgetRequired.hidden = !job.retry_requires_budget;
     cancelPanel.hidden = !confirmCancel || !actions.cancel;
     control('confirm-cancel').disabled = busy;
     control('keep').disabled = busy;
@@ -294,6 +390,7 @@ export function openScanJobs(root,{onResult,upload,initialId} = {}) {
       const job = await requestScanJob(action,{id:selected.id,...extra},request.signal);
       if (!node.open) return;
       if (job?.id === selected.id && job.status) selected = job;
+      if (action === 'resume' || action === 'retry') form.reset();
       confirmCancel = false;
       status(notice,'');
     } catch (error) {
@@ -321,7 +418,6 @@ export function openScanJobs(root,{onResult,upload,initialId} = {}) {
     void refresh();
   };
   control('pause').onclick = ()=>void changeJob('pause');
-  control('retry').onclick = ()=>void changeJob('retry');
   control('cancel').onclick = ()=>{
     confirmCancel = true;
     render();
@@ -333,7 +429,7 @@ export function openScanJobs(root,{onResult,upload,initialId} = {}) {
     control('cancel').focus();
   };
   control('confirm-cancel').onclick = ()=>void changeJob('cancel');
-  control('resume').onclick = ()=>{
+  function continueJob(action) {
     if (!form.checkValidity()) {
       budget.open = true;
       form.reportValidity();
@@ -345,11 +441,18 @@ export function openScanJobs(root,{onResult,upload,initialId} = {}) {
       if (!caps.get(field)) continue;
       limits[field] = Number(caps.get(field));
     }
-    void changeJob('resume',limits);
-  };
+    if (action === 'retry' && selected?.retry_requires_budget && !Object.keys(limits).length) {
+      budget.open = true;
+      form.elements.namedItem('maxCalls').focus();
+      return;
+    }
+    void changeJob(action,limits);
+  }
+  control('retry').onclick = ()=>continueJob('retry');
+  control('resume').onclick = ()=>continueJob('resume');
   form.onsubmit = event=>{
     event.preventDefault();
-    control('resume').click();
+    control(control('resume').hidden ? 'retry' : 'resume').click();
   };
   async function openJob(callback) {
     if (!selected || busy || typeof callback !== 'function') return;

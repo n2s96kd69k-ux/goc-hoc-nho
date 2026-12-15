@@ -13,14 +13,60 @@ Tests use unit fixtures and the bundled Worker over Firestore emulator REST with
 
 ## Tác vụ quét PDF / Word
 
-1. Publish `firestore.rules` và Deploy toàn bộ `worker/worker.js` vào Worker đang phục vụ `gochocnho.id.vn`.
-2. Trong **Settings → Triggers → Cron Triggers**, thêm lịch `* * * * *`. Worker dùng Firestore để lưu hàng đợi, khóa xử lý và kết quả từng bước. Mỗi lượt Cron nhận một bước đủ điều kiện xử lý.
-3. Thêm biến văn bản **Production** `RESEARCH_SCAN_JOBS` có giá trị `1` và triển khai cấu hình. Tùy chọn `RESEARCH_SCAN_DAILY_CALLS` đặt trần lượt trích xuất và kiểm định nguồn trên toàn Worker. Mặc định là 100, với giá trị từ 1 đến 1.000. Giới hạn theo tác vụ áp dụng cả các bước giải và kiểm chứng đáp án.
-4. Trong **Nghiên Cứu**, chọn tài liệu và mở **Theo dõi tác vụ AI**. Kiểm tra bước quét chuyển từ chờ sang xử lý theo lịch Cron. Sau khi đã lưu ảnh và đưa vào hàng đợi, đóng cửa sổ và mở lại để kiểm tra tiến độ.
+### Build và triển khai
+
+Chạy từ thư mục gốc của repo. Lệnh `test:rules` dùng Firestore emulator và bao gồm kiểm thử engine quét bền vững.
+
+```sh
+npm run test
+npm run test:rules
+npm run test:pdf-ui
+npm run build:worker
+```
+
+1. Nếu bản phát hành có thay đổi `firestore.rules`, publish bộ rules đã qua kiểm thử emulator vào dự án `goc-hoc-48ad4` bằng tài khoản Firebase có quyền triển khai.
+2. Trong Cloudflare **Workers & Pages**, chọn Worker `dark-tooth-7030`. Mở **Edit code**, thay toàn bộ mã bằng `worker/worker.js` vừa build rồi chọn **Deploy**. Xác nhận phiên bản vừa deploy đang nhận lưu lượng trong **Deployments**. GitHub Pages phát hành giao diện. Triển khai API chạy riêng trên Cloudflare.
+3. Trong **Settings → Triggers → Cron Triggers**, xác nhận lịch `* * * * *`. Trong **Settings → Variables and Secrets**, đặt biến văn bản **Production** `RESEARCH_SCAN_JOBS=1` để bật hàng đợi và xử lý theo lịch.
+4. Kiểm tra `/health` trả HTTP 200 với `configured=true` và `GET /api/research/scan-jobs` trả HTTP 405 kèm header `X-Research-Scan-Version: 2`. Xem **Trigger Events** và **Observability → Logs** để xác nhận lượt Cron, CPU và thời gian thực thi. Dùng tài khoản quản trị kiểm tra một tác vụ với tài liệu được phép sử dụng, đưa đủ ảnh nguồn vào hàng đợi rồi đóng tab và mở lại để đối chiếu kết quả từng bước. [API Worker](https://dark-tooth-7030.n2s96kd69k.workers.dev/health) · [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+
+### Giới hạn Cloudflare
+
+| Giới hạn mỗi lượt Cron | Workers Free | Workers Paid với lịch mỗi phút |
+| --- | --- | --- |
+| CPU | 10 ms | 30 giây mặc định, có thể cấu hình đến 5 phút |
+| Thời gian thực thi, gồm thời gian chờ mạng | 15 phút | 15 phút |
+| Subrequest ra ngoài | 50 | 10.000 mặc định, tùy cấu hình |
+| Kết nối đồng thời đang chờ header | 6 | 6 |
+
+Kiểm tra gói Workers và cấu hình thực tế của Worker trong Cloudflare trước khi điều chỉnh giới hạn. Mỗi request OAuth, request Firestore REST và request nhà cung cấp AI dùng một subrequest. Firestore có thể phát sinh thêm request khi giao dịch bị ABORTED và được thử lại. Thời gian chờ mạng tách biệt với thời gian CPU dùng để đọc JSON, giải mã ảnh và tính mã băm. [Giới hạn Cloudflare Workers](https://developers.cloudflare.com/workers/platform/limits/)
+
+### Cấu hình tác vụ
+
+`RESEARCH_SCAN_DAILY_CALLS` đặt trần lượt AI mỗi ngày trên toàn Worker, theo giờ Việt Nam. Mặc định là 100, với giá trị từ 1 đến 1.000. Mỗi tác vụ còn có giới hạn lượt gọi và token do người dùng chọn.
+
+| Biến Cron | Mặc định | Khoảng |
+| --- | --- | --- |
+| `RESEARCH_SCAN_CRON_CHECKPOINTS` | 2 bước lưu kết quả mỗi lượt Cron | 1–10 |
+| `RESEARCH_SCAN_CRON_AI_CALLS` | 2 lượt gọi AI mỗi lượt Cron | 1–10 |
+| `RESEARCH_SCAN_CRON_SUBREQUESTS` | 50 request ra ngoài mỗi lượt Cron | 50–10.000, tùy hạn mức Worker |
+
+Mỗi lượt Cron dành tối đa 165 giây cho phần xử lý. Worker chỉ nhận bước tiếp theo khi còn ít nhất 120 giây và còn ít nhất 27 subrequest. Worker dành 8 subrequest để lưu kết quả hoặc lỗi sau bước đang chạy. Mỗi bước giữ khóa toàn cục tối đa 240 giây rồi giải phóng khóa khi lưu trạng thái vào Firestore. Giao dịch lưu kết quả kiểm tra mã khóa hiện hành để một lượt Cron cũ không thể ghi đè kết quả của lượt mới.
+
+Có thể đặt thời gian chờ AI từ 1.000 đến 150.000 mili giây mỗi request. Thứ tự ưu tiên là biến theo bước và nhà cung cấp, theo nhóm và nhà cung cấp, theo bước, rồi theo nhóm. Ví dụ `RESEARCH_SCAN_EXTRACT_TIMEOUT_MS_TEAMSOCLO=110000` áp dụng cho TeamSoclo ở nhóm trích xuất.
+
+| Biến thời gian chờ | Mặc định |
+| --- | --- |
+| `RESEARCH_SCAN_EXTRACT_TIMEOUT_MS` | Nhóm trích xuất. TeamSoclo 110 giây, OpenAI 80 giây, còn lại 60 giây |
+| `RESEARCH_SCAN_LAYOUT_TIMEOUT_MS` | 45 giây. Thuộc nhóm trích xuất |
+| `RESEARCH_SCAN_SHARED_TIMEOUT_MS`, `RESEARCH_SCAN_ANSWER_KEY_TIMEOUT_MS` | Theo nhóm trích xuất |
+| `RESEARCH_SCAN_VERIFY_TIMEOUT_MS` | Nhóm kiểm định. Claude 75 giây, Grok 55 giây, còn lại 60 giây |
+| `RESEARCH_SCAN_ANSWER_VERIFY_TIMEOUT_MS` | Theo nhóm kiểm định |
+| `RESEARCH_SCAN_SOLVE_TIMEOUT_MS` | Nhóm giải. TeamSoclo 90 giây, Claude 75 giây, còn lại 60 giây |
+| `RESEARCH_SCAN_CLASSIFY_TIMEOUT_MS` | 40 giây. Thuộc nhóm giải |
 
 Trình duyệt chuẩn bị ảnh PDF/Word và cắt vùng ở độ phân giải giữ được công thức. Có thể tiếp tục chuẩn bị từ ảnh đã lưu. Sau khi đưa đủ trang vào hàng đợi, Cloudflare tiếp tục xử lý khi đã đóng trình duyệt. Người dùng duyệt và nhập kết quả vào kho đề. Phiên bản quét trực tiếp vẫn dùng được khi biến `RESEARCH_SCAN_JOBS` chưa bật.
 
-Mỗi tác vụ có giới hạn lượt gọi và token do người dùng chọn. Worker tính token do nhà cung cấp báo và dừng trước lượt tiếp theo khi chạm ngưỡng. API key, số dư và hạn mức ngày có thể làm tác vụ tạm dừng. Hãy cập nhật cấu hình hoặc đợi hạn mức làm mới, rồi bấm **Tiếp tục**. Trang chưa đọc chắc chắn vẫn có ảnh đối chiếu và trạng thái **Cần duyệt**.
+Worker tính token do nhà cung cấp báo và dừng trước lượt tiếp theo khi chạm ngưỡng. Các lượt gọi thiếu thông tin token, chẳng hạn khi API timeout, được đếm riêng. Worker tạm giữ ngân sách theo mức ước tính của request đó để các lần retry không bỏ qua chi phí chưa rõ. Số token đã ghi nhận vẫn lấy từ báo cáo của nhà cung cấp. Khi hết hạn mức ngày, tác vụ có bật tự khôi phục sẽ chờ hạn mức làm mới. Sau khi cập nhật API key, số dư hoặc ngân sách cho một tác vụ đã tạm dừng, bấm **Tiếp tục**. Trang chưa đọc chắc chắn vẫn có ảnh đối chiếu và trạng thái **Cần duyệt**.
 
 ## Bật AI nhận dạng chữ V-ACT
 

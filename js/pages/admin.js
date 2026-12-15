@@ -62,7 +62,7 @@ export async function renderAdmin(root, params = {}) {
   }
   else if (tab === 'research') {
     try {
-      const {mountResearch} = await import('../research/page.js?v=research-scan-jobs');
+      const {mountResearch} = await import('../research/page.js?v=research-durable-pdf-v2');
       if (alive()) mountResearch(view, alive);
     } catch {
       if (alive()) view.textContent = 'Chưa tải được kho Nghiên Cứu. Hãy tải lại trang.';

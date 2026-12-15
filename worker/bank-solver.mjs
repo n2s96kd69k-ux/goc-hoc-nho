@@ -1,9 +1,9 @@
-import {verifiedUid,firestore,readDocument} from './transport.mjs';
+import {verifiedUid,firestore,readDocument,scanWorkerFetch} from './transport.mjs';
 import {OWNER_UID} from './economy.mjs';
 import {studyDate} from './study-rewards.mjs';
 import {researchBody} from './research.mjs';
 import {aiConfigPath,aiResearchRoutes,aiResearchCredential,aiTextRequest} from './vact-ai.mjs';
-import {bankAiProviderRequest,bankAiUpstreamError} from './research-bank-ai.mjs';
+import {bankAiBudgetOutput,bankAiParseOutput,bankAiProviderRequest,bankAiRequestDiagnostics,bankAiRequireComplete,bankAiReserve,bankAiStageTimeoutMs,bankAiUpstreamError} from './research-bank-ai.mjs';
 import {publishedPdfQuestion,pdfBlockAssets,pdfStructure,hasBrokenPdfGlyph,normalizePdfRegion} from '../js/research/pdf-content.mjs';
 import {facets as bankSolveFacets, hash as bankSolveHash, digest as bankSolveDigest} from '../js/research/model.mjs';
 import bankSolveKatex from '../js/vendor/katex/katex.mjs';
@@ -79,7 +79,7 @@ function bankSolveCapabilities({solver,verifier,dailyCallLimit}) {
     dailyCallLimit,maxConcurrent:bankSolveMaxConcurrent};
 }
 
-function bankSolveRawLatex(formula) {
+export function bankSolveRawLatex(formula) {
   const latex = formula.trim();
   if (!latex || latex.length>6000 || hasBrokenPdfGlyph(latex)) bankSolveFail('bank-solve-review');
   bankSolveKatex.renderToString(latex,{throwOnError:true,strict:'error',maxExpand:200,maxSize:12,
@@ -443,32 +443,37 @@ async function bankScanSolveConnection(env,stage,input,settings) {
   return connection;
 }
 
-/** @param {{fetcher?: typeof fetch,signal?: AbortSignal}} [options] */
-async function bankScanSolveRequest(connection,packet,maxTokens,options={}) {
-  const {fetcher=fetch,signal} = options;
+/** @param {{fetcher?:typeof fetch,signal?:AbortSignal,reserve?:typeof bankAiReserve,scope?:any,budget?:import('./research-bank-ai.mjs').BankAiDiagnostics}} [options] */
+async function bankScanSolveRequest(env,connection,packet,stage,maxTokens,options={}) {
+  const {fetcher=(url,init)=>scanWorkerFetch(env,url,init),signal,reserve=bankAiReserve,scope={},budget={}} = options;
   const {provider,key,model} = connection;
   const {url,headers,body} = aiTextRequest(provider,key,model,maxTokens,packet.system,packet.content,packet.images);
-  const deadline = AbortSignal.timeout(60000);
+  const endpoint = provider==='claude' ? 'messages' : provider==='teamsoclo' ? 'responses' : 'chat-completions';
+  const deadline = AbortSignal.timeout(bankAiStageTimeoutMs(env,stage,provider));
   const timeout = signal ? AbortSignal.any([deadline,signal]) : deadline;
+  /** @type {import('./research-bank-ai.mjs').BankAiUsage} */
   const usage = {calls:0,tokens:0};
-  if (timeout.aborted) throw bankScanSolveError('bank-ai-timeout',{usage});
+  const diagnostics = {...bankAiRequestDiagnostics(connection,stage,packet.images,maxTokens,scope,packet.question),...budget};
   try {
-    const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,undefined,fetcher);
-    if (result.error) throw bankAiUpstreamError(response,result.error);
-    if (result.stop_reason==='max_tokens' || result.status==='incomplete' || result.choices?.[0]?.finish_reason==='length') {
-      throw bankScanSolveError('bank-ai-incomplete');
-    }
-    return {output:bankSolveProviderOutput(provider,result),usage};
+    if (timeout.aborted) throw bankScanSolveError('bank-ai-worker-timeout');
+    Object.assign(diagnostics,await reserve(env,{durable:true}));
+    const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,fetcher,
+      {diagnostics,signal,clientSignal:false});
+    if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
+    bankAiRequireComplete(response,result,diagnostics);
+    const output = bankSolveProviderOutput(provider,result);
+    bankAiParseOutput(output);
+    return {output,usage,diagnostics};
   } catch (error) {
-    throw Object.assign(error,{code:error.code ?? error.message,usage});
+    throw Object.assign(error,{code:error.code ?? error.message,usage,diagnostics:{...diagnostics,...error.diagnostics}});
   }
 }
 
 /** Run one paid stage from an independently checked V3 scan checkpoint. */
-/** @param {{readConfig?: typeof readDocument,fetcher?: typeof fetch,signal?: AbortSignal}} [dependencies] */
+/** @param {{readConfig?:typeof readDocument,fetcher?:typeof fetch,signal?:AbortSignal,reserve?:typeof bankAiReserve}} [dependencies] */
 export async function runBankScanSolveStage(env,input,dependencies={}) {
-  const {readConfig=readDocument,fetcher,signal} = dependencies;
-  const {stage,row,group,pages} = input;
+  const {readConfig=readDocument,fetcher,signal=input.signal,reserve} = dependencies;
+  const {stage,row,group,pages,remainingTokens,scope} = input;
   const options = bankSolveOptionsFor(input.options);
   const roles = {solve:'solver',answer_verify:'verifier',classify:'classifier'};
   if (!Object.hasOwn(roles,stage) || (stage==='classify' && !options.classify && !options.difficulty)) {
@@ -481,16 +486,19 @@ export async function runBankScanSolveStage(env,input,dependencies={}) {
   const connection = await bankScanSolveConnection(env,stage,input,settings);
   packet.system = bankSolveSystem(role,options) + ' Với ảnh, chỉ đọc các vùng region của câu và dữ kiện chung. ' +
     'Tọa độ là số từ 0 đến 1 theo toàn trang, tính từ góc trên trái. Bỏ qua đáp án và lời giải in trên ảnh.';
-  const maxTokens = role==='solver' && options.detailed ? 3600 : role==='classifier' ? 900 : 1250;
-  const {output,usage} = await bankScanSolveRequest(connection,packet,maxTokens,{fetcher,signal});
+  packet.question = row.question_number;
+  const defaultBudget = role==='solver' && options.detailed ? 3600 : role==='classifier' ? 900 : role==='verifier' ? 2200 : 1250;
+  const budget = {};
+  const maxTokens = bankAiBudgetOutput(defaultBudget,remainingTokens,packet.system+'\n'+packet.content,packet.images.length,budget);
+  const {output,usage,diagnostics} = await bankScanSolveRequest(env,connection,packet,stage,maxTokens,{fetcher,signal,reserve,scope,budget});
   try {
     const result = bankSolveResult(output,row.question_type,options,role);
     if (stage==='solve') {
       result.subject = result.topic = result.difficulty = '';
       if (!options.detailed) result.explanation = '';
     }
-    return {result:{...result,provider:connection.provider},usage};
-  } catch { throw bankScanSolveError('bank-ai-incomplete',{usage}); }
+    return {result:{...result,provider:connection.provider},usage,diagnostics};
+  } catch { throw bankScanSolveError('bank-ai-response-format',{usage,diagnostics}); }
 }
 
 async function bankSolveScope(tx,refs,command,exam,row,withGroup=true) {

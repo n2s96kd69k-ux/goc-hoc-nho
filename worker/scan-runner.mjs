@@ -1,8 +1,8 @@
-import {firestore} from './transport.mjs';
+import {firestore, scanWorkerEnvironment} from './transport.mjs';
 import {hash as bankSolveHash,digest as bankSolveDigest} from '../js/research/model.mjs';
 import {hasBrokenPdfGlyph} from '../js/research/pdf-content.mjs';
 import {runBankScanJobStage} from './research-bank-ai.mjs';
-import {runBankScanSolveStage,compareBankScanAnswers} from './bank-solver.mjs';
+import {runBankScanSolveStage,compareBankScanAnswers,bankSolveRawLatex} from './bank-solver.mjs';
 import {scanJobRoot,scanJobIdle,scanJobPaths,scanJobLog,scanJobSchedule} from './scan-jobs.mjs';
 
 const scanRunLeaseMs = 240000;
@@ -12,12 +12,15 @@ const scanRunPause = new Set(['bank-ai-key','bank-ai-credits','bank-ai-disabled'
   'bank-ai-provider-changed','bank-ai-verifier-changed','bank-solve-provider-changed','bank-solve-provider','bank-solve-verifier',
   'ai-config-key','configuration-error','service-auth-failed','bank-ai-region']);
 const scanRunTemporary = new Set(['bank-ai-timeout','bank-ai-quota','bank-ai-connect','bank-ai-provider','bank-ai-incomplete',
-  'bank-ai-response-format','bank-solve-timeout','bank-solve-unavailable','bank-solve-format','database-error']);
+  'bank-ai-response-format','bank-ai-worker-timeout','bank-ai-client-timeout','bank-ai-upstream-timeout',
+  'bank-ai-overloaded','bank-ai-output-limit','bank-ai-truncated','bank-ai-malformed-json','bank-solve-timeout','bank-solve-unavailable','bank-solve-format','database-error']);
 const scanRunStatusRetry = new Set([408,429,500,502,503,504]);
 const scanRunEmpty = () => ({questions:[],groups:[],answer_key:[],warnings:[],verification_provider:null});
 const scanRunRead = async (tx,path) => (await tx.get(path)).data() || null;
 const scanRunPayload = snapshot => snapshot?.payload ? JSON.parse(snapshot.payload) : scanRunEmpty();
 const scanRunKey = row => row.source_page+'/'+String(row.question_number).trim();
+const scanRunUnknownTokenReserve = 32000;
+const scanRunRemaining = job=>Math.max(0,job.maxTokens-job.tokens-(job.unknownTokenReserve || 0));
 const scanRunPaid = stage => !['audit','retry-questions'].includes(stage);
 
 function scanRunPut(tx,path,data) {
@@ -26,8 +29,42 @@ function scanRunPut(tx,path,data) {
   tx.set(path,{payload});
 }
 
+const scanRunPhases = ['extract','verify','solve','answer_verify','classify','audit'];
+const scanRunPhase = task => task.stage==='questions' ? task.nextQuestionStage || 'solve' :
+  task.stage==='retry-questions' ? 'solve' : task.stage;
+
 function scanRunTask(job, now) {
-  return job.tasks.find(task=>!scanRunFinished.has(task.stage) && task.due<=now);
+  return job.tasks.filter(task=>task.uploaded && !scanRunFinished.has(task.stage) && (task.due || 0)<=now)
+    .sort((a,b)=>scanRunPhases.indexOf(scanRunPhase(a))-scanRunPhases.indexOf(scanRunPhase(b)) ||
+      (a.lastServedAt || 0)-(b.lastServedAt || 0) || (b.priority || 0)-(a.priority || 0) || a.page-b.page)[0];
+}
+
+function scanRunScopeId(mode,index) {
+  return mode+':'+index;
+}
+
+function scanRunScopePlan(task,manifest,checkpoint,now) {
+  const legacyTargets = manifest.preferTargets===undefined && (task.attempts>0 || task.batch || task.lost) &&
+    manifest.targets.length>0 && manifest.targets.length<12 && new Set(manifest.targets.map(item=>item.question_number)).size===manifest.targets.length;
+  const mode = task.mode || ((manifest.preferTargets || legacyTargets) && manifest.targets.length ? 'targets' :
+    manifest.keyPage ? 'keys' : manifest.preferTargets===false && manifest.regions.length ? 'layout' : 'page');
+  const repaired = task.repairRequested===true;
+  let scopes = checkpoint.scopes || {};
+  if (repaired && (mode==='regions' || mode==='targets')) {
+    // Successful crops are kept in the draft. Only failed or unvisited crops become eligible again.
+    scopes = Object.fromEntries(Object.entries(scopes).map(([id,value])=>[id,
+      value.status==='done' ? value : {...value,status:'retry',due:0,attempts:0}]));
+  }
+  const choices = mode==='targets' ? manifest.targets : mode==='regions' ?
+    (checkpoint.regionIndexes?.length ? checkpoint.regionIndexes : manifest.regions.map((_,i)=>i)).map(i=>manifest.regions[i]) : [];
+  const labels = task.targetLabels || null;
+  const list = choices.map((slice,i)=>({slice,index:i,id:scanRunScopeId(mode,i),prior:scopes[scanRunScopeId(mode,i)]}))
+    .filter(item=>(mode!=='targets' || !labels || labels.includes(item.slice.question_number)) &&
+      (item.index>=(task.part || 0) || item.prior || repaired));
+  const pending = list.filter(item=>!['done','failed'].includes(item.prior?.status));
+  const eligible = pending.filter(item=>(item.prior?.due || 0)<=now);
+  eligible.sort((a,b)=>(a.prior?.attempts || 0)-(b.prior?.attempts || 0) || a.index-b.index);
+  return {mode,scopes,choices,pending,item:eligible[0]};
 }
 
 async function scanRunClaim(db, now) {
@@ -40,11 +77,16 @@ async function scanRunClaim(db, now) {
       value:now,orderField:'nextRun',limit:1});
     if (!candidate) return null;
     const job = candidate.data;
+    job.schemaVersion = 2;
     const paths = scanJobPaths(db,job.id);
     if (job.lease) {
       const interrupted = job.tasks.find(task=>task.page===job.activePage);
       scanJobLog(job,{page:job.activePage,stage:interrupted?.stage,code:'scan-job-interrupted'});
       job.retryCount++;
+      if (job.activePaid!==false) {
+        job.unknownTokenCalls = (job.unknownTokenCalls || 0)+1;
+        job.unknownTokenReserve = (job.unknownTokenReserve || 0)+Math.min(scanRunUnknownTokenReserve,scanRunRemaining(job));
+      }
       job.lease = null;
       if (!job.options.autoResume && !job.resumeRequested) {
         job.status = 'paused';
@@ -66,8 +108,34 @@ async function scanRunClaim(db, now) {
       tx.set(paths.job,job);
       return null;
     }
-    const paid = scanRunPaid(task.stage);
-    if (paid && (job.calls>=job.maxCalls || job.tokens>=job.maxTokens)) {
+    let manifest, checkpoint = {}, plan;
+    const [inputDoc,checkpointDoc,draftDoc,resultDoc] = await tx.getAll(paths.input(task.page),paths.checkpoint(task.page),
+      ...(task.stage==='extract' ? [] : [paths.extracted(task.page),paths.result(task.page)]));
+    manifest = inputDoc.data();
+    checkpoint = checkpointDoc.data() || {};
+    const draft = scanRunPayload(draftDoc?.data()), result = scanRunPayload(resultDoc?.data());
+    if (task.stage==='verify' && task.verifyIndividual && task.repairRequested) {
+      checkpoint.verification = Object.fromEntries(Object.entries(checkpoint.verification || {}).filter(([,state])=>state.status==='done'));
+      tx.set(paths.checkpoint(task.page),checkpoint);
+      task.repairRequested = false;
+    }
+    if (task.stage==='extract' && manifest) {
+      if (task.part && !checkpoint.scopes && ['regions','targets'].includes(task.mode)) {
+        const source = task.mode==='regions' ? manifest.regions : manifest.targets;
+        const scopeIds = source.map((item,i)=>({item,i})).filter(({item})=>
+          task.mode!=='targets' || !task.targetLabels || task.targetLabels.includes(item.question_number));
+        if (!task.coverageIssue) checkpoint.scopes = Object.fromEntries(scopeIds.slice(0,task.part).map(({item,i})=>
+          [scanRunScopeId(task.mode,i),{status:'done',attempts:1,assetId:item.assetId,question:item.question_number || '',strategy:task.mode}]));
+        task.part = 0;
+      }
+      plan = scanRunScopePlan(task,manifest,checkpoint,now);
+      task.mode = plan.mode;
+    }
+    const verifyItem = task.stage==='verify' && task.verifyIndividual ? scanRunNextVerify(checkpoint,draft,result) : null;
+    const nextQuestion = task.stage==='questions' ? scanRunQuestion(job,result) : null;
+    const paid = scanRunPaid(task.stage) && !(plan && ['regions','targets'].includes(plan.mode) && !plan.item) &&
+      !(task.stage==='verify' && task.verifyIndividual && !verifyItem) && !(task.stage==='questions' && !nextQuestion);
+    if (paid && (job.calls>=job.maxCalls || !scanRunRemaining(job))) {
       job.status = 'paused';
       job.nextRun = scanJobIdle;
       scanJobLog(job,{page:task.page,stage:task.stage,code:'scan-job-budget'});
@@ -78,61 +146,106 @@ async function scanRunClaim(db, now) {
     job.resumeRequested = false;
     job.lease = token;
     job.leaseStarted = now;
+    job.leaseExpires = expires;
     job.activePage = task.page;
+    job.activePaid = paid;
+    job.activeStage = plan?.mode==='layout' ? 'layout' : plan?.mode==='keys' ? 'answer_key' : plan?.mode==='shared' ? 'shared' : scanRunPhase(task);
+    job.activeQuestion = plan?.item?.slice.question_number || verifyItem?.question || task.nextQuestion || '';
+    job.activeProvider = task.stage==='verify' ? job.options.verifier :
+      job.activeStage==='answer_verify' ? job.options.solverVerifierProvider :
+      task.stage==='questions' ? job.options.solverProvider : task.stage==='extract' ? job.options.provider : null;
+    job.activeAttempt = (plan?.item?.prior?.attempts || task.attempts || 0)+1;
+    task.lastAttemptAt = task.lastServedAt = Math.max(now,(job.lastServedAt || 0)+1);
+    job.lastServedAt = task.lastServedAt;
     job.updatedAt = now;
     job.nextRun = expires;
     job.status = 'running';
     if (paid) job.calls++;
     tx.set(paths.job,job);
     tx.set(global,{id:job.id,token,expires});
-    return {job,task,token,paid};
+    return {job,task,token,paid,manifest,plan,draft,result,verifyItem,nextQuestion,layout:checkpoint.layout};
   });
 }
 
-function scanRunMerge(left,right) {
+function scanRunRowQuality(row) {
+  const blocks = [row.content_blocks,...Object.values(row.option_blocks || {})].flat().filter(Boolean);
+  const mathValid = blocks.every(block=>{
+    if (block.type!=='math') return !hasBrokenPdfGlyph(block.text);
+    try { bankSolveRawLatex(block.latex); return true; } catch { return false; }
+  });
+  const choices = Object.values(row.option_blocks || {}).filter(items=>items.some(block=>block?.type!=='line_break')).length;
+  const needsChoices = ['choice','multi_choice','true_false'].includes(row.question_type);
+  const imagesValid = blocks.filter(block=>block.type==='image').every(block=>block.region);
+  const complete = mathValid && imagesValid && row.content_blocks?.length>0 && row.source_bbox?.length>0 &&
+    (!needsChoices || choices>=4) && ![row.question_text,row.question_latex,...Object.values(row.options || {})].some(hasBrokenPdfGlyph);
+  return [Number(Boolean(complete)),Number(scanRunApproved(row)),Number(row.extraction_status==='extracted'),
+    Number(mathValid),Number(imagesValid),choices,-(row.verification?.issues?.length || 0),-(row.warnings?.length || 0)];
+}
+
+function scanRunSignature(row) {
+  return JSON.stringify([row.question_type,row.content_blocks,row.option_blocks,row.shared_group,row.shared_context,row.source_bbox]);
+}
+
+function scanRunMerge(left,right,replaceWarnings=false) {
   const rows = new Map(left.questions.map(row=>[scanRunKey(row),row]));
-  const questions = right.questions || [];
-  const warnings = new Set([...left.warnings,...(right.warnings || [])]);
-  if (new Set(questions.map(scanRunKey)).size<questions.length) warnings.add('Có nhiều bản chép cùng số câu và trang nguồn. Đối chiếu đề gốc.');
-  for (const row of questions) {
-    const key = scanRunKey(row);
-    const old = rows.get(key);
-    if (!old) rows.set(key,row);
-    else {
-      const boxes = [...new Map([...(old.source_bbox || []),...(row.source_bbox || [])].map(box=>[JSON.stringify(box),box])).values()];
-      const oldCoverage = (old.content_blocks?.length || 0) + Object.values(old.option_blocks || {}).flat().length;
-      const newCoverage = (row.content_blocks?.length || 0) + Object.values(row.option_blocks || {}).flat().length;
-      const best = old.verification?.status==='verified' || oldCoverage>=newCoverage ? old : row;
-      rows.set(key,{...best,source_bbox:boxes});
-    }
+  const incoming = right.questions || [];
+  const warnings = new Set([...(replaceWarnings ? [] : left.warnings),...(right.warnings || [])]);
+  if (new Set(incoming.map(scanRunKey)).size<incoming.length) warnings.add('Có nhiều bản chép cùng số câu và trang nguồn. Đối chiếu đề gốc.');
+  for (const row of incoming) {
+    const key = scanRunKey(row), old = rows.get(key);
+    if (!old) { rows.set(key,row); continue; }
+    const previousQuality = scanRunRowQuality(old), currentQuality = scanRunRowQuality(row);
+    const firstDifference = currentQuality.findIndex((score,i)=>score!==previousQuality[i]);
+    const changed = scanRunSignature(old)!==scanRunSignature(row);
+    if (firstDifference>=0 && currentQuality[firstDifference]<previousQuality[firstDifference]) continue;
+    // Keep the canonical crop for the chosen transcription. Combining boxes from overlapping regions
+    // can cause one question to inherit the adjacent question's source or context.
+    rows.set(key,changed ? {...row,scan_data_version:(old.scan_data_version || 1)+1} : {...old,...row});
   }
-  const groups = new Map([...left.groups,...(right.groups || [])].map(group=>[`${group.source_page}/${group.from}/${group.to}`,group]));
-  const keys = new Map([...left.answer_key,...(right.answer_key || [])].map(key=>[`${key.question_number}/${key.answer}/${key.region.page}`,key]));
-  return {questions:[...rows.values()],groups:[...groups.values()],answer_key:[...keys.values()],warnings:[...warnings].slice(0,80),
+  const groups = new Map(left.groups.map(group=>[`${group.source_page}/${group.from}/${group.to}`,group]));
+  for (const group of right.groups || []) {
+    const id = `${group.source_page}/${group.from}/${group.to}`, previous = groups.get(id);
+    if (!previous || (group.verification?.status==='verified' && !group.warnings?.length) ||
+      (previous.verification?.status!=='verified' && (group.warnings?.length || 0)<=(previous.warnings?.length || 0))) groups.set(id,group);
+  }
+  const keys = new Map([...left.answer_key,...(right.answer_key || [])].map(key=>
+    [`${key.question_number}/${key.answer}/${key.region.page}`,key]));
+  return {questions:[...rows.values()].sort((a,b)=>String(a.question_number).localeCompare(String(b.question_number),'vi',{numeric:true})),
+    groups:[...groups.values()],answer_key:[...keys.values()],warnings:[...warnings].slice(0,80),
     verification_provider:right.verification_provider ?? left.verification_provider ?? null};
 }
 
-function scanRunPartition(raw,page) {
+function scanRunPartition(raw,page,context=[],target='') {
   return {...scanRunEmpty(),questions:(raw.questions || []).filter(row=>row.source_page===page).map(row=>
-    ({...row,scan_question_id:scanRunKey(row)})),groups:(raw.groups || []).filter(group=>group.source_page===page),
+    ({...row,scan_question_id:scanRunKey(row)})),groups:(raw.groups || []).filter(group=>group.source_page===page ||
+    (Number(target)>=group.from && Number(target)<=group.to &&
+      context.some(item=>item.kind==='shared' && item.page===group.source_page))),
     answer_key:(raw.answer_key || []).filter(key=>key.region?.page===page),warnings:raw.warnings || []};
 }
 
 function scanRunRelated(result,row) {
-  const number = Number(row.question_number);
-  return result.groups.find(group=>number>=group.from && number<=group.to && group.source_page<=row.source_page);
+  const number = Number(row.question_number), reference = row.shared_group;
+  return result.groups.find(group=>reference ?
+    group.from===reference.from && group.to===reference.to && group.source_page===reference.source_page :
+    number>=group.from && number<=group.to && group.source_page<=row.source_page);
 }
 
 async function scanRunQuestionGroup(db,paths,job,task,result,row) {
   const local = scanRunRelated(result,row);
-  if (local) return local;
+  if (local) {
+    if (local.verification?.status==='needs_review' || local.warnings?.length || !result.verification_provider) throw Error('bank-solve-review');
+    return local;
+  }
   const number = Number(row.question_number);
-  const previous = job.tasks.findLast(item=>item.page<task.page && item.groupRanges?.some(([from,to])=>number>=from && number<=to));
-  if (!previous) return null;
+  const previous = job.tasks.findLast(item=>item.page<task.page && item.groupRanges?.some(range=>number>=(range.from ?? range[0]) && number<=(range.to ?? range[1])));
+  if (!previous) {
+    if (row.shared_group || row.shared_context || row.question_type==='shared') throw Error('bank-solve-review');
+    return null;
+  }
   const source = await db.runTransaction(tx=>scanRunRead(tx,paths.result(previous.page)));
   const data = scanRunPayload(source);
   const group = scanRunRelated(data,row);
-  if (!group || !data.verification_provider || data.warnings.length || group.warnings?.length) throw Error('bank-solve-review');
+  if (!group || !data.verification_provider || data.warnings.length || group.warnings?.length || group.verification?.status==='needs_review') throw Error('bank-solve-review');
   return group;
 }
 
@@ -140,12 +253,14 @@ const scanRunApproved = row=>row.extraction_status==='extracted' && row.verifica
   !(row.verification.issues || []).length;
 
 function scanRunQuestion(job,data) {
-  for (const [index,row] of data.questions.entries()) {
-    if (!scanRunApproved(row)) continue;
-    const state = row.scan_steps || {};
-    if (job.options.solve && !state.solve) return {index,stage:'solve'};
-    if (job.options.solve && job.options.verify && state.solve==='done' && !state.answer_verify) return {index,stage:'answer_verify'};
-    if ((job.options.classify || job.options.difficulty) && !state.classify) return {index,stage:'classify'};
+  const eligible = data.questions.map((row,index)=>({row,index})).filter(({row})=>scanRunApproved(row) && scanRunRowQuality(row)[0]);
+  const stages = [['solve',job.options.solve,()=>true],
+    ['answer_verify',job.options.solve && job.options.verify,state=>state.solve==='done'],
+    ['classify',job.options.classify || job.options.difficulty,()=>true]];
+  for (const [stage,enabled,ready] of stages) {
+    if (!enabled) continue;
+    const item = eligible.find(({row})=>!row.scan_steps?.[stage] && ready(row.scan_steps || {}));
+    if (item) return {index:item.index,stage};
   }
   return null;
 }
@@ -182,103 +297,125 @@ async function scanRunReadImages(db, paths, imageRefs) {
     if (bytes.length!==asset.size || await bankSolveDigest(bytes)!==refs[index]) throw Error('scan-job-input');
     byId.set(refs[index],{mime:asset.mime,base64:asset.base64});
   }
-  return imageRefs.map(({number,assetId})=>({number,...byId.get(assetId)}));
+  return imageRefs.map(({assetId,...ref})=>({...ref,...byId.get(assetId)}));
 }
 
-function scanRunPageRange(job,task,raw,lookahead = false) {
+function scanRunPageRange(job,task,raw) {
   const numbers = new Set([task.page]);
   for (const row of [...raw.questions,...raw.groups]) {
     for (const box of row.source_bbox || []) if (Number.isInteger(box.page) && box.page>=job.start && box.page<=job.end) numbers.add(box.page);
   }
-  if (lookahead && numbers.size<3 && task.page<job.end) numbers.add(task.page+1);
   return [...numbers].sort((a,b)=>a-b).slice(0,3);
 }
 
-async function scanRunStored(db,paths,page) {
-  return db.runTransaction(async tx=>{
-    const [draft,result] = await tx.getAll(paths.extracted(page),paths.result(page));
-    return {draft:scanRunPayload(draft.data()),result:scanRunPayload(result.data())};
-  });
+const scanRunOverlaps = (a,b)=>a.x<b.x+b.w && a.x+a.w>b.x && a.y<b.y+b.h && a.y+a.h>b.y;
+
+async function scanRunDetectedContinuation(db,paths,job,task,checkpoint,slice) {
+  if (!slice || task.page>=job.end) return [];
+  const continuation = checkpoint.layout?.find(item=>item.kind==='question' && item.continues && scanRunOverlaps(item.region,slice));
+  if (!continuation) return [];
+  const [next] = await scanRunReadInput(db,paths,[task.page+1]);
+  if (!next) return [];
+  const top = next.regions.filter(box=>box.y<0.2 && box.x<slice.x+slice.w && box.x+box.w>slice.x)
+    .sort((a,b)=>a.y-b.y || Math.abs(a.x-slice.x)-Math.abs(b.x-slice.x)).slice(0,2);
+  return (top.length ? top : [{assetId:next.assetId,x:0,y:0,w:1,h:1}])
+    .map(box=>({...box,page:next.number,kind:'continuation'}));
 }
 
-function scanRunExtractionSelection(job,task,now) {
-  if (task.mode==='regions' || task.mode==='targets') return [task.page];
-  const range = [task.page];
-  for (let page=task.page+1; page<=job.end && range.length<(task.batch || 3); page++) {
-    // Include a page as look-ahead even if it already has a checkpoint.
-    range.push(page);
-    const next = job.tasks[page-job.start];
-    if (next.stage!=='extract' || next.mode || next.due>now || next.attempts || next.lost) break;
-  }
-  return range;
+function scanRunContextImages(manifest,extraction) {
+  const labels = new Set(extraction.questions.map(row=>String(row.question_number)));
+  const matchesGroup = (target,group)=>Number(target.question_number)>=group.from && Number(target.question_number)<=group.to;
+  const contexts = (manifest?.targets || []).filter(target=>labels.has(target.question_number) ||
+    extraction.groups.some(group=>matchesGroup(target,group))).flatMap(target=>target.context || []);
+  return [...new Map(contexts.map(({page,assetId,x,y,w,h,kind})=>
+    [page+'/'+assetId,{number:page,assetId,kind,region:{page,x,y,w,h}}])).values()].slice(0,4);
 }
 
-async function scanRunWork(db,env,claim,providers,now) {
-  const {job,task} = claim, paths=scanJobPaths(db,job.id);
+function scanRunVerifyItems(draft) {
+  return [
+    ...draft.groups.map((item,index)=>({key:'group:'+index,question:'',extraction:{...scanRunEmpty(),groups:[item]}})),
+    ...draft.questions.map((item,index)=>({key:'verify:'+index,question:item.question_number,
+      extraction:{...scanRunEmpty(),questions:[item],groups:[scanRunRelated(draft,item)].filter(Boolean)}})),
+    ...Array.from({length:Math.ceil(draft.answer_key.length/20)},(_,index)=>({key:'answer-key:'+index,question:'',
+      extraction:{...scanRunEmpty(),answer_key:draft.answer_key.slice(index*20,(index+1)*20)}})),
+  ];
+}
+
+function scanRunNextVerify(checkpoint,draft,result) {
+  return scanRunVerifyItems(draft).find(item=>!checkpoint.verification?.[item.key] && !(item.question &&
+    result.questions.some(row=>scanRunKey(row)===scanRunKey(item.extraction.questions[0]) && scanRunApproved(row) &&
+      scanRunSignature(row)===scanRunSignature(item.extraction.questions[0]))));
+}
+
+async function scanRunWork(db,env,claim,providers,signal) {
+  const {job,task,manifest,plan,draft,result} = claim, paths=scanJobPaths(db,job.id);
   const stage = task.stage;
+  const remainingTokens = scanRunRemaining(job);
+  const scopeInfo = {attempt:job.activeAttempt,mode:task.mode,batchSize:1};
   if (stage==='extract') {
-    const numbers = task.mode==='targets' && task.page<job.end ? [task.page,task.page+1] : scanRunExtractionSelection(job,task,now);
-    const manifests = await scanRunReadInput(db,paths,numbers);
-    const primary = manifests[0];
-    if (!primary) throw Error('scan-job-input');
-    const slices = task.mode==='regions' ? primary.regions : task.mode==='targets' ?
-      primary.targets.filter(target=>!task.targetLabels || task.targetLabels.includes(target.question_number)) : [];
-    const slice = slices[task.part || 0];
-    if (task.mode && !slice) return {data:scanRunEmpty(),scopeFinished:true,noScope:true,usage:{calls:0,tokens:0}};
-    const pages = await scanRunReadImages(db,paths,manifests.map((item,index)=>
-      ({number:item.number,assetId:index===0 && slice ? slice.assetId : item.assetId})));
-    const through = numbers.length>1 && numbers.at(-1)!==job.end ? numbers.at(-2) : numbers.at(-1);
-    const last = job.tasks[through-job.start];
-    const safeThrough = !task.mode && last.stage==='extract' && !last.mode && last.due<=now ? through : task.page;
+    if (!manifest || !plan) throw Error('scan-job-input');
+    const scoped = ['regions','targets'].includes(plan.mode);
+    if (scoped && !plan.item) return {idleScope:true,usage:{calls:0,tokens:0}};
+    const slice = plan.item?.slice;
     const region = slice ? {page:task.page,x:slice.x,y:slice.y,w:slice.w,h:slice.h} : null;
     const target = slice?.question_number ? {source_page:task.page,question_number:slice.question_number,source_bbox:[region]} : null;
-    try {
-      const upstream = await providers.vision(env,{stage,options:job.options,pages,through:safeThrough,target,
-        ...(region && {scope:{region}})});
-      return {data:upstream.result,usage:upstream.usage,through:safeThrough,scoped:Boolean(slice),
-        scopeFinished:Boolean(slice && (task.part || 0)+1===slices.length)};
-    } catch (error) { throw Object.assign(error,{scanSize:numbers.length}); }
-  }
-  const {draft,result} = await scanRunStored(db,paths,task.page);
-  if (stage==='verify') {
-    let extraction = draft;
-    const index = task.verifyIndex || 0;
-    if (task.verifyIndividual) {
-      const row = draft.questions[index];
-      if (!row) return {data:result,individualFinished:true,usage:{calls:0,tokens:0}};
-      extraction = {...draft,questions:[row],groups:[scanRunRelated(draft,row)].filter(Boolean),answer_key:[]};
+    const context = (slice?.context || []).filter(item=>item.page>=1 && item.page<=job.end);
+    if (!context.some(item=>item.kind==='continuation') && plan.mode==='regions') {
+      context.push(...await scanRunDetectedContinuation(db,paths,job,task,{layout:claim.layout},slice));
     }
-    const numbers = scanRunPageRange(job,task,extraction,true);
-    const pages = await scanRunReadImages(db,paths,await scanRunReadInput(db,paths,numbers));
-    const target = task.verifyIndividual ? {source_page:task.page,question_number:extraction.questions[0].question_number,
-      source_bbox:extraction.questions[0].source_bbox || []} : null;
-    const upstream = await providers.vision(env,{stage,options:job.options,pages,through:task.page,extraction,target});
-    return {data:upstream.result,usage:upstream.usage,individualFinished:!task.verifyIndividual || index+1>=draft.questions.length};
+    const refs = [{number:task.page,assetId:slice?.assetId || manifest.assetId},...context.map(({page,assetId,x,y,w,h,kind})=>
+      ({number:page,assetId,kind,region:{page,x,y,w,h}}))];
+    const [page,...contextPages] = await scanRunReadImages(db,paths,refs);
+    const visionStage = plan.mode==='layout' ? 'layout' : plan.mode==='keys' ? 'answer_key' : plan.mode==='shared' ? 'shared' : stage;
+    const upstream = await providers.vision(env,{stage:visionStage,options:job.options,pages:[page],contextPages,through:task.page,target,
+      remainingTokens,signal,scope:{...scopeInfo,...(region && {region}),outputTokens:plan.item?.prior?.outputTokens || task.outputTokens || undefined}});
+    if (target && !upstream.result.questions?.some(row=>scanRunKey(row)===scanRunKey(target))) {
+      throw Object.assign(Error('scan-job-target-missing'),{usage:upstream.usage,diagnostics:upstream.diagnostics});
+    }
+    return {data:upstream.result,usage:upstream.usage,diagnostics:upstream.diagnostics};
+  }
+  if (stage==='verify') {
+    const item = claim.verifyItem;
+    if (task.verifyIndividual && !item) return {data:result,individualFinished:true,usage:{calls:0,tokens:0}};
+    const extraction = item?.extraction || draft;
+    const numbers = scanRunPageRange(job,task,extraction);
+    const contextual = scanRunContextImages(manifest,extraction);
+    const refs = await scanRunReadInput(db,paths,numbers);
+    const images = await scanRunReadImages(db,paths,[...refs,...contextual]);
+    const pages = images.slice(0,refs.length), contextPages = images.slice(refs.length);
+    const row = item?.question && extraction.questions[0];
+    const target = row ? {source_page:task.page,question_number:row.question_number,source_bbox:row.source_bbox || []} : null;
+    try {
+      const upstream = await providers.vision(env,{stage,options:job.options,pages,contextPages,through:task.page,extraction,target,signal,remainingTokens,
+        scope:{...scopeInfo,mode:task.verifyIndividual ? 'individual' : 'page',batchSize:extraction.questions.length,outputTokens:task.outputTokens || undefined}});
+      return {data:upstream.result,usage:upstream.usage,diagnostics:upstream.diagnostics,verifyItem:item,individualFinished:!task.verifyIndividual};
+    } catch (error) { throw Object.assign(error,{verifyItem:item}); }
   }
   if (stage==='questions') {
-    const next = scanRunQuestion(job,result);
+    const next = claim.nextQuestion;
     if (!next) return {data:result,usage:{calls:0,tokens:0}};
     const row = result.questions[next.index];
     try {
       const group = await scanRunQuestionGroup(db,paths,job,task,result,row);
-      const key = await bankSolveHash(JSON.stringify([1,next.stage,row.scan_question_id || scanRunKey(row),
-        row.content_blocks,row.option_blocks,row.shared_context,group?.content_blocks,
-        next.stage==='answer_verify' ? [row.solver?.provider,row.scan_verify_epoch || 0,row.scan_verify_rounds || 0] : null]));
+      const key = await bankSolveHash(JSON.stringify([2,next.stage,row.scan_question_id || scanRunKey(row),
+        row.content_blocks,row.option_blocks,row.shared_group,row.shared_context,group?.content_blocks,
+        next.stage==='answer_verify' ? [row.solver?.provider,row.solver?.answer,row.scan_verify_epoch || 0,row.scan_verify_rounds || 0] : null]));
       const cache = paths.solved(key);
       const cached = await db.runTransaction(tx=>scanRunRead(tx,cache));
       if (cached) return {data:result,update:cached.result,step:next,usage:{calls:0,tokens:0}};
       const numbers = scanRunPageRange(job,task,{questions:[row],groups:group ? [group] : []});
       const pages = await scanRunReadImages(db,paths,await scanRunReadInput(db,paths,numbers));
-      const upstream = await providers.solve(env,{stage:next.stage,options:job.options,row,group,pages,solution:row.solver});
+      const upstream = await providers.solve(env,{stage:next.stage,options:job.options,row,group,pages,solution:row.solver,signal,remainingTokens,scope:{attempt:job.activeAttempt,mode:'individual',batchSize:1}});
       if (['solved','classified'].includes(upstream.result.status)) {
         await db.runTransaction(async tx=>tx.set(cache,{result:upstream.result})).catch(()=>{});
       }
-      return {data:result,update:upstream.result,step:next,usage:upstream.usage};
+      return {data:result,update:upstream.result,step:next,usage:upstream.usage,diagnostics:upstream.diagnostics};
     } catch (error) { throw Object.assign(error,{scanStep:next}); }
   }
-  const [manifest] = stage==='audit' ? await scanRunReadInput(db,paths,[task.page]) : [];
-  const present = new Set(result.questions.map(row=>String(row.question_number).trim()));
-  const missingLabels = [...new Set((manifest?.targets || []).map(target=>target.question_number).filter(label=>!present.has(label)))];
+
+  const present = new Set(result.questions.filter(row=>row.extraction_status==='extracted').map(row=>String(row.question_number).trim()));
+  const expected = (manifest?.targets || []).map(target=>target.question_number);
+  const missingLabels = [...new Set(expected.filter(label=>!present.has(label)))];
   const identities = stage==='audit' ? await Promise.all(result.questions.filter(row=>(row.question_text || row.question_latex) &&
     ![row.content_blocks,...Object.values(row.option_blocks || {})].flat().some(block=>block?.type==='image'))
     .map(row=>bankSolveHash(JSON.stringify([row.question_number,row.question_text,row.question_latex,
@@ -287,16 +424,18 @@ async function scanRunWork(db,env,claim,providers,now) {
 }
 
 function scanRunSummary(task,data) {
-  task.extracted = data.questions.length;
+  task.extracted = data.questions.filter(row=>row.extraction_status==='extracted').length;
+  task.sourceVerified = data.questions.filter(scanRunApproved).length;
   task.solved = data.questions.filter(row=>row.scan_steps?.solve==='done').length;
   task.verified = data.questions.filter(row=>row.solver?.status==='verified').length;
-  task.groupRanges = data.groups.slice(0,20).map(group=>[group.from,group.to]);
+  task.groupRanges = data.groups.slice(0,20).map(({from,to})=>({from,to}));
 }
 
 function scanRunAdvanceQuestionStage(job,task,data) {
   const next = scanRunQuestion(job,data);
   task.stage = next ? 'questions' : 'audit';
   task.nextQuestionStage = next?.stage || '';
+  task.nextQuestion = next ? data.questions[next.index].question_number : '';
 }
 
 function scanRunAudit(job,task,data) {
@@ -311,7 +450,7 @@ function scanRunAudit(job,task,data) {
       Object.values(row.option_blocks || {}).filter(items=>items.some(item=>item.type!=='line_break')).length<4;
     const missingImage = [row.content_blocks,...Object.values(row.option_blocks || {})].flat().some(item=>item?.type==='image' && !item.region);
     if (labels.has(label) || !scanRunApproved(row) || !(row.content_blocks || []).length || !(row.source_bbox || []).length ||
-        missingChoices || missingImage || values.some(hasBrokenPdfGlyph)) issues.push(where+' cần kiểm duyệt nội dung trên ảnh gốc.');
+        missingChoices || missingImage || !scanRunRowQuality(row)[0] || values.some(hasBrokenPdfGlyph)) issues.push(where+' cần kiểm duyệt nội dung trên ảnh gốc.');
     if (job.options.solve && row.scan_steps?.solve!=='done') issues.push(where+' chưa giải thành công.');
     if (job.options.solve && job.options.verify && row.solver?.status!=='verified') issues.push(where+' chưa được kiểm chứng đáp án.');
     if ((job.options.classify || job.options.difficulty) && row.scan_steps?.classify!=='done') issues.push(where+' chưa phân loại xong.');
@@ -341,40 +480,122 @@ function scanRunApplyAnswer(job,data,step,update,compare) {
     notes:matched ? update.notes || '' : 'Hai lượt giải chưa thống nhất. '+(update.notes || '')};
 }
 
-function scanRunAccept(tx,paths,job,task,work,dataContext,compare) {
-  const stage = task.stage;
-  const {draft,result} = dataContext;
-  if (stage==='extract') {
-    if (work.scoped || work.scopeFinished) {
-      const merged = scanRunMerge(draft,scanRunPartition(work.data,task.page));
-      scanRunPut(tx,paths.extracted(task.page),merged);
-      scanRunSummary(task,merged);
-      if (work.noScope && !task.part) task.coverageIssue = true;
-      if (!work.scopeFinished) {
-        task.part = (task.part || 0)+1;
-      } else if (task.mode==='regions' && task.coverageIssue) {
-        task.mode = 'targets';
-        task.part = 0;
-      } else {
-        task.stage = 'verify';
-      }
+function scanRunRecordScope(checkpoint,claim,state) {
+  const {plan} = claim;
+  checkpoint.scopes = plan.scopes;
+  if (!plan.item) return;
+  const {item} = plan;
+  checkpoint.scopes[item.id] = {...state,assetId:item.slice.assetId,question:item.slice.question_number || '',
+    attempts:(item.prior?.attempts || 0)+1,strategy:plan.mode};
+}
+
+function scanRunContinueExtraction(task,claim,checkpoint,draft,now) {
+  const {manifest,plan} = claim;
+  if (plan.mode==='regions' || plan.mode==='targets') {
+    task.part = 0;
+    // The current checkpoint already reset failed entries for a manual retry.
+    task.repairRequested = false;
+    const next = scanRunScopePlan(task,manifest,checkpoint,now);
+    if (next.pending.length) {
+      task.due = next.item ? 0 : Math.min(...next.pending.map(item=>item.prior.due));
+      if (!next.item) task.retryReason = task.lastError = next.pending[0]?.prior?.code || 'scan-job-retry';
       return;
     }
-    for (let page=task.page; page<=work.through; page++) {
-      const next = job.tasks[page-job.start];
-      if (next.stage!=='extract' || next.mode) continue;
-      const data = scanRunPartition(work.data,page);
-      scanRunPut(tx,paths.extracted(page),data);
-      scanRunSummary(next,data);
-      next.stage = 'verify';
-      next.due = 0;
+    const failed = Object.entries(checkpoint.scopes || {}).filter(([,item])=>item.status==='failed');
+    const recovered = new Set(draft.questions.filter(row=>row.extraction_status==='extracted').map(row=>String(row.question_number)));
+    const failedTargets = failed.filter(([,item])=>item.strategy==='targets' && !recovered.has(item.question));
+    const failedRegions = failed.some(([,item])=>item.strategy==='regions');
+    if (failedTargets.length && plan.mode==='targets' && manifest.regions.length && !checkpoint.usedRegions) {
+      checkpoint.usedRegions = true;
+      task.mode = 'regions';
+      task.targetLabels = null;
+      return;
     }
+    if (failedRegions && plan.mode==='regions' && manifest.targets.length && !checkpoint.usedTargets && !checkpoint.usedRegions) {
+      checkpoint.usedTargets = true;
+      task.mode = 'targets';
+      task.targetLabels = manifest.targets.map(target=>target.question_number).filter(label=>!recovered.has(label));
+      // Even with no missing labels, keep a region's coverage warning until its own recovery.
+      return;
+    }
+    if (failedRegions || failedTargets.length) {
+      task.coverageIssue = true;
+      task.repairMode = failedRegions ? 'regions' : 'targets';
+    } else if (!task.legacyCoverageUnknown) {
+      task.coverageIssue = false;
+      task.repairMode = '';
+    }
+  }
+  task.extractionDone = !task.coverageIssue;
+  task.stage = 'verify';
+  task.verifyIndividual = false;
+  checkpoint.verification = {};
+  task.due = 0;
+}
+
+function scanRunVerifiedData(result,incoming,individual) {
+  const old = individual ? result : {...result,answer_key:[]};
+  const merged = scanRunMerge(old,incoming,!individual);
+  const fresh = new Map(incoming.questions.map(row=>[scanRunKey(row),row]));
+  merged.questions = merged.questions.map(row=>{
+    const checked = fresh.get(scanRunKey(row));
+    if (!checked || scanRunApproved(checked) || !scanRunApproved(row)) return row;
+    // A newer independent check found a mismatch. Keep the original source linkage and
+    // withhold the older answer until the text is confirmed again.
+    const {solver,scan_steps,scan_verify_rounds,scan_verify_epoch,...unsafe} = row;
+    return {...unsafe,verification:checked.verification || {status:'needs_review',issues:[]}};
+  });
+  return merged;
+}
+
+function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
+  const stage = task.stage;
+  const {draft,result,checkpoint} = context;
+  if (stage==='extract') {
+    const {plan} = claim;
+    task.attempts = 0;
+    task.due = 0;
+    if (plan.mode==='layout') {
+      const detected = work.data.regions || [];
+      checkpoint.layout = detected;
+      const questions = detected.filter(item=>item.kind==='question');
+      const relevance = crop=>questions.filter(({region})=>scanRunOverlaps(region,crop)).length;
+      // Visit likely question regions earlier, but still scan every prepared crop for missing
+      // question numbers, figures and shared passages outside the reported boxes.
+      checkpoint.regionIndexes = claim.manifest.regions.map((crop,index)=>({index,score:relevance(crop)}))
+        .sort((a,b)=>b.score-a.score || a.index-b.index).map(item=>item.index);
+      const meaningful = detected.filter(item=>item.kind!=='other');
+      task.mode = meaningful.length && meaningful.every(item=>item.kind==='answer_key') ? 'keys' :
+        meaningful.length && meaningful.every(item=>item.kind==='shared') ? 'shared' : 'regions';
+      checkpoint.usedRegions = task.mode==='regions';
+      return;
+    }
+    const merged = work.idleScope ? draft : scanRunMerge(draft,scanRunPartition(work.data,task.page,plan.item?.slice.context,plan.item?.slice.question_number),
+      !['regions','targets'].includes(plan.mode));
+    if (!work.idleScope) {
+      scanRunRecordScope(checkpoint,claim,{status:'done',due:0,code:''});
+      if (plan.item) {
+        checkpoint.scopes[plan.item.id].warnings = work.data.warnings || [];
+        merged.warnings = [...new Set(Object.values(checkpoint.scopes).flatMap(item=>item.warnings || []))].slice(0,80);
+      }
+      scanRunPut(tx,paths.extracted(task.page),merged);
+      scanRunSummary(task,merged);
+    }
+    scanRunContinueExtraction(task,claim,checkpoint,merged,now);
     return;
   }
   if (stage==='verify') {
-    const data = scanRunMerge(result,work.data);
-    if (task.verifyIndividual) task.verifyIndex = (task.verifyIndex || 0)+1;
-    if (work.individualFinished) scanRunAdvanceQuestionStage(job,task,data);
+    const data = work.individualFinished && task.verifyIndividual ? result : scanRunVerifiedData(result,work.data,task.verifyIndividual);
+    task.outputTokens = 0;
+    if (work.verifyItem) {
+      checkpoint.verification ||= {};
+      checkpoint.verification[work.verifyItem.key] = {status:'done',warnings:work.data.warnings || []};
+      data.warnings = [...new Set(Object.values(checkpoint.verification).flatMap(item=>item.warnings || []))].slice(0,80);
+    }
+    if (work.individualFinished) {
+      task.repairRequested = false;
+      scanRunAdvanceQuestionStage(job,task,data);
+    }
     scanRunPut(tx,paths.result(task.page),data);
     scanRunSummary(task,data);
     return;
@@ -401,12 +622,41 @@ function scanRunAccept(tx,paths,job,task,work,dataContext,compare) {
   }
   const data = work.data;
   const issues = scanRunAudit(job,task,data);
+  const incompleteVerification = draft.answer_key.some(key=>!data.answer_key.some(item=>
+    item.question_number===key.question_number && item.answer===key.answer && item.region.page===key.region.page)) ||
+    draft.groups.some(group=>!data.groups.some(item=>item.from===group.from && item.to===group.to &&
+      item.source_page===group.source_page && item.verification?.status!=='needs_review' && !item.warnings?.length)) ||
+    Object.values(checkpoint.verification || {}).some(item=>item.status==='failed');
+  if (incompleteVerification) issues.push('Bảng đáp án hoặc dữ kiện chung còn mục chưa được đối chiếu độc lập.');
   const missingLabels = work.missingLabels || [];
+  const labels = new Set(data.questions.filter(row=>row.extraction_status==='extracted').map(row=>String(row.question_number)));
+  const missingLayout = [...new Set((checkpoint.layout || []).filter(item=>item.kind==='question' && item.question_number &&
+    !labels.has(String(item.question_number))).map(item=>String(item.question_number)))];
+  if (missingLayout.length) {
+    task.coverageIssue = true;
+    task.repairMode = 'regions';
+    issues.push('AI chưa chép đủ các số câu nhận diện trên bố cục: '+missingLayout.join(', ')+'.');
+    const areas = checkpoint.layout.filter(item=>missingLayout.includes(String(item.question_number))).map(item=>item.region);
+    const manifest = claim.manifest;
+    const order = checkpoint.regionIndexes?.length ? checkpoint.regionIndexes : manifest?.regions.map((_,index)=>index) || [];
+    for (const [index,regionIndex] of order.entries()) {
+      const crop = manifest.regions[regionIndex];
+      if (areas.some(area=>scanRunOverlaps(area,crop))) {
+        const id = scanRunScopeId('regions',index);
+        checkpoint.scopes ||= {};
+        checkpoint.scopes[id] = {...checkpoint.scopes[id],status:'failed',code:'scan-job-target-missing',strategy:'regions',due:0};
+      }
+    }
+  }
   if (missingLabels.length && job.options.retry && !task.auditRecovery) {
     task.auditRecovery = true;
     task.stage = 'extract';
     task.mode = 'targets';
     task.targetLabels = missingLabels;
+    // Reset only missing labels once. Completed target drafts remain reusable.
+    for (const [id,entry] of Object.entries(checkpoint.scopes || {})) {
+      if (entry.strategy==='targets' && missingLabels.includes(entry.question)) delete checkpoint.scopes[id];
+    }
     task.part = 0;
     return;
   }
@@ -414,8 +664,15 @@ function scanRunAccept(tx,paths,job,task,work,dataContext,compare) {
   if (task.duplicatePage) issues.push('Cần đối chiếu câu trùng bản chép với trang '+task.duplicatePage+'.');
   data.audit = issues;
   task.stage = issues.length ? 'review' : 'done';
-  task.resumeStage = data.questions.some(row=>Object.values(row.scan_steps || {}).includes('failed')) ? 'retry-questions' :
-    (!data.verification_provider || data.questions.some(row=>!scanRunApproved(row))) ? 'verify' : '';
+  task.resumeStage = missingLabels.length || task.coverageIssue ? 'extract' :
+    (incompleteVerification || !data.verification_provider || data.warnings.length || data.questions.some(row=>!scanRunApproved(row))) ? 'verify' :
+    data.questions.some(row=>Object.values(row.scan_steps || {}).includes('failed')) ? 'retry-questions' : '';
+  if (task.stage==='done') task.lastError = '';
+  else task.lastError ||= 'scan-job-needs-review';
+  if (task.resumeStage==='extract' && missingLabels.length) {
+    if (!task.repairMode) task.repairMode = 'targets';
+    task.targetLabels = missingLabels;
+  }
   scanRunPut(tx,paths.result(task.page),data);
   scanRunSummary(task,data);
 }
@@ -439,59 +696,102 @@ async function scanRunCheckDuplicates(tx,paths,job,task,identities) {
   }
 }
 
-function scanRunWait(job,error,attempt,random) {
+function scanRunWait(error,attempt,random) {
   const wait = Math.min(15*60000,(2**Math.min(attempt,8))*10000);
   return Math.max(wait*(0.75+random()*0.5),Number(error.retryAfterMs) || 0);
 }
 
-function scanRunFailure(tx,paths,job,task,error,context,now,random) {
+const scanRunSized = new Set(['bank-ai-timeout','bank-ai-worker-timeout','bank-ai-upstream-timeout','bank-ai-incomplete',
+  'bank-ai-output-limit','bank-ai-truncated','bank-ai-malformed-json','scan-job-result-too-large','scan-job-target-missing']);
+
+function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
   const code = typeof error.code==='string' ? error.code : error.message;
   const errorCode = /^[a-z][a-z0-9-]{2,70}$/u.test(code || '') ? code : 'scan-job-error';
-  scanJobLog(job,{page:task.page,stage:error.scanStep?.stage || task.stage,code:errorCode});
-  if (scanRunPause.has(code) || code==='bank-ai-redirect') {
+  const stage = error.scanStep?.stage || job.activeStage || task.stage;
+  task.lastError = task.retryReason = errorCode;
+  scanJobLog(job,{page:task.page,stage,code:errorCode,attempt:job.activeAttempt,question:job.activeQuestion,
+    ...(error.diagnostics && {diagnostics:error.diagnostics}),...(error.incompleteReason && {incompleteReason:error.incompleteReason})});
+  if (code==='scan-job-runtime-budget') {
+    task.due = now+1000;
+    return;
+  }
+  if (code==='bank-ai-limit') {
+    const nextDay = Math.floor((now+7*3600000)/86400000)*86400000+86400000-7*3600000;
+    const due = Math.max(now+Number(error.retryAfterMs || 0),nextDay);
+    job.dailyRetryAt = due;
+    task.due = due;
+    job.retryCount++;
+    if (!job.options.autoResume) job.status = 'paused';
+    return;
+  }
+  if (scanRunPause.has(code) || ['bank-ai-redirect','scan-job-budget','bank-ai-job-budget','bank-solve-job-budget'].includes(code)) {
+    if (Number.isSafeInteger(error.requiredTokens)) job.requiredTokens = error.requiredTokens;
     job.status = 'paused';
     return;
   }
   const temporary = scanRunTemporary.has(code) || scanRunStatusRetry.has(error.status ?? error.upstreamStatus);
-  const retry = job.options.retry && temporary;
-  task.attempts++;
+  const sized = scanRunSized.has(code);
+  const retry = job.options.retry && (temporary || sized);
+  const attempt = (claim.plan?.item?.prior?.attempts || task.attempts || 0)+1;
+  const due = now + scanRunWait(error,attempt,random);
+  const {checkpoint,draft,result} = context;
+  task.attempts = attempt;
+  task.due = 0;
   if (retry) job.retryCount++;
-  const sizeFailure = ['bank-ai-timeout','bank-ai-incomplete','scan-job-result-too-large'].includes(code);
-  if (job.options.retry && sizeFailure && task.stage==='extract' && !task.mode && (error.scanSize || task.batch || 3)>1) {
-    task.batch = Math.max(1,(error.scanSize || task.batch || 3)-1);
+  if (task.stage==='extract' && claim.plan) {
+    const {plan,manifest} = claim;
+    if (plan.item) {
+      const outputLimited = code==='bank-ai-output-limit' || error.incompleteReason==='max_output_tokens' || error.diagnostics?.incompleteReason==='max_output_tokens';
+      const tryAgain = retry && attempt<2 && (!sized || outputLimited);
+      const base = Number(error.diagnostics?.maxOutputTokens) || 2600;
+      scanRunRecordScope(checkpoint,claim,{status:tryAgain ? 'retry' : 'failed',code,due:tryAgain ? due : 0,
+        ...(outputLimited && tryAgain && {outputTokens:Math.min(12000,Math.ceil(base*1.5))})});
+      task.attempts = 0;
+      let data = draft;
+      const {slice} = plan.item;
+      if (!tryAgain && slice.question_number && !draft.questions.some(row=>String(row.question_number)===slice.question_number)) {
+        const {x,y,w,h} = slice;
+        const region = {page:task.page,x,y,w,h};
+        data = scanRunMerge(draft,{questions:[{source_page:task.page,question_number:slice.question_number,question_type:'unknown',
+          scan_question_id:task.page+'/'+slice.question_number,question_text:'',question_latex:'',options:{},option_blocks:{},
+          source_bbox:[region],content_blocks:[{type:'image',label:'Câu '+slice.question_number+' từ PDF gốc',region}],
+          extraction_status:'needs_review',warnings:[{message:'Chưa đọc được câu từ ảnh gốc.',region}]}]});
+        scanRunPut(tx,paths.extracted(task.page),data);
+        scanRunSummary(task,data);
+      }
+      scanRunContinueExtraction(task,claim,checkpoint,data,now);
+      return;
+    }
+    if (plan.mode==='layout' || (retry && sized && plan.mode==='page' && manifest.regions.length)) {
+      task.mode = 'regions';
+      task.part = task.attempts = 0;
+      return;
+    }
+  }
+  if (task.stage==='verify' && retry && sized && !task.verifyIndividual && scanRunVerifyItems(draft).length) {
+    task.verifyIndividual = true;
     task.attempts = 0;
-    task.due = now + scanRunWait(job,error,1,random);
+    checkpoint.verification ||= {};
     return;
   }
-  if (retry && task.attempts<2) {
-    task.due = now + scanRunWait(job,error,task.attempts,random);
+  if (retry && attempt<2) {
+    if (task.stage==='verify' && code==='bank-ai-output-limit') {
+      task.outputTokens = Math.min(12000,Math.ceil((error.diagnostics?.maxOutputTokens || 2600)*1.5));
+    }
+    task.due = due;
     return;
   }
   task.attempts = 0;
-  task.due = 0;
-  if (job.options.retry && sizeFailure && task.stage==='extract' && !task.mode) {
-    task.mode = 'regions';
-    task.part = 0;
-    return;
-  }
-  if (task.stage==='extract' && task.mode) {
-    task.coverageIssue = true;
-    task.part = (task.part || 0)+1;
-    return;
-  }
-  if (task.stage==='verify' && job.options.retry && sizeFailure && !task.verifyIndividual && context.draft.questions.length) {
-    task.verifyIndividual = true;
-    task.verifyIndex = 0;
-    task.coverageIssue ||= context.draft.answer_key.length>0;
-    return;
-  }
-  if (task.stage==='verify' && task.verifyIndividual) {
-    const failed = context.draft.questions[task.verifyIndex || 0];
+  if (task.stage==='verify' && error.verifyItem) {
+    checkpoint.verification ||= {};
+    checkpoint.verification[error.verifyItem.key] = {status:'failed',code:errorCode};
+    const failed = error.verifyItem.extraction.questions[0];
     if (failed) {
-      const pending = scanRunMerge(context.result,{questions:[{...failed,verification:{status:'needs_review',issues:[{message:'Chưa đối chiếu được câu trên ảnh gốc.'}]}}]});
+      const pending = scanRunMerge(result,{questions:[{...failed,verification:{status:'needs_review',
+        issues:[{message:'Chưa đối chiếu được câu trên ảnh gốc.'}]}}]});
       scanRunPut(tx,paths.result(task.page),pending);
+      scanRunSummary(task,pending);
     }
-    task.verifyIndex++;
     return;
   }
   if (task.stage==='questions' && error.scanStep) {
@@ -510,23 +810,39 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random) {
 async function scanRunSettle(db,claim,work,error,now,providers,random) {
   const paths = scanJobPaths(db,claim.job.id);
   await db.runTransaction(async tx=>{
-    const snapshots = await tx.getAll(paths.job,paths.lease,paths.extracted(claim.task.page),paths.result(claim.task.page));
+    const checkpointPath = paths.checkpoint(claim.task.page);
+    const snapshots = await tx.getAll(paths.job,paths.lease,paths.extracted(claim.task.page),paths.result(claim.task.page),checkpointPath);
     const job = snapshots[0].data(), lease = snapshots[1].data();
-    if (job?.lease!==claim.token || lease?.token!==claim.token) return;
+    if (job?.lease!==claim.token || lease?.token!==claim.token || lease.expires<=now) return;
     const task = job.tasks[claim.task.page-job.start];
     const usage = error?.usage ?? work?.usage;
     if (claim.paid && usage?.calls===0) job.calls--;
     if (Number.isSafeInteger(usage?.tokens) && usage.tokens>=0) job.tokens += usage.tokens;
-    const context = {draft:scanRunPayload(snapshots[2].data()),result:scanRunPayload(snapshots[3].data())};
+    const diagnostics = error?.diagnostics || work?.diagnostics;
+    if (usage?.unknownTokenCalls) {
+      job.unknownTokenCalls = (job.unknownTokenCalls || 0)+usage.unknownTokenCalls;
+      const estimate = diagnostics?.estimatedTokenCeiling || scanRunUnknownTokenReserve;
+      job.unknownTokenReserve = (job.unknownTokenReserve || 0)+Math.min(estimate*usage.unknownTokenCalls,scanRunRemaining(job));
+    }
+    if (Number.isSafeInteger(diagnostics?.dailyCalls)) job.dailyCalls = diagnostics.dailyCalls;
+    if (Number.isSafeInteger(diagnostics?.dailyLimit)) job.dailyCallLimit = diagnostics.dailyLimit;
+    const checkpoint = snapshots[4].data() || {};
+    const context = {draft:scanRunPayload(snapshots[2].data()),result:scanRunPayload(snapshots[3].data()),checkpoint};
     const controlled = ['paused','canceled'].includes(job.status) ? job.status : null;
-    if (error) scanRunFailure(tx,paths,job,task,error,context,now,random);
+    if (error) scanRunFailure(tx,paths,job,task,error,context,now,random,claim);
     else {
       await scanRunCheckDuplicates(tx,paths,job,task,work.identities);
-      scanRunAccept(tx,paths,job,task,work,context,providers.compare);
       task.attempts = task.lost = 0;
       task.due = 0;
+      task.lastError = task.retryReason = '';
+      if (usage?.calls>0) job.requiredTokens = 0;
+      scanRunAccept(tx,paths,job,task,work,context,providers.compare,claim,now);
+      if (diagnostics) scanJobLog(job,{page:task.page,stage:job.activeStage,question:job.activeQuestion,event:'request',diagnostics});
     }
+    if (Object.keys(checkpoint).length) tx.set(checkpointPath,checkpoint);
     job.lease = null;
+    job.leaseExpires = 0;
+    if (job.dailyRetryAt && job.dailyRetryAt<=now) job.dailyRetryAt = 0;
     job.processingMs = (job.processingMs || 0)+Math.max(0,now-(job.leaseStarted || now));
     job.leaseStarted = 0;
     if (controlled) job.status = controlled;
@@ -537,24 +853,47 @@ async function scanRunSettle(db,claim,work,error,now,providers,random) {
   });
 }
 
-/** @param {{clock?: () => number, random?: () => number, providers?: {vision: typeof runBankScanJobStage, solve: typeof runBankScanSolveStage, compare: typeof compareBankScanAnswers}}} [options] */
+/** @param {{clock?: () => number, random?: () => number, signal?: AbortSignal, meter?: {settling: boolean, aiCalls?: number}, providers?: {vision: typeof runBankScanJobStage, solve: typeof runBankScanSolveStage, compare: typeof compareBankScanAnswers}}} [options] */
 export async function runNextScanJob(db,env,options={}) {
   const {clock=Date.now,random=Math.random,providers={vision:runBankScanJobStage,solve:runBankScanSolveStage,compare:compareBankScanAnswers}} = options;
   const claim = await scanRunClaim(db,clock());
   if (!claim) return false;
   let work, error;
-  try { work = await scanRunWork(db,env,claim,providers,clock()); }
+  try { work = await scanRunWork(db,env,claim,providers,options.signal); }
   catch (failure) { error = failure; }
+  const meter = options.meter;
+  if (meter) {
+    meter.settling = true;
+    const usage = error?.usage ?? work?.usage;
+    meter.aiCalls += usage?.calls ?? Number(claim.paid);
+  }
   try { await scanRunSettle(db,claim,work,error,clock(),providers,random); }
   catch (failure) {
     if (failure.message!=='scan-job-result-too-large') throw failure;
-    await scanRunSettle(db,claim,null,Object.assign(failure,{usage:work?.usage,scanSize:(claim.task.batch || 3)}),clock(),providers,random);
+    await scanRunSettle(db,claim,null,Object.assign(failure,{usage:work?.usage,diagnostics:work?.diagnostics}),clock(),providers,random);
+  } finally {
+    if (meter) meter.settling = false;
   }
   return true;
 }
 
+function scanRunLimit(value,fallback,min,max) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed>=min && parsed<=max ? parsed : fallback;
+}
+
 export async function runScheduledScanJobs(env) {
   if (env.RESEARCH_SCAN_JOBS!=='1') return;
-  // Each Cron invocation handles one checkpoint to stay within Worker subrequest limits.
-  await runNextScanJob(firestore(env),env);
+  const maxCheckpoints = scanRunLimit(env.RESEARCH_SCAN_CRON_CHECKPOINTS,2,1,10);
+  const maxAiCalls = scanRunLimit(env.RESEARCH_SCAN_CRON_AI_CALLS,2,1,10);
+  const limit = scanRunLimit(env.RESEARCH_SCAN_CRON_SUBREQUESTS,50,50,10000);
+  const hardDeadline = Date.now()+165000;
+  const meter = {limit,requests:0,aiCalls:0,settling:false,signal:AbortSignal.timeout(165000)};
+  const scheduledEnv = scanWorkerEnvironment(env,meter);
+  const db = firestore(scheduledEnv);
+  for (let count=0;count<maxCheckpoints && meter.aiCalls<maxAiCalls;count++) {
+    // Leave a reservation for one more paid checkpoint and its final fenced write.
+    if (count && (limit-meter.requests<27 || Date.now()>hardDeadline-120000)) break;
+    if (!await runNextScanJob(db,scheduledEnv,{signal:meter.signal,meter})) break;
+  }
 }

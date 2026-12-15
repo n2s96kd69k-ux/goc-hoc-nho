@@ -1,11 +1,11 @@
 import {getCurrentUser} from '../cloud.js';
 import {openPdf,captureRegion,captureSourcePage} from './pdf.js?v=research-scan-review';
-import {readPdfLayout} from './pdf-drafts.js?v=research-bank-management';
+import {readPdfLayout} from './pdf-drafts.js?v=research-scan-engine-v2';
+import {planScanPdfPages,scanPageRegions} from './scan-pdf-layout.mjs?v=research-scan-engine-v2';
 import {assetBlob,fileAsset} from './store-core.mjs?v=research-durable-scan';
 import {openWord} from '../vact/document-render.js?v=research-documents';
-import {requestScanJob} from './scan-jobs.js?v=research-durable-scan';
+import {requestScanJob} from './scan-jobs.js?v=research-durable-pdf-v2';
 
-const regions = [{x:0,y:0,w:1,h:0.6},{x:0,y:0.4,w:1,h:0.6}];
 const transientUploadErrors = new Set(['unavailable','deadline-exceeded','aborted','resource-exhausted','scan-jobs-network']);
 const activeUploads = new Map();
 const checkpointKey = user => 'research-scan-upload-v1:' + user.uid;
@@ -115,11 +115,13 @@ export async function openScanDocument(file, signal) {
   };
   return {
     original,pages:doc.pages,async close(){buffered=null;doc.close();},
-    async render(number,canvas) {
+    async render(number,canvas,{maxDimension=Infinity,signal:abort} = {}) {
       const page = await pageCanvas(number);
-      canvas.width = page.width;
-      canvas.height = page.height;
-      canvas.getContext('2d').drawImage(page,0,0);
+      abort?.throwIfAborted();
+      const scale = Math.min(1,maxDimension/Math.max(page.width,page.height));
+      canvas.width = Math.max(1,Math.round(page.width*scale));
+      canvas.height = Math.max(1,Math.round(page.height*scale));
+      canvas.getContext('2d').drawImage(page,0,0,canvas.width,canvas.height);
     },
     async capture(number,{region,mime,signal:abort} = {}) {
       abort?.throwIfAborted();
@@ -160,6 +162,19 @@ export function stageScanDocument(store,job,source,signal,onPage) {
   return operation;
 }
 
+async function readScanRaster(source,number,signal) {
+  const canvas = document.createElement('canvas');
+  try {
+    await source.render(number,canvas,{dpi:72,maxDimension:520,readText:false,signal});
+    return canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height);
+  } catch {
+    signal.throwIfAborted();
+    return undefined;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
 async function uploadScanPages(store,job,source,signal,onPage,user) {
   const check = ()=>{
     signal.throwIfAborted();
@@ -167,45 +182,50 @@ async function uploadScanPages(store,job,source,signal,onPage,user) {
   };
   check();
   const missing = job.missingPages ?? Array.from({length:job.end-job.start+1},(_,index)=>job.start+index);
-  const anchors = new Map();
+  let plans;
   if (source.layout && missing.length) {
     try {
-      const layout = await readPdfLayout(source,job.start,job.end,signal);
-      for (const question of layout.questions) {
-        const [box] = question.source_bbox || [];
-        if (question.source_bbox?.length!==1 || box.page!==question.source_page || question.lastPage!==box.page ||
-            box.h<0.015 || box.h>0.8 || !/^\d{1,4}$/u.test(question.question_number)) continue;
-        if (!anchors.has(box.page)) anchors.set(box.page,[]);
-        anchors.get(box.page).push({question_number:question.question_number,x:box.x,y:box.y,w:box.w,h:box.h});
-      }
+      const layout = await readPdfLayout(source,job.start,job.end,signal,undefined,{scan:true});
+      plans = planScanPdfPages(layout,job.start,job.end);
     } catch { check(); }
   }
   const repeat = operation=>retryUpload(()=>{check();return operation();},job.options?.retry!==false,signal);
+  const captured = new Map();
+  const durableV2 = job.engineVersion>=2;
+  async function saveCrop(number,region,dpi) {
+    check();
+    const key = [number,region.x,region.y,region.w,region.h,dpi].join(':');
+    if (captured.has(key)) return captured.get(key);
+    const asset = await source.capture(number,{region,dpi,maxDimension:3400,signal});
+    await repeat(()=>store.saveScanAsset(asset));
+    captured.set(key,asset.id);
+    return asset.id;
+  }
   for (const number of missing) {
     check();
     onPage(number,missing.length);
     const page = await source.capture(number,{dpi:220,maxDimension:2800,signal});
     check();
     await repeat(()=>store.saveScanAsset(page));
+    const {targets:pageTargets=[],gutter=0,preferTargets:layoutTrusted=false,keyPage=false} = plans?.get(number) || {};
+    const raster = durableV2 && !keyPage ? await readScanRaster(source,number,signal) : undefined;
+    const {regions,preferTargets} = durableV2 ? scanPageRegions(gutter,raster,layoutTrusted || keyPage) :
+      {regions:[{x:0,y:0,w:1,h:.6},{x:0,y:.4,w:1,h:.6}],preferTargets:false};
     const crops = [];
     for (const region of regions) {
-      check();
-      const asset = await source.capture(number,{region,dpi:360,maxDimension:3400,signal});
-      check();
-      await repeat(()=>store.saveScanAsset(asset));
-      crops.push({...region,assetId:asset.id});
+      crops.push({...region,assetId:await saveCrop(number,region,360)});
     }
-    const pageAnchors = anchors.get(number) || [];
-    const counts = new Map();
-    for (const {question_number} of pageAnchors) counts.set(question_number,(counts.get(question_number) || 0)+1);
     const targets = [];
-    for (const anchor of pageAnchors.filter(({question_number})=>counts.get(question_number)===1).slice(0,12)) {
-      check();
-      const asset = await source.capture(number,{region:anchor,dpi:420,maxDimension:3400,signal});
-      await repeat(()=>store.saveScanAsset(asset));
-      targets.push({...anchor,assetId:asset.id});
+    for (const target of durableV2 ? pageTargets : pageTargets.slice(0,12)) {
+      const assetId = await saveCrop(number,target,420);
+      const context = [];
+      for (const box of durableV2 ? target.context : []) {
+        context.push({...box,assetId:await saveCrop(box.page,box,420)});
+      }
+      targets.push({...target,assetId,context});
     }
-    await repeat(()=>requestScanJob('stage',{id:job.id,page:number,assetId:page.id,regions:crops,targets},signal));
+    await repeat(()=>requestScanJob('stage',{id:job.id,page:number,assetId:page.id,
+      regions:crops,targets,preferTargets:preferTargets && layoutTrusted,keyPage},signal));
   }
   return repeat(()=>requestScanJob('start',{id:job.id},signal));
 }

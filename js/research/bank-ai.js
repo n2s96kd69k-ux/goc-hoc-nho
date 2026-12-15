@@ -8,8 +8,8 @@ import {renderMixedMath,validateQuestionMath} from './content-render.js?v=resear
 import {readPdfLayout} from './pdf-drafts.js?v=research-bank-management';
 import {renderScanReview} from './scan-review.js?v=research-bank-management';
 import {assetBlob} from './store-core.mjs?v=research-durable-scan';
-import {openScanDocument,rememberScanUpload,restoreScanDocument,stageScanDocument,watchScanUploads} from './scan-job-upload.js?v=research-durable-scan';
-import {openScanJobs,requestScanJob} from './scan-jobs.js?v=research-durable-scan';
+import {openScanDocument,rememberScanUpload,restoreScanDocument,stageScanDocument,watchScanUploads} from './scan-job-upload.js?v=research-durable-pdf-v2';
+import {openScanJobs,requestScanJob} from './scan-jobs.js?v=research-durable-pdf-v2';
 import {
   loadBankSolverCapabilities,openBankSolver,solverCapabilityError,solverFormOptions,solverOptionsHtml,solverProviderNotice,
 } from './solver-ui.js?v=research-bank-solver';
