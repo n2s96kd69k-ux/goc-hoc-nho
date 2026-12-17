@@ -852,7 +852,7 @@ try {
     assert.equal(saved.extraction_version,3);
     assert.equal(saved.extraction_status,'extracted');
     assert.equal(saved.scan_review,'pending');
-    assert.deepEqual(saved.extraction_verification,{status:'verified',provider:'claude'});
+    assert.deepEqual(saved.extraction_verification,{status:'verified',provider:'claude',method:'independent'});
     assert.equal(saved.correct_answer,null);
     assert.equal(saved.content_blocks[1].latex,'\\frac{x^{2}}{\\sqrt{x}}');
     assert.equal(saved.source_bbox[0].asset_id,saved.source_image);
@@ -867,7 +867,7 @@ try {
     buffer:pdfFixture(1,0,['25 27 m 88 27 l 67 77 l h S BT /F1 15 Tf 25 285 Td (Cau 75. Tinh dao ham de giai) Tj ET'])});
   await solveScan.getByRole('checkbox',{name:/TeamSoclo.*trích xuất|Tôi có quyền dùng tài liệu/}).check();
   await solveScan.getByRole('checkbox',{name:/AI tự động giải đề và điền đáp án/}).check();
-  await solveScan.getByRole('checkbox',{name:/Sử dụng AI thứ hai kiểm chứng đáp án/}).check();
+  await solveScan.getByRole('checkbox',{name:/Kiểm chứng đáp án bằng lượt AI riêng/}).check();
   await solveScan.getByRole('checkbox',{name:/Đồng ý dùng API AI/}).check();
   await click('Quét các trang đã chọn',solveScan);
   await solveScan.getByRole('checkbox',{name:/Câu 75 · Trang 1/}).check();
