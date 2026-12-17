@@ -630,9 +630,10 @@ try {
   await routesForm.getByText(/Quét PDF · Bước 1 · TeamSoclo \/ GPT · Đọc được danh sách model \(HTTP 200\)/).waitFor();
   const staleConsent=await worker.fetch(new Request('https://worker/api/research/bank-ai/scan',{
     method:'POST',headers:{Authorization:'Bearer research-ui-admin','Content-Type':'application/json'},
-    body:JSON.stringify({authorized:true,pages:[{number:1,jpeg:'/9j/AA=='}],through:1}),
+    body:JSON.stringify({authorized:true,provider:'openai',pages:[{number:1,jpeg:'/9j/AA=='}],through:1}),
   }),workerEnv);
   assert.equal(staleConsent.status,409);
+  assert.equal((await staleConsent.json()).error,'bank-ai-provider-changed');
   assert.equal(bankCalls.length,0);
 
   assert.equal(await page.getByRole('button',{name:'Cấu hình GPT',exact:true}).count(),0);
