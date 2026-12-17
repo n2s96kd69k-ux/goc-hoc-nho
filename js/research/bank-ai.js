@@ -1,27 +1,30 @@
 import {getCurrentUser} from '../cloud.js';
 import {escapeHtml as esc} from '../utils.js';
 import {levels,limits,questionTypes} from './model.mjs?v=research-bank-management';
-import {hasBrokenPdfGlyph,reviewablePdfStructure} from './pdf-content.mjs?v=research-bank-management';
+import {hasBrokenPdfGlyph,reviewablePdfStructure} from './pdf-content.mjs?v=research-teamsoclo';
 import {captureRegion,captureSourcePage} from './pdf.js?v=research-scan-review';
-import {collectPdfRegions,buildPdfRecord} from './pdf-import-content.js?v=research-bank-management';
+import {collectPdfRegions,buildPdfRecord} from './pdf-import-content.js?v=research-teamsoclo';
 import {renderMixedMath,validateQuestionMath} from './content-render.js?v=research-bank-management';
 import {readPdfLayout} from './pdf-drafts.js?v=research-bank-management';
 import {renderScanReview} from './scan-review.js?v=research-bank-management';
 import {assetBlob} from './store-core.mjs?v=research-durable-scan';
-import {openScanDocument,rememberScanUpload,restoreScanDocument,stageScanDocument,watchScanUploads} from './scan-job-upload.js?v=research-durable-pdf-v2';
-import {openScanJobs,requestScanJob} from './scan-jobs.js?v=research-durable-pdf-v2';
+import {openScanDocument,rememberScanUpload,restoreScanDocument,stageScanDocument,watchScanUploads} from './scan-job-upload.js?v=research-teamsoclo';
+import {openScanJobs,requestScanJob,scanWorkerWarning} from './scan-jobs.js?v=research-teamsoclo';
 import {
   loadBankSolverCapabilities,openBankSolver,solverCapabilityError,solverFormOptions,solverOptionsHtml,solverProviderNotice,
-} from './solver-ui.js?v=research-bank-solver';
+  solverVerifier,syncSolverVerification,teamCrosscheck,teamCrosscheckLabel,
+} from './solver-ui.js?v=research-teamsoclo';
 import {button,dialog,field,saveButton,status,submit} from './ui.js?v=research-bank-management';
 
 const bankApi = 'https://dark-tooth-7030.n2s96kd69k.workers.dev/api/research/bank-ai';
 const searchProviderLabels = {openai:'ChatGPT / OpenAI',teamsoclo:'TeamSoclo / GPT'};
+const scanProviderLabels = {...searchProviderLabels,claude:'Claude',grok:'Grok',gemini:'Gemini'};
 const scanSolverText = value => typeof value==='string' && !hasBrokenPdfGlyph(value) ? value.trim() : '';
 const networkDetails = {dns:'lỗi DNS',tls:'lỗi HTTPS',header:'định dạng khóa',reset:'kết nối bị ngắt',unreachable:'máy chủ không tới được'};
 const errors = {
   'not-found':'Cập nhật Cloudflare Worker để sử dụng GPT ở Bước 1.',
   'bank-ai-disabled':'Chưa có khóa cho tác vụ này. Chủ hệ thống có thể thêm ở Quản lý → API AI.',
+  'bank-ai-capability':'Mô hình đã chọn chưa hỗ trợ ảnh hoặc phản hồi có cấu trúc cho bước quét.',
   'bank-ai-verifier-changed':'Nhà cung cấp kiểm định vừa thay đổi. Mở lại hộp quét để xác nhận.',
   'bank-ai-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp quét PDF để kiểm tra và xác nhận nơi nhận ảnh.',
   'bank-ai-search-provider-changed':'Nhà cung cấp vừa đổi. Mở lại hộp tìm đề để xem cấu hình mới.',
@@ -31,7 +34,7 @@ const errors = {
   'bank-ai-key':'Nhà cung cấp từ chối khóa hoặc quyền dùng mô hình.',
   'bank-ai-quota':'Nhà cung cấp đang giới hạn lượt gọi. Thử lại sau.',
   'bank-ai-credits':'Tài khoản API đã hết số dư hoặc chạm hạn mức chi tiêu. Kiểm tra Billing của nhà cung cấp.',
-  'bank-ai-model':'Nhà cung cấp từ chối mô hình hoặc công cụ tìm kiếm web. Kiểm tra quyền truy cập của dự án API.',
+  'bank-ai-model':'Nhà cung cấp từ chối mô hình hoặc tính năng cần cho tác vụ. Kiểm tra quyền dùng mô hình.',
   'bank-ai-region':'Nhà cung cấp không phục vụ khu vực mà Worker gửi yêu cầu.',
   'bank-ai-upstream-request':'Nhà cung cấp từ chối cấu hình yêu cầu. Mã bên dưới giúp đối chiếu trong nhật ký.',
   'bank-ai-provider':'Máy chủ GPT chưa trả được kết quả.',
@@ -206,6 +209,7 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
   const sourceLifetime = new AbortController();
   const unresolvedUrls = new Set();
   let prepared, opened, currentFile, originalUrl, scanProvider, providerLabel, scanLayout, verifier, disposePreview, pendingJob;
+  let scanConfig;
   let locked = false, committing = false, durable = false, backgroundStaging = false;
   let solverConfig, solverError, solverLoading = false;
   const node = dialog(root,resultJob ? 'Duyệt kết quả tác vụ quét' : 'Quét PDF / Word bằng GPT',
@@ -214,6 +218,8 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
     '<label class="research-wide"><span>Tệp PDF hoặc Word (.docx), tối đa 100 MB</span><input type="file" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required></label>' +
     '<label><span>Từ trang</span><input name="start" type="number" min="1" value="1" required></label>' +
     '<label><span>Đến trang</span><input name="end" type="number" min="1" placeholder="Đến hết tệp"></label>' +
+    '<label class="research-wide" data-scan-method hidden><span>Phương thức kiểm định nguồn</span><select name="scan_verifier" disabled></select></label>' +
+    '<p class="research-wide research-job-error" data-scan-worker-warning role="status" hidden></p>' +
     '<label class="research-check research-wide"><input name="rights" type="checkbox" required disabled><span data-scan-consent>Đang xác định nhà cung cấp quét tài liệu…</span></label>' +
     '<label class="research-check research-wide" data-legacy-restart><input name="restart" type="checkbox"> Quét lại từ đầu</label>' +
     '<fieldset class="research-wide" data-durable-scan hidden disabled><legend>Tác vụ quét</legend>' +
@@ -244,6 +250,26 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
   const consent = node.querySelector('[data-scan-consent]');
   const solverControls = node.querySelector('[data-import-solver]'), solverProvider = node.querySelector('[data-import-solver-provider]');
   const autoSolve = form.elements.auto_solve, paid = form.elements.solver_paid;
+  const sourceMethod = form.elements.scan_verifier;
+  const sourceVerificationOptions = () => ({
+    verifier,
+    ...(verifier==='teamsoclo' && {verificationMode:teamCrosscheck}),
+  });
+  function paintScanConsent() {
+    const model = scanConfig?.scanModel;
+    const verifierModel = scanConfig?.scanVerifierOptions?.find(option=>option.provider===verifier)?.model ??
+      (scanConfig?.scanVerifierProvider===verifier ? scanConfig.scanVerifierModel : undefined);
+    const extract = [providerLabel,model].filter(Boolean).join(' / ');
+    let checking = '';
+    if (verifier==='teamsoclo') {
+      checking = ' ' + teamCrosscheckLabel + ' trong lượt riêng' +
+        (model && model===(verifierModel ?? model) ? ' dùng cùng mô hình ' + model + '.' : '.');
+    } else if (verifier) {
+      checking = ' Kiểm định nguồn bằng ' + [scanProviderLabels[verifier] || verifier,verifierModel].filter(Boolean).join(' / ') + '.';
+    }
+    consent.textContent = 'Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến ' + extract +
+      ' để trích xuất.' + checking;
+  }
   function followJob() {
     node.close();
     openBankScanJobs(root,store,after,afterSolve,pendingJob?.id || resultJob?.id);
@@ -257,8 +283,14 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
     providerLabel = provider === 'teamsoclo' ? 'TeamSoclo / GPT' : 'OpenAI';
     if (!(config.scanConfigured ?? config.configured)) throw Error('Chưa có khóa ' + providerLabel + ' để quét tài liệu. Thêm khóa trong Quản lý → API AI.');
     scanProvider = provider;
+    scanConfig = config;
     scanLayout = [2,3].includes(config.scanLayout) ? config.scanLayout : null;
-    verifier = scanLayout===3 && ['claude','grok'].includes(config.scanVerifierProvider) ? config.scanVerifierProvider : null;
+    const available = scanLayout===3 ? [...new Set([config.scanVerifierProvider,...(config.scanVerifierProviders || [])]
+      .filter(value=>typeof value==='string' && value))] : [];
+    verifier = available[0] ?? null;
+    sourceMethod.innerHTML = available.map(value=>'<option value="' + esc(value) + '">' +
+      esc(value==='teamsoclo' ? teamCrosscheckLabel : 'Kiểm định bằng ' + (scanProviderLabels[value] || value)) + '</option>').join('');
+    sourceMethod.disabled = sourceMethod.parentElement.hidden = !available.length;
     durable = Boolean(config.scanJobs);
     const controls = form.querySelector('[data-durable-scan]');
     controls.hidden = controls.disabled = !durable;
@@ -267,9 +299,10 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
       jobs.hidden = false;
       form.querySelector('[data-scan-help]').textContent = 'Để trống ô Đến trang để quét đến hết tệp. Hệ thống lưu ảnh trước, rồi xử lý trong tác vụ nền. Nếu tắt hoặc tải lại trang web khi đang lưu ảnh, mở Theo dõi tác vụ AI để chuẩn bị tiếp.';
     }
-    const verificationLabel = verifier === 'claude' ? 'Claude' : verifier === 'grok' ? 'Grok' : '';
-    consent.textContent = 'Tôi có quyền dùng tài liệu và đồng ý gửi ảnh các trang đã chọn đến ' + providerLabel +
-      (verificationLabel ? ' để trích xuất và ' + verificationLabel + ' để kiểm định độc lập.' : '.');
+    paintScanConsent();
+    const warning = node.querySelector('[data-scan-worker-warning]');
+    warning.textContent = scanWorkerWarning(config.scanEngineVersion ?? config.engineVersion);
+    warning.hidden = !warning.textContent;
     rights.disabled = scan.disabled = false;
     if (!scanLayout) status(notice,'Worker hiện tại hỗ trợ quét cơ bản. Cập nhật Worker để dựng công thức, nhóm dữ kiện và cắt hình.');
 
@@ -285,10 +318,30 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
     confirm.disabled = true;
     preview.replaceChildren();
   };
+  function currentSolverOptions() {
+    const options = solverFormOptions(form);
+    if (durable) {
+      if (verifier==='teamsoclo') options.verificationMode = teamCrosscheck;
+      else delete options.verificationMode;
+    }
+    return options;
+  }
+  function solverSetupProblem(options) {
+    if (solverError || !solverConfig) return solverError;
+    if (durable && options.verificationMode===teamCrosscheck && solverConfig.solverProvider!=='teamsoclo') {
+      return 'Chọn TeamSoclo làm nhà cung cấp giải đề để chạy tất cả bước bằng GPT TeamSoclo.';
+    }
+    if (durable && options.verify && verifier!=='teamsoclo' && solverVerifier(solverConfig,options)?.provider==='teamsoclo') {
+      return 'Chọn “' + teamCrosscheckLabel + '” ở bước kiểm định nguồn để kiểm chứng đáp án bằng TeamSoclo trong tác vụ nền.';
+    }
+    return solverCapabilityError(solverConfig,'solve',options);
+  }
   function paintSolverImport() {
     solverControls.hidden = !autoSolve.checked;
-    const options = solverFormOptions(form);
-    const problem = solverError || (solverConfig && solverCapabilityError(solverConfig,'solve',options));
+    syncSolverVerification(form,solverConfig,{enabled:!durable && form.elements.solver_verify.checked,
+      locked:locked || committing});
+    const options = currentSolverOptions();
+    const problem = solverSetupProblem(options);
     solverProvider.textContent = problem || (solverConfig ? solverProviderNotice(solverConfig,'solve',options)
       : 'Đang kiểm tra cấu hình API AI…');
     paid.disabled = locked || committing || !solverConfig || Boolean(problem);
@@ -320,6 +373,14 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
   });
   form.oninput = event=>{
     if (locked) return;
+    if (event.target===sourceMethod) {
+      verifier = sourceMethod.value || null;
+      rights.checked = paid.checked = false;
+      paintScanConsent();
+      clear();
+      paintSolverImport();
+      return;
+    }
     if (event.target === form.elements.completion) {
       for (const name of ['retry','auto_resume','continue_closed']) form.elements[name].checked = event.target.checked;
       return;
@@ -348,6 +409,7 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
     for (const control of form.elements) control.disabled = value || committing;
     form.querySelector('[data-scan-source]').disabled = value || committing || Boolean(resultJob);
     form.querySelector('[data-durable-scan]').disabled = value || committing || !durable;
+    sourceMethod.disabled = value || committing || sourceMethod.parentElement.hidden;
     for (const control of preview.querySelectorAll('input,select')) control.disabled = value || committing;
     confirm.disabled = value || !preview.querySelector('[data-scan-pick]:checked');
     paintSolverImport();
@@ -646,7 +708,7 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
               crop = {region,mime:image.mime,base64:image.base64};
             }
           }
-          const result = await bankRequest('scan',{pages,through:first,authorized:true,provider:scanProvider,layout:3,verifier,
+          const result = await bankRequest('scan',{pages,through:first,authorized:true,provider:scanProvider,layout:3,...sourceVerificationOptions(),
             target:{question_number:target.question_number,source_page:first,source_bbox,...(crop && {crop})}},request.signal);
           const rebuilt = result.questions.find(row=>row.question_number===target.question_number && row.source_page===first);
           if (!rebuilt) throw Error('Vision chưa đọc được vùng đã chọn. Cần đối chiếu ảnh gốc.');
@@ -669,7 +731,8 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
         const item = preview.querySelector('[data-scan-row="' + line + '"]');
         const details = document.createElement('details');
         const summary = document.createElement('summary');
-        summary.textContent = solution.status==='verified' ? 'AI đã kiểm chứng đáp án'
+        summary.textContent = solution.status==='verified' ?
+          (solution.verificationMode===teamCrosscheck ? teamCrosscheckLabel : 'AI đã kiểm chứng đáp án')
           : solution.status==='solved' ? 'Lời giải đề xuất của AI' : 'Kết quả AI cần đối chiếu';
         details.append(summary);
         for (const [label,value] of [['Đáp án',solution.answer],['Lời giải',solution.explanation],['Giải nhanh',solution.quick_solution],['Ghi chú',solution.notes]]) {
@@ -713,9 +776,9 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
     clear();
     const selected = file.files[0], start = Number(data.start);
     if (!selected || !data.rights) throw Error('Chọn tệp và xác nhận quyền sử dụng.');
-    const solverOptions = solverFormOptions(form);
+    const solverOptions = currentSolverOptions();
     if (durable && autoSolve.checked) {
-      const problem = solverError || (solverConfig && solverCapabilityError(solverConfig,'solve',solverOptions));
+      const problem = solverSetupProblem(solverOptions);
       if (problem) throw Error(problem);
       if (!solverConfig || !data.solver_paid) throw Error('Xác nhận sử dụng API giải đề có thể tính phí.');
     }
@@ -746,8 +809,10 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
         request.signal.throwIfAborted();
         pendingJob = await requestScanJob('create',{name:selected.name,documentId:opened.original.id,examId:exam?.id || null,
           title,start,end,options:{retry:Boolean(data.retry),autoResume:Boolean(data.auto_resume),solve:Boolean(data.auto_solve),
-            provider:scanProvider,verifier,
-            ...(data.auto_solve && {...solverOptions,solverProvider:solverConfig.solverProvider,solverVerifierProvider:solverConfig.verifierProvider})},
+            provider:scanProvider,...sourceVerificationOptions(),
+            ...(verifier==='teamsoclo' && {solverVerifierProvider:'teamsoclo'}),
+            ...(data.auto_solve && {...solverOptions,solverProvider:solverConfig.solverProvider,
+              ...(verifier!=='teamsoclo' && {solverVerifierProvider:solverVerifier(solverConfig,solverOptions)?.provider})})},
           ...(data.max_calls && {maxCalls:Number(data.max_calls)}),...(data.max_tokens && {maxTokens:Number(data.max_tokens)}),
         },request.signal);
         if (pendingJob.status==='uploading') {
@@ -842,7 +907,8 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
             pages.push(rendered.get(number));
           }
           status(notice,'GPT đang đọc trang ' + first + '–' + last + ' / ' + end + '…');
-          const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider,...(structured ? {layout:3,verifier} : scanLayout ? {layout:2} : {})},request.signal);
+          const result = await bankRequest('scan',{pages,through,authorized:true,provider:scanProvider,
+            ...(structured ? {layout:3,...sourceVerificationOptions()} : scanLayout ? {layout:2} : {})},request.signal);
           if (!node.open) return;
           if (questions.length + result.questions.length > limits.questions) {
             throw Error('Đã chạm giới hạn ' + limits.questions + ' câu cho một lần duyệt.');
@@ -906,7 +972,7 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
   confirm.onclick = async ()=>{
     if (locked || !prepared) return;
     const picked = new Set([...preview.querySelectorAll('[data-scan-pick]:checked')].map(control=>Number(control.value)));
-    const solverOptions = solverFormOptions(form);
+    const solverOptions = currentSolverOptions();
     const approved = Boolean((resultJob || (autoSolve.checked && paid.checked && solverConfig && !solverCapabilityError(solverConfig,'solve',solverOptions))) &&
       preview.querySelector('[data-scan-solver-review] input')?.checked);
     const rows = prepared.rows.filter(row=>picked.has(row.line)).map(row=>{
@@ -918,6 +984,10 @@ export function bankAiPdf(root,store,exam,after,afterSolve = () => {},resultJob)
         value.ai_answer = answer;
         value.solving_status = solution.status;
         value.ai_verification_notes = scanSolverText(solution.notes);
+        if (solution.verificationMode) value.ai_verification_mode = solution.verificationMode;
+        if (solution.verificationMethod) value.ai_verification_method = solution.verificationMethod;
+        if (solution.verifierProvider) value.ai_verifier_provider = solution.verifierProvider;
+        if (solution.verifierModel) value.ai_verifier_model = solution.verifierModel;
         value.explanation = scanSolverText(solution.explanation);
         value.quick_solution = scanSolverText(solution.quick_solution);
         if (resultJob.options.classify) {

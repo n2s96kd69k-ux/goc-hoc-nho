@@ -765,7 +765,7 @@ function aiResearchRoutes(config,env) {
   const active = Object.hasOwn(aiProviders,config?.active) ? config.active : null;
   const select = (field,fallback) => config?.[field] === null || aiResearchOptions[field].includes(config?.[field]) ? config[field] : fallback;
   const searchProvider = select('searchProvider',active ?? legacyProvider);
-  const scanProvider = select('scanProvider','openai');
+  const scanProvider = select('scanProvider',configured('teamsoclo') && !configured('openai') ? 'teamsoclo' : 'openai');
   const phase2Provider = select('phase2Provider','claude');
   const tutorProvider = select('tutorProvider',workerOpenAi ? 'openai' : active);
   const searchSupported = aiScanProviders.includes(searchProvider);
@@ -788,7 +788,13 @@ async function aiResearchCredential(env,provider,config,{preferSaved=false}={}) 
   const master = sealed ? await aiMasterKey(env) : null;
   if (sealed && !master) throw Error('ai-config-key');
   const secret = sealed ? await aiOpen(master,provider,sealed) : fallback;
-  const [key,model] = provider === 'teamsoclo' ? JSON.parse(secret) : [secret,aiProviders[provider].model];
+  let key = secret, model = aiProviders[provider].model;
+  if (provider === 'teamsoclo') {
+    let team;
+    try { team = JSON.parse(secret); } catch { throw Error('ai-config-key'); }
+    if (!Array.isArray(team)) throw Error('ai-config-key');
+    [key,model] = team;
+  }
   if (typeof key !== 'string' || !key || (provider === 'teamsoclo' && !teamModels.includes(model))) throw Error('ai-config-key');
   return {provider,key,model,url:provider === 'openai' ? 'https://api.openai.com/v1/responses' : aiProviders[provider].url};
 }
@@ -1308,6 +1314,7 @@ function pdfStructure(value) {
     extraction_verification:{
       status:verification.status==='verified' ? 'verified' : 'needs_review',
       provider:['claude','grok','openai','teamsoclo'].includes(verification.provider) ? verification.provider : null,
+      ...(['manual','independent','teamsoclo_crosscheck'].includes(verification.method) && {method:verification.method}),
     },
     content_blocks:normalizeContentBlocks(value.content_blocks ?? []),
     ...(value.option_blocks!==undefined && {option_blocks:normalizeOptionBlocks(value.option_blocks)}),
@@ -1925,14 +1932,15 @@ function bankAiScanTarget(input,pages) {
   return {question_number:target.question_number.trim(),source_page:target.source_page,source_bbox,...(crop && {crop})};
 }
 
-function bankAiSafeId(value,credential) {
+function bankAiSafeId(value,credential,body) {
   return typeof value==='string' && /^[A-Za-z0-9_-]{6,100}$/.test(value) &&
     !/^(?:sk|bearer|key|token)[_-]/i.test(value) &&
-    !(credential && (value===credential || (credential.length>=8 && value.includes(credential)))) ? value : undefined;
+    !(credential && (value===credential || (credential.length>=8 && value.includes(credential)))) &&
+    !(typeof body==='string' && body.includes(value)) ? value : undefined;
 }
 
 /** @typedef {{calls:number,tokens:number,unknownTokenCalls?:number}} BankAiUsage */
-/** @typedef {{provider?:string,model?:string,stage?:string,requestId?:string,responseId?:string,httpStatus?:number,upstreamStatus?:number,responseStatus?:string,incompleteReason?:string,inputTokens?:number,outputTokens?:number,reasoningTokens?:number,totalTokens?:number,maxOutputTokens?:number,imageCount?:number,imageBytes?:number,durationMs?:number,attempt?:number,batchSize?:number,regionMode?:string,targetQuestion?:string,endpoint?:string,network?:string,dailyCalls?:number,dailyLimit?:number,estimatedTokenCeiling?:number}} BankAiDiagnostics */
+/** @typedef {{provider?:string,model?:string,stage?:string,requestId?:string,responseId?:string,httpStatus?:number,upstreamStatus?:number,responseStatus?:string,upstreamErrorCode?:string,upstreamErrorType?:string,upstreamErrorParam?:string,safeErrorMessage?:string,failureScope?:'configuration'|'input'|'unknown',incompleteReason?:string,inputTokens?:number,outputTokens?:number,reasoningTokens?:number,totalTokens?:number,maxOutputTokens?:number,imageCount?:number,imageBytes?:number,durationMs?:number,attempt?:number,batchSize?:number,regionMode?:string,targetQuestion?:string,endpoint?:string,network?:string,dailyCalls?:number,dailyLimit?:number,estimatedTokenCeiling?:number}} BankAiDiagnostics */
 
 /** @param {BankAiDiagnostics} diagnostics */
 function bankAiResponseError(response,reason,status=response.status,diagnostics={}) {
@@ -1943,38 +1951,92 @@ function bankAiResponseError(response,reason,status=response.status,diagnostics=
   Object.assign(diagnostics,{httpStatus:response.status,upstreamStatus:status,...(requestId && {requestId})});
   return Object.assign(Error(reason),{code:reason,status,upstreamStatus:response.status,
     diagnostics,
+    ...(diagnostics.endpoint && {endpoint:diagnostics.endpoint}),
     ...(Number.isSafeInteger(retryAfterMs) && {retryAfterMs}),
     ...(requestId && {requestId})});
 }
 
-function bankAiUpstreamError(response,detail={},diagnostics={}) {
+const bankAiConfigurationCodes = [
+  'invalid_endpoint','endpoint_not_found','unsupported_endpoint','invalid_model','model_not_found','unsupported_model',
+  'model_not_supported','unsupported_tool','unsupported_response_format','invalid_json_schema','model_not_available',
+  'unsupported_image_input','image_input_not_supported','vision_not_supported',
+];
+const bankAiInputCodes = [
+  'invalid_image','invalid_image_url','invalid_image_format','invalid_base64_image','invalid_image_data','image_parse_error',
+  'image_file_too_large','image_too_large','image_too_small','request_too_large','payload_too_large',
+  'context_length_exceeded','model_context_window_exceeded','input_too_long','too_many_images',
+];
+const bankAiParameterCodes = [
+  'unsupported_parameter','unrecognized_parameter','unknown_parameter','missing_required_parameter',
+];
+const bankAiCreditCodes = [
+  'credit_balance_exhausted','insufficient_quota','billing_hard_limit_reached','project_usage_limit_exceeded',
+  'organization_usage_limit_exceeded','insufficient_user_quota','insufficient_token_quota',
+];
+const bankAiRegionCodes = ['country_unsupported','unsupported_country_region_territory'];
+const bankAiContentCodes = ['content_filter','content_policy_violation','safety','refusal'];
+const bankAiEmbeddedStatuses = {
+  server_error:500,api_error:500,overloaded_error:503,service_unavailable:503,rate_limit_exceeded:429,rate_limit_error:429,
+  timeout:504,authentication_error:401,invalid_api_key:401,permission_error:403,permission_denied:403,
+  not_found_error:404,invalid_request_error:400,invalid_request:400,bad_request:400,validation_error:422,
+  unprocessable_entity:422,
+};
+const bankAiDiagnosticLabels = new Set([...bankAiConfigurationCodes,...bankAiInputCodes,...bankAiParameterCodes,
+  ...bankAiCreditCodes,...bankAiRegionCodes,...bankAiContentCodes,...Object.keys(bankAiEmbeddedStatuses),
+  'invalid_parameter','unsupported_value','invalid_value','invalid_type','invalid_argument','invalid_request_body',
+  'request_error','not_found','bad_request_error','request_validation_error','value_error']);
+const bankAiModelParam = /^(?:model|tools(?:\[\d{1,3}\](?:\.type)?)?|tool_choice|max_tool_calls)$/;
+const bankAiFormatParam = /^(?:response_format|text\.format)(?:\.(?:type|schema|json_schema|name|strict))?$/;
+const bankAiSettingsParam = /^(?:reasoning(?:\.(?:effort|summary))?|store|max_output_tokens|max_tokens|max_completion_tokens|instructions|temperature|top_p)$/;
+const bankAiStaticParam = /^(?:reasoning(?:\.(?:effort|summary))?|store|temperature|top_p)$/;
+const bankAiInputParam = /^(?:input|messages)(?:\[\d{1,3}\](?:\.(?:type|role|content(?:\[\d{1,3}\](?:\.(?:type|image_url(?:\.(?:url|detail))?|detail|source(?:\.(?:data|media_type|type))?|text))?)?))?)?$/;
+const bankAiImageParam = /(?:^|\.)(?:image_url|source|detail)(?:\.|$)/;
+
+function bankAiUpstreamError(response,detail={},diagnostics={},credential) {
   let status = response.status;
-  const code = detail?.code ?? detail?.type;
-  const embeddedStatus = {server_error:500,api_error:500,overloaded_error:503,
-    service_unavailable:503,rate_limit_exceeded:429,rate_limit_error:429,timeout:504,
-    authentication_error:401,invalid_api_key:401,content_filter:422,content_policy_violation:422}[code];
+  // The error envelope may echo request data. Store known identifiers and schema paths, never its prose.
+  const label = value=>bankAiDiagnosticLabels.has(value) && value!==credential ? value : undefined;
+  const upstreamErrorCode = label(detail?.code);
+  const upstreamErrorType = label(detail?.type);
+  const rawParam = detail?.param;
+  const upstreamErrorParam = typeof rawParam==='string' && rawParam.length<=100 && rawParam!==credential &&
+    [bankAiModelParam,bankAiFormatParam,bankAiSettingsParam,bankAiInputParam].some(pattern=>pattern.test(rawParam)) ? rawParam : undefined;
+  const code = upstreamErrorCode ?? upstreamErrorType;
+  const embeddedStatus = bankAiEmbeddedStatuses[code] ?? bankAiEmbeddedStatuses[upstreamErrorType] ??
+    (bankAiCreditCodes.includes(code) ? 402 : bankAiContentCodes.includes(code) ? 422 :
+      [...bankAiConfigurationCodes,...bankAiInputCodes,...bankAiParameterCodes].includes(code) ? 400 : undefined);
   if (response.ok && Number.isInteger(embeddedStatus)) status = embeddedStatus;
-  const param = detail?.param;
+  const invalidRequest = [400,404,413,422].includes(status);
+  const isFormat = ['unsupported_response_format','invalid_json_schema'].includes(code) ||
+    (invalidRequest && bankAiFormatParam.test(upstreamErrorParam));
+  const isModel = ['model_not_found','invalid_model','unsupported_model','model_not_supported','unsupported_tool',
+    'model_not_available','unsupported_image_input','image_input_not_supported','vision_not_supported'].includes(code) ||
+    (invalidRequest && bankAiModelParam.test(upstreamErrorParam));
+  const configuration = isFormat || isModel || bankAiConfigurationCodes.includes(code) ||
+    (invalidRequest && (bankAiStaticParam.test(upstreamErrorParam) ||
+      (bankAiParameterCodes.includes(code) && bankAiSettingsParam.test(upstreamErrorParam))));
+  const input = status===413 || bankAiInputCodes.includes(code) ||
+    (invalidRequest && bankAiImageParam.test(upstreamErrorParam) && !bankAiParameterCodes.includes(code));
   let reason = 'bank-ai-provider';
-  if (status === 402 || [
-    'credit_balance_exhausted','insufficient_quota','billing_hard_limit_reached',
-    'project_usage_limit_exceeded','organization_usage_limit_exceeded',
-    'insufficient_user_quota','insufficient_token_quota',
-  ].includes(code) || detail?.type === 'insufficient_quota') reason = 'bank-ai-credits';
-  else if (['country_unsupported','unsupported_country_region_territory'].includes(code)) reason = 'bank-ai-region';
-  else if (['model_not_found','unsupported_model','model_not_supported','unsupported_tool'].includes(code) ||
-    ([400,404,422].includes(status) && ['model','tools','tools[0]','tools[0].type','tool_choice','max_tool_calls'].includes(param))) {
-    reason = 'bank-ai-model';
-  } else if ([401,403].includes(status)) reason = 'bank-ai-key';
+  if (status === 402 || bankAiCreditCodes.includes(code) || upstreamErrorType === 'insufficient_quota') reason = 'bank-ai-credits';
+  else if (bankAiRegionCodes.includes(code)) reason = 'bank-ai-region';
+  else if (isModel) reason = 'bank-ai-model';
+  else if ([401,403].includes(status)) reason = 'bank-ai-key';
   else if (status === 429) reason = 'bank-ai-quota';
   else if ([408,504].includes(status)) reason = 'bank-ai-upstream-timeout';
   else if ([503,529].includes(status) || code==='overloaded_error') reason = 'bank-ai-overloaded';
-  else if (['content_filter','content_policy_violation','safety','refusal'].includes(code)) reason = 'bank-ai-content-filter';
-  else if (['unsupported_response_format','invalid_json_schema'].includes(code) ||
-    ([400,422].includes(status) && ['response_format','text.format','text.format.type','text.format.schema'].includes(param))) {
-    reason = 'bank-ai-response-format';
-  }
-  else if ([400,404,422].includes(status)) reason = 'bank-ai-upstream-request';
+  else if (bankAiContentCodes.includes(code)) reason = 'bank-ai-content-filter';
+  else if (isFormat) reason = 'bank-ai-response-format';
+  else if (invalidRequest) reason = 'bank-ai-upstream-request';
+  const failureScope = configuration || ['bank-ai-key','bank-ai-region'].includes(reason) ? 'configuration'
+    : input || reason==='bank-ai-content-filter' ? 'input' : 'unknown';
+  const safeErrorMessage = failureScope==='configuration' ? 'Provider rejected the model, connection, or request settings.'
+    : failureScope==='input' ? 'Provider rejected the input for this request.'
+    : invalidRequest ? 'Provider rejected this request. The error did not identify a configuration or input issue.'
+    : 'Provider returned an error for this request.';
+  Object.assign(diagnostics,{safeErrorMessage,failureScope,
+    ...(upstreamErrorCode && {upstreamErrorCode}),...(upstreamErrorType && {upstreamErrorType}),
+    ...(upstreamErrorParam && {upstreamErrorParam})});
   return bankAiResponseError(response,reason,status,diagnostics);
 }
 
@@ -2085,7 +2147,7 @@ async function bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,fet
     }
     diagnostics.httpStatus = diagnostics.upstreamStatus = response.status;
     const credential = (headers.Authorization ?? '').replace(/^Bearer /i,'') || headers['x-api-key'];
-    const requestId = bankAiSafeId(response.headers.get('x-request-id') || response.headers.get('request-id'),credential);
+    const requestId = bankAiSafeId(response.headers.get('x-request-id') || response.headers.get('request-id'),credential,body);
     if (requestId) diagnostics.requestId = requestId;
     if (response.status>=300 && response.status<400) {
       await response.body?.cancel().catch(()=>{});
@@ -2104,7 +2166,7 @@ async function bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,fet
       observedUsage = bankAiTokenCount(result?.usage?.total_tokens)!==undefined ||
         (counts.inputTokens!==undefined && counts.outputTokens!==undefined);
     }
-    const responseId = bankAiSafeId(result?.id,credential);
+    const responseId = bankAiSafeId(result?.id,credential,body);
     if (responseId) diagnostics.responseId = responseId;
     const responseStatus = result?.status ?? result?.stop_reason ?? result?.choices?.[0]?.finish_reason;
     if (['queued','in_progress','completed','failed','cancelled','incomplete','end_turn','stop','length','max_tokens',
@@ -2112,7 +2174,7 @@ async function bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,fet
       diagnostics.responseStatus = responseStatus;
     }
     if (timeout.aborted) throw networkError(timeout.reason);
-    if (!response.ok) throw bankAiUpstreamError(response,result?.error,diagnostics);
+    if (!response.ok || result?.error) throw bankAiUpstreamError(response,result?.error ?? result,diagnostics,credential);
     if (!result || !bankAiJsonObject(result)) throw bankAiResponseError(response,'bank-ai-response-format',response.status,diagnostics);
     return {response,result,diagnostics};
   } finally {
@@ -2144,7 +2206,6 @@ function bankAiRequireComplete(response,result,diagnostics) {
 
 async function bankAiResponses(credential,body,timeout=AbortSignal.timeout(85000),usage,context) {
   const {response,result,diagnostics} = await bankAiPost(credential,body,timeout,usage,context);
-  if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
   bankAiRequireComplete(response,result,diagnostics);
   const team = credential.provider === 'teamsoclo';
   if (result.status !== 'completed' && !(team && !result.status)) throw bankAiResponseError(response,'bank-ai-provider',response.status,diagnostics);
@@ -2167,7 +2228,6 @@ async function bankAiChatCitations(credential,instructions,query,timeout) {
     web_search_options:{},max_completion_tokens:1600,
     messages:[{role:'user',content:instructions+'\n\nTừ khóa tìm kiếm:\n'+query}],
   },timeout);
-  if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
   const choice = result.choices?.[0];
   if (choice?.finish_reason === 'length') throw bankAiResponseError(response,'bank-ai-incomplete',response.status,diagnostics);
   if (choice?.message?.role !== 'assistant') throw bankAiResponseError(response,'bank-ai-response-format',response.status,diagnostics);
@@ -2226,7 +2286,8 @@ async function bankAiScan(credential,pages,through,layout) {
     ]}],
     ...(credential.provider === 'openai' && {text:{format:{type:'json_schema',name:'exam_scan',strict:true,schema}}}),
     max_output_tokens:12500,
-  });
+  },undefined,undefined,{diagnostics:bankAiRequestDiagnostics(credential,'extract',
+    pages.map(page=>({...page,base64:page.jpeg})),12500)});
   let result;
   try { result = JSON.parse(parts.map(part=>part.text).join('').trim().replace(/^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i,'$1')); } catch { throw Error('bank-ai-incomplete'); }
   const pageNumbers = new Set(pages.map(page=>page.number));
@@ -2469,7 +2530,8 @@ const bankAiV3Instructions = 'Chép từng câu theo thứ tự đọc, kể c�
   'Đặt các phương án hoặc mệnh đề a–d vào option_blocks.A–D; bỏ nhãn lặp. Ghi question_type khi nhận ra. ' +
   'Chỉ ghi correct_answer khi đáp án in ngay cùng câu. Ghi shared_group với from/to và source_page nếu xác định được dãy câu dùng chung, ' +
   'hoặc null nếu không có. Nếu dữ kiện chung nhìn thấy, ghi thành group; không chép lại vào thân câu. ' +
-  'Nếu câu bị cắt hoặc không đọc được, giữ phần đọc rõ cùng cảnh báo. Báo số trang nếu có nội dung không xác định được số câu.';
+  'Nếu câu bị cắt hoặc công thức không rõ, chỉ giữ phần đọc được, ghi cảnh báo kèm vùng để đọc lại và giữ ảnh nguồn. ' +
+  'Báo số trang nếu có nội dung không xác định được số câu.';
 const bankAiLayoutInstructions = 'Xác định các vùng câu hỏi, dữ kiện chung và bảng đáp án, theo thứ tự đọc. '+
   'Đọc nhãn số câu nếu rõ. Nếu không rõ, để question_number rỗng nhưng vẫn ghi vùng. '+
   'Tách riêng các cột, các hình/bảng liên quan nằm trong vùng câu, và phần tiếp nối tại đầu hoặc cuối trang. '+
@@ -2486,6 +2548,17 @@ function bankAiCoordinates(region,contextPages) {
   return ' Mọi tọa độ đầu ra theo toàn trang PDF. Với ảnh vùng cắt, chuyển từ ảnh sang trang bằng '+
     'x_trang=x_vùng+x_ảnh*w_vùng, y_trang=y_vùng+y_ảnh*h_vùng, w_trang=w_ảnh*w_vùng, h_trang=h_ảnh*h_vùng.'+
     (region ? ' Vị trí ảnh cắt chính trên trang: '+JSON.stringify(region)+'.' : '');
+}
+
+const bankAiPageImageLabel = page=>page.region
+  ? 'Ảnh '+page.kind+' từ trang '+page.number+', vùng trên trang gốc '+JSON.stringify(page.region)
+  : 'Trang PDF '+page.number;
+
+function bankAiVisionInput(prompt,images) {
+  return [{role:'user',content:[{type:'input_text',text:prompt},...images.flatMap(page=>[
+    {type:'input_text',text:bankAiPageImageLabel(page)},
+    {type:'input_image',image_url:'data:'+page.mime+';base64,'+page.base64,detail:'high'},
+  ])]}];
 }
 
 /** @typedef {{usage?:BankAiUsage,diagnostics?:BankAiDiagnostics,region?:ReturnType<typeof bankAiRegion>,contextPages?:any[],stage?:string,scope?:any,remainingTokens?:number,signal?:AbortSignal,clientSignal?:boolean,fetcher?:typeof fetch,beforeRequest?:(diagnostics:BankAiDiagnostics)=>Promise<void>}} BankAiStageOptions */
@@ -2516,19 +2589,14 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
   const instructions = [bankAiSourceInstructions,prompt,bankAiCoordinates(region,contextPages),
     ...(credential.provider==='teamsoclo' ? ['Trả về một đối tượng JSON theo schema: '+JSON.stringify(schema)] : [])].join('\n');
   const inputText = range+focus+(region ? ' Ghi cảnh báo vị trí nếu thấy phần tiếp nối không xác định được số hoặc trang bắt đầu.' : '');
-  const imageLabel = page=>page.region ? 'Ảnh '+page.kind+' từ trang '+page.number+', vùng trên trang gốc '+JSON.stringify(page.region)
-    : 'Trang PDF '+page.number;
   const maxOutput = bankAiBudgetOutput(expanded,remainingTokens,
-    [instructions,JSON.stringify(schema),inputText,...images.map(imageLabel)].join('\n'),images.length,diagnostics);
+    [instructions,JSON.stringify(schema),inputText,...images.map(bankAiPageImageLabel)].join('\n'),images.length,diagnostics);
   Object.assign(diagnostics,bankAiRequestDiagnostics(credential,stage,images,maxOutput,
     {mode:target ? 'target' : region ? 'region' : stage==='extract' ? 'page' : stage,...scope},target?.question_number));
   await options.beforeRequest?.(diagnostics);
   const parts = await bankAiResponses(credential,{
     instructions,
-    input:[{role:'user',content:[{type:'input_text',text:inputText},...images.flatMap(page=>[
-      {type:'input_text',text:imageLabel(page)},
-      {type:'input_image',image_url:'data:'+page.mime+';base64,'+page.base64,detail:'high'},
-    ])]}],
+    input:bankAiVisionInput(inputText,images),
     ...(credential.provider==='openai' && {text:{format:{type:'json_schema',name:'exam_'+kind,strict:true,schema}}}),
     ...(credential.provider==='openai' && /^gpt-5(?:[.\-]|$)/.test(credential.model) && {reasoning:{effort:'low'}}),
     max_output_tokens:maxOutput,
@@ -2591,10 +2659,13 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
   return {questions,groups,answer_key,warnings:[...new Set(warnings)]};
 }
 
-function bankAiVerifiers(config,env,routes) {
+function bankAiVerifiers(config,routes) {
   const configured = provider=>provider==='claude' ? routes.claudeConfigured : provider==='grok' && Boolean(config?.keys?.grok);
   return [...new Set([routes.phase2Provider,routes.tutorProvider,'claude','grok'])].filter(configured);
 }
+
+const bankAiCrosscheck = 'teamsoclo_crosscheck';
+const bankAiVerificationMode = (extractor,verifier)=>!verifier ? 'manual' : extractor===verifier ? bankAiCrosscheck : 'independent';
 
 async function bankAiCache(env,key,load) {
   const path = 'research/phase1/scanCache/'+await bankAiDigest(new TextEncoder().encode(JSON.stringify([bankAiScanCacheVersion,...key])));
@@ -2642,20 +2713,27 @@ async function bankAiVerify(credential,pages,through,target,extraction,timeout,o
     bankAiVerifierInstructions+JSON.stringify(bankAiVerificationSchema)].join('\n');
   const baseline = Math.min(8800,1400+extraction.questions.length*420+extraction.groups.length*380+extraction.answer_key.length*100);
   const requested = Number.isSafeInteger(scope.outputTokens) ? Math.min(12000,Math.max(baseline,scope.outputTokens)) : baseline;
-  const maxOutput = bankAiBudgetOutput(requested,remainingTokens,instructions+'\n'+prompt,images.length,diagnostics);
+  const team = credential.provider==='teamsoclo';
+  const budgetText = [instructions,prompt,...(team ? images.map(bankAiPageImageLabel) : [])].join('\n');
+  const maxOutput = bankAiBudgetOutput(requested,remainingTokens,budgetText,images.length,diagnostics);
   Object.assign(diagnostics,bankAiRequestDiagnostics(credential,'verify',images,maxOutput,
     {mode:keysOnly ? 'answer_key' : target ? 'target' : region ? 'region' : 'page',...scope},target?.question_number));
   await options.beforeRequest?.(diagnostics);
-  const {url,headers,body} = aiTextRequest(credential.provider,credential.key,credential.model,maxOutput,instructions,prompt,images);
-  const endpoint = credential.provider==='claude' ? 'messages' : 'chat-completions';
-  const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,options.fetcher??fetch,{...options,diagnostics});
-  if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
-  bankAiRequireComplete(response,result,diagnostics);
   let output;
-  if (credential.provider==='claude' && result?.role==='assistant' && result.stop_reason==='end_turn' && Array.isArray(result.content)) {
-    output = result.content.filter(part=>part?.type==='text').map(part=>part.text).join('');
-  } else if (credential.provider==='grok' && result?.choices?.[0]?.finish_reason==='stop' &&
-    result.choices[0].message?.role==='assistant') output = result.choices[0].message.content;
+  if (team) {
+    const parts = await bankAiResponses(credential,{instructions,input:bankAiVisionInput(prompt,images),
+      max_output_tokens:maxOutput},timeout,usage,{...options,diagnostics});
+    output = parts.map(part=>part.text).join('');
+  } else {
+    const {url,headers,body} = aiTextRequest(credential.provider,credential.key,credential.model,maxOutput,instructions,prompt,images);
+    const endpoint = credential.provider==='claude' ? 'messages' : 'chat-completions';
+    const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,options.fetcher??fetch,{...options,diagnostics});
+    bankAiRequireComplete(response,result,diagnostics);
+    if (credential.provider==='claude' && result?.role==='assistant' && result.stop_reason==='end_turn' && Array.isArray(result.content)) {
+      output = result.content.filter(part=>part?.type==='text').map(part=>part.text).join('');
+    } else if (credential.provider==='grok' && result?.choices?.[0]?.finish_reason==='stop' &&
+      result.choices[0].message?.role==='assistant') output = result.choices[0].message.content;
+  }
   const verification = bankAiParseOutput(output);
   const pageNumbers = new Set(images.map(page=>page.number));
   const invalid = ()=>bankAiParseFailure('bank-ai-response-format');
@@ -2681,7 +2759,9 @@ function bankAiVerificationIssue(message,region=null) {
   return {message,region,suggestion:''};
 }
 
-function bankAiApplyVerification(extraction,verdict,verifier,failure) {
+function bankAiApplyVerification(extraction,verdict,verifier,failure,extractor) {
+  const provider = verdict ? verifier : null;
+  const method = bankAiVerificationMode(extractor,provider);
   const issues = verdict?.issues || [bankAiVerificationIssue(failure)];
   const warnings = [...extraction.warnings,...issues.map(issue=>issue.message)];
   const groups = extraction.groups.map((group,index)=>{
@@ -2692,7 +2772,7 @@ function bankAiApplyVerification(extraction,verdict,verifier,failure) {
     if (!verified && !groupIssues.length) {
       groupIssues.push(bankAiVerificationIssue('Dữ kiện chung cần đối chiếu với PDF gốc.',group.source_bbox[0] ?? null));
     }
-    return {...group,verification:{status:verified ? 'verified' : 'needs_review',issues:groupIssues}};
+    return {...group,verification:{status:verified ? 'verified' : 'needs_review',method,issues:groupIssues}};
   });
   const questions = extraction.questions.map((row,index)=>{
     const region = row.source_bbox[0] || null;
@@ -2706,17 +2786,17 @@ function bankAiApplyVerification(extraction,verdict,verifier,failure) {
         rowIssues.push(...group.verification.issues);
       }
     }
-    if (rowVerdict?.status==='needs_review' && !rowIssues.length) {
-      rowIssues.push(bankAiVerificationIssue('Đối chiếu độc lập đánh dấu câu cần xem lại.',region));
+    if ((rowVerdict?.status==='needs_review' || row.extraction_status==='needs_review') && !rowIssues.length) {
+      rowIssues.push(bankAiVerificationIssue('Câu còn phần cần kiểm tra với PDF gốc.',region));
     }
     const status = rowVerdict?.status==='verified' && !rowIssues.length ? 'verified' : 'needs_review';
-    return {...row,verification:{status,issues:rowIssues}};
+    return {...row,verification:{status,method,issues:rowIssues}};
   });
   const answer_key = extraction.answer_key.filter((_,index)=>!issues.length &&
     verdict?.answer_key[index]?.status==='verified' && !verdict.answer_key[index].issues.length);
-  if (answer_key.length<extraction.answer_key.length) warnings.push('Có mục đáp án chưa được đối chiếu độc lập với bảng đáp án trong PDF.');
+  if (answer_key.length<extraction.answer_key.length) warnings.push('Có mục đáp án chưa được đối chiếu với bảng đáp án trong PDF.');
   return {...extraction,questions,groups,answer_key,warnings:[...new Set(warnings)],layout:3,
-    verification_provider:verdict ? verifier : null,verification_issues:issues};
+    verification_provider:provider,verification_mode:method,verification_issues:issues};
 }
 
 async function bankAiScanV3(env,credential,pages,through,target,verifier,config,signal) {
@@ -2729,23 +2809,25 @@ async function bankAiScanV3(env,credential,pages,through,target,verifier,config,
   };
   const key = [credential.provider,credential.model,through,pageKey];
   const extraction = target ? await extract() : await bankAiCache(env,['extract',...key],extract);
-  if (!verifier) return bankAiApplyVerification(extraction,null,null,'Lượt này chưa có đối chiếu độc lập. Hãy kiểm tra các câu trên PDF gốc.');
+  if (!verifier) return bankAiApplyVerification(extraction,null,null,'Lượt này chưa đối chiếu nguồn. Hãy kiểm tra các câu trên PDF gốc.');
   try {
-    const independent = await aiResearchCredential(env,verifier,config,{preferSaved:true});
-    if (!independent) throw Error('bank-ai-disabled');
-    const verifyTimeout = AbortSignal.any([signal,AbortSignal.timeout(bankAiStageTimeoutMs(env,'verify',independent.provider))]);
+    const verificationCredential = verifier===credential.provider ? credential
+      : await aiResearchCredential(env,verifier,config,{preferSaved:true});
+    if (!verificationCredential) throw Error('bank-ai-disabled');
+    const verifyTimeout = AbortSignal.any([signal,AbortSignal.timeout(bankAiStageTimeoutMs(env,'verify',verifier))]);
     const verify = async()=>{
       if (verifyTimeout.aborted) throw Error('bank-ai-timeout');
       await bankAiReserve(env);
-      return bankAiVerify(independent,pages,through,target,extraction,verifyTimeout,{signal});
+      return bankAiVerify(verificationCredential,pages,through,target,extraction,verifyTimeout,{signal});
     };
-    const verdict = target ? await verify() : await bankAiCache(env,['verify',...key,verifier,independent.model,
+    const verdict = target ? await verify() : await bankAiCache(env,['verify',...key,verifier,verificationCredential.model,
       await bankAiDigest(new TextEncoder().encode(JSON.stringify(extraction)))],verify);
-    return bankAiApplyVerification(extraction,verdict,verifier,'');
+    return bankAiApplyVerification(extraction,verdict,verifier,'',credential.provider);
   } catch (error) {
-    const reason = error.message==='bank-ai-limit' ? 'Đã hết lượt AI hôm nay trước khi đối chiếu độc lập.'
-      : 'Chưa có kết quả đối chiếu độc lập. Hãy kiểm tra trên PDF gốc hoặc thử đọc lại câu.';
-    return bankAiApplyVerification(extraction,null,verifier,reason);
+    const reason = error.message==='bank-ai-limit' ? 'Đã hết lượt AI hôm nay trước khi đối chiếu nguồn.'
+      : 'Chưa có kết quả đối chiếu nguồn. Hãy kiểm tra trên PDF gốc hoặc thử đọc lại câu.';
+    return {...bankAiApplyVerification(extraction,null,verifier,reason),
+      ...(error.diagnostics && {verification_diagnostics:error.diagnostics})};
   }
 }
 
@@ -2789,7 +2871,7 @@ async function runBankScanJobStage(env,input) {
     const focus = target ? bankAiScanTarget({target,through},pages) : null;
     if (stage==='verify' && !options.verifier) {
       return {result:bankAiApplyVerification(extraction,null,null,
-        'Lượt này chưa có đối chiếu độc lập. Hãy kiểm tra các câu trên PDF gốc.'),usage};
+        'Lượt này chưa đối chiếu nguồn. Hãy kiểm tra các câu trên PDF gốc.'),usage};
     }
 
     const config = await readDocument(env,aiConfigPath);
@@ -2798,7 +2880,12 @@ async function runBankScanJobStage(env,input) {
     if (stage!=='verify') {
       if (!routes.scanConfigured) throw Error('bank-ai-disabled');
       if (provider!==routes.scanProvider) throw Error('bank-ai-provider-changed');
-    } else if (!bankAiVerifiers(config,env,routes).includes(provider)) throw Error('bank-ai-verifier-changed');
+    } else {
+      const allowed = options.verificationMode===bankAiCrosscheck
+        ? provider==='teamsoclo' && Boolean(config?.keys?.teamsoclo)
+        : provider!==options.provider && bankAiVerifiers(config,routes).includes(provider);
+      if (!allowed) throw Error('bank-ai-verifier-changed');
+    }
     const credential = await aiResearchCredential(env,provider,config,{preferSaved:true}).catch(error=>{
       if (error instanceof SyntaxError) throw Error('ai-config-key');
       throw error;
@@ -2825,7 +2912,7 @@ async function runBankScanJobStage(env,input) {
       if (stage==='verify') return bankAiVerify(credential,pages,through,focus,extraction,timeout,request);
       return bankAiExtractV3(credential,pages,through,focus,timeout,request);
     });
-    return {result:stage==='verify' ? bankAiApplyVerification(extraction,value,provider,'') : value,usage,
+    return {result:stage==='verify' ? bankAiApplyVerification(extraction,value,provider,'',options.provider) : value,usage,
       ...(usage.calls && {diagnostics})};
   } catch (error) {
     const reason = error?.code || error?.message;
@@ -2850,12 +2937,19 @@ async function handleResearchBankAi(request,env,path,reply) {
     if (!account || account.status === 'banned' || (uid !== OWNER_UID && account.role !== 'admin')) throw Error('admin-required');
     const config = await readDocument(env,aiConfigPath);
     const routes = aiResearchRoutes(config,env);
-    const scanVerifierProviders = bankAiVerifiers(config,env,routes);
+    const independentVerifiers = bankAiVerifiers(config,routes);
+    const teamCrosscheck = routes.scanProvider==='teamsoclo' && routes.scanConfigured;
+    const scanVerifierProviders = [...independentVerifiers,...(teamCrosscheck ? ['teamsoclo'] : [])];
+    const scanVerifierProvider = scanVerifierProviders[0] ?? null;
     if (request.method === 'GET' && path === '/api/research/bank-ai') {
+      const scanModel = teamCrosscheck
+        ? await aiResearchCredential(env,'teamsoclo',config,{preferSaved:true}).then(credential=>credential?.model).catch(()=>undefined)
+        : undefined;
       return reply({ok:true,result:{...routes,configured:routes.searchConfigured,
         managedByWorker:Boolean(env.VACT_OPENAI_API_KEY?.trim()),limit:bankAiDailyLimit,scanLayout:3,scanVerifierProviders,
-        scanVerifierProvider:scanVerifierProviders[0] ?? null,scanVerifierConfigured:Boolean(scanVerifierProviders.length),
-        scanJobs:env.RESEARCH_SCAN_JOBS==='1',scanJobDailyLimit:bankAiScanJobDailyLimit(env)}});
+        scanVerifierProvider,scanVerifierConfigured:Boolean(scanVerifierProvider),...(scanModel && {scanModel}),
+        scanVerificationMode:bankAiVerificationMode(routes.scanProvider,scanVerifierProvider),
+        scanJobs:env.RESEARCH_SCAN_JOBS==='1',scanEngineVersion:scanJobEngineVersion,scanJobDailyLimit:bankAiScanJobDailyLimit(env)}});
     }
     if (request.method !== 'POST' || !['/api/research/bank-ai/search','/api/research/bank-ai/scan'].includes(path)) {
       return reply({error:'not-found'},404);
@@ -2869,13 +2963,23 @@ async function handleResearchBankAi(request,env,path,reply) {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     const pages = scanning ? bankAiScanPages(input) : [];
     const v3 = scanning && input.layout===3;
-    const verifier = v3 ? input.verifier ?? null : null;
     const target = v3 ? bankAiScanTarget(input,pages) : null;
     if (!scanning && (query.length < 4 || query.length > 300)) throw Error('invalid-request');
     provider = scanning ? routes.scanProvider : routes.searchProvider;
     if (scanning && provider === null) throw Error('bank-ai-disabled');
-    if (scanning && (input.provider ?? 'openai') !== provider) throw Error('bank-ai-provider-changed');
-    if (verifier!==null && !scanVerifierProviders.includes(verifier)) throw Error('bank-ai-verifier-changed');
+    if (scanning && (input.provider ?? (teamCrosscheck ? 'teamsoclo' : 'openai')) !== provider) throw Error('bank-ai-provider-changed');
+    let verifier = null;
+    if (v3) {
+      const mode = input.verificationMode;
+      const legacyCrosscheck = mode===undefined && teamCrosscheck && independentVerifiers.length===0;
+      if (![undefined,'independent',bankAiCrosscheck,'manual'].includes(mode)) throw Error('invalid-request');
+      if (input.verifier!==undefined) verifier = input.verifier;
+      else if (mode===bankAiCrosscheck || legacyCrosscheck) verifier = 'teamsoclo';
+      else if (mode==='independent') verifier = independentVerifiers[0] ?? null;
+      const allowed = verifier==='teamsoclo' ? teamCrosscheck && (mode===bankAiCrosscheck || legacyCrosscheck)
+        : mode!==bankAiCrosscheck && (verifier===null || (mode!=='manual' && independentVerifiers.includes(verifier)));
+      if (!allowed) throw Error('bank-ai-verifier-changed');
+    }
     if (!scanning) {
       if (input.provider !== undefined && input.provider !== provider) throw Error('bank-ai-search-provider-changed');
       if (!provider) throw Error('bank-ai-search-inactive');
@@ -2893,9 +2997,10 @@ async function handleResearchBankAi(request,env,path,reply) {
       : ['bank-ai-output-limit','bank-ai-truncated','bank-ai-malformed-json','bank-ai-response-size'].includes(reason) ? 'bank-ai-incomplete'
       : reason==='bank-ai-overloaded' ? 'bank-ai-provider' : reason;
     const known = Object.hasOwn(bankAiErrors,code);
-    const {upstreamStatus,requestId,network,endpoint} = error;
+    const {upstreamStatus,requestId,network,endpoint,diagnostics} = error;
     return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v8',
       ...(provider && {provider}),...(network && {network}),...(endpoint && {endpoint}),
+      ...(diagnostics && {details:diagnostics}),
       ...(upstreamStatus && {upstreamStatus}),...(requestId && {requestId})},known?bankAiErrors[code]:502);
   }
 }
@@ -3175,6 +3280,13 @@ function question(value) {
     ...(Object.hasOwn(d,'explanation') && {explanation:text(d.explanation,30000)}),
     ...(Object.hasOwn(d,'quick_solution') && {quick_solution:text(d.quick_solution,12000)}),
     ...(Object.hasOwn(d,'ai_verification_notes') && {ai_verification_notes:text(d.ai_verification_notes,6000)}),
+    ...(['teamsoclo_crosscheck','independent_provider'].includes(d.ai_verification_mode) &&
+      {ai_verification_mode:d.ai_verification_mode}),
+    ...(['same_model','different_model','independent_provider','same_provider_model_unknown','solver_provider_unknown','reference_answer'].includes(d.ai_verification_method) &&
+      {ai_verification_method:d.ai_verification_method}),
+    ...(['openai','teamsoclo','claude','grok'].includes(d.ai_verifier_provider) && {ai_verifier_provider:d.ai_verifier_provider}),
+    ...(typeof d.ai_verifier_model==='string' && /^[a-z0-9][a-z0-9._:-]{0,79}$/iu.test(d.ai_verifier_model) &&
+      {ai_verifier_model:d.ai_verifier_model}),
     ...(solving_status && {solving_status}),
     reference_solution:text(d.reference_solution,30000),
     ...fields(d, taxonomy), difficulty:pick(d.difficulty, levels), tags:list(d.tags, x => text(x, 60)),
@@ -3543,6 +3655,10 @@ const bankSolveIdPattern = /^(?!__.*__$)[A-Za-z0-9_-]{1,100}$/u;
 const bankSolveAssetPattern = /^[a-f0-9]{64}$/u;
 const bankSolveChoices = ['A','B','C','D'];
 const bankSolveOptions = ['detailed','verify','classify','difficulty'];
+const bankSolveCrosscheck = 'teamsoclo_crosscheck';
+const bankSolveIndependent = 'independent_provider';
+const bankSolveExternalVerifiers = ['claude','grok'];
+const bankSolveProviders = ['openai','teamsoclo',...bankSolveExternalVerifiers];
 const bankSolveTypes = ['choice','multi_choice','true_false','fill'];
 const bankSolveLevels = ['easy','medium','hard',''];
 const bankSolveImageTypes = ['image/png','image/jpeg','image/webp'];
@@ -3561,7 +3677,10 @@ const bankSolveReadAll = async (tx,...paths)=>(await tx.getAll(...paths)).map(do
 const bankSolveStamp = now=>new Date(now).toISOString();
 const bankSolveSafeId = value=>typeof value==='string' && bankSolveIdPattern.test(value);
 const bankSolveAIAnswer = row=>['AI_SOLVER','AI_VERIFIED'].includes(row.answer_source);
-const bankSolveOptionsFor = input=>Object.fromEntries(bankSolveOptions.map(key=>[key,input?.[key]===true]));
+const bankSolveOptionsFor = input=>({
+  detailed:input?.detailed===true,verify:input?.verify===true,
+  classify:input?.classify===true,difficulty:input?.difficulty===true,
+});
 const bankSolvePending = status=>status==='solving' || status==='verifying';
 function bankSolveFail(code) { throw Error(code); }
 
@@ -3574,11 +3693,14 @@ function bankSolveCommand(input) {
   if (action==='status') return {action,examId,questionId,operationId};
   if (authorized!==true || !Number.isSafeInteger(expectedVersion) || expectedVersion<1 ||
       (input.options!==undefined && (!bankSolveRecord(input.options) ||
-        Object.entries(input.options).some(([key,value])=>!bankSolveOptions.includes(key) || typeof value!=='boolean'))) ||
-      [solverProvider,verifierProvider].some(value=>value!==undefined && !['openai','teamsoclo','claude','grok'].includes(value))) {
+        Object.entries(input.options).some(([key,value])=>key==='verificationMode'
+          ? ![bankSolveCrosscheck,bankSolveIndependent].includes(value)
+          : !bankSolveOptions.includes(key) || typeof value!=='boolean'))) ||
+      [solverProvider,verifierProvider].some(value=>value!==undefined && !bankSolveProviders.includes(value))) {
     bankSolveFail('invalid-request');
   }
-  const options = bankSolveOptionsFor(input.options);
+  const options = {...bankSolveOptionsFor(input.options),
+    ...(input.options?.verificationMode && {verificationMode:String(input.options.verificationMode)})};
   if (action==='verify') options.verify = true;
   if (action==='regenerate') options.detailed = true;
   return {action,examId,questionId,operationId,expectedVersion,options,solverProvider:solverProvider ?? null,
@@ -3590,19 +3712,45 @@ function bankSolveCallLimit(env) {
   return Number.isSafeInteger(value) && value>=1 && value<=500 ? value : 120;
 }
 
-async function bankSolveConnections(settings,env) {
-  const routes = aiResearchRoutes(settings,env);
-  const solverId = routes.tutorConfigured ? routes.tutorProvider : routes.phase2Configured ? routes.phase2Provider : null;
-  const verifierId = ['claude','grok'].find(provider=>provider!==solverId &&
-    (provider==='claude' ? routes.claudeConfigured : Boolean(settings?.keys?.grok)));
-  const credential = provider=>provider ? aiResearchCredential(env,provider,settings,{preferSaved:true}).catch(()=>null) : null;
-  const [solver,verifier] = await Promise.all([credential(solverId),credential(verifierId)]);
-  return {solver,verifier,dailyCallLimit:bankSolveCallLimit(env)};
+function bankSolveRoutedSolver(routes) {
+  if (routes.tutorConfigured) return routes.tutorProvider;
+  if (routes.phase2Configured) return routes.phase2Provider;
+  return routes.scanConfigured && routes.scanProvider==='teamsoclo' ? routes.scanProvider : null;
 }
 
-function bankSolveCapabilities({solver,verifier,dailyCallLimit}) {
-  return {solverConfigured:Boolean(solver),solverProvider:solver?.provider ?? null,
-    verifierConfigured:Boolean(verifier),verifierProvider:verifier?.provider ?? null,
+function bankSolveRoutedVerifiers(routes,settings,solver) {
+  return bankSolveExternalVerifiers.filter(provider=>provider!==solver &&
+    (provider==='claude' ? routes.claudeConfigured : Boolean(settings?.keys?.grok)));
+}
+
+async function bankSolveConnections(settings,env) {
+  const routes = aiResearchRoutes(settings,env);
+  const solverId = bankSolveRoutedSolver(routes);
+  const verifierIds = bankSolveRoutedVerifiers(routes,settings,solverId);
+  const credential = provider=>provider ? aiResearchCredential(env,provider,settings,{preferSaved:true}).catch(()=>null) : null;
+  const [solver,...external] = await Promise.all([credential(solverId),...verifierIds.map(credential)]);
+  const verifiers = external.filter(Boolean);
+  if (solver?.provider==='teamsoclo') verifiers.push(solver);
+  return {solver,verifier:verifiers[0] ?? null,verifiers,dailyCallLimit:bankSolveCallLimit(env)};
+}
+
+function bankSolveVerificationMode(provider) {
+  return provider==='teamsoclo' ? bankSolveCrosscheck : bankSolveIndependent;
+}
+
+function bankSolveVerificationMethod(solver,verifier) {
+  if (!solver?.provider) return 'solver_provider_unknown';
+  if (solver.provider!==verifier.provider) return bankSolveIndependent;
+  if (!solver.model || !verifier.model) return 'same_provider_model_unknown';
+  return solver.model===verifier.model ? 'same_model' : 'different_model';
+}
+
+function bankSolveCapabilities({solver,verifier,verifiers,dailyCallLimit}) {
+  const verifierOptions = (verifiers ?? (verifier ? [verifier] : [])).map(({provider,model})=>
+    ({provider,model,verificationMode:bankSolveVerificationMode(provider)}));
+  return {solverConfigured:Boolean(solver),solverProvider:solver?.provider ?? null,solverModel:solver?.model ?? null,
+    verifierConfigured:Boolean(verifier),verifierProvider:verifier?.provider ?? null,verifierModel:verifier?.model ?? null,
+    verificationMode:verifier ? bankSolveVerificationMode(verifier.provider) : null,verifierOptions,
     dailyCallLimit,maxConcurrent:bankSolveMaxConcurrent};
 }
 
@@ -3832,7 +3980,7 @@ function bankSolveSystem(role,options) {
     'Nếu giải được, trả status solved và answer đúng định dạng: một chữ A–D cho choice, các chữ A–D liền nhau theo thứ tự cho multi_choice, ' +
     'chuỗi bốn ký tự T/F theo thứ tự a–d cho true_false, kết quả điền chuẩn cho fill. Chỉ trả một JSON. ' +
     'Viết bằng tiếng Việt. Dùng LaTeX trong cặp \\( … \\) hoặc \\[ … \\] cho mọi công thức. Không chèn HTML hoặc Markdown. ';
-  if (role==='verifier') return base + 'Bạn là người kiểm chứng độc lập. Tự giải từ đề gốc và lập kết luận của riêng bạn. ' +
+  if (role==='verifier') return base + 'Tự giải lại từ đề gốc và lập kết luận của riêng bạn. ' +
     'Không có đáp án dự kiến để làm căn cứ. Trả đúng ba trường {"status":"","answer":"","notes":""}.';
   return base + 'Bạn là người giải đề. Phân tích dữ kiện và trả đúng các trường ' +
     '{"status":"","answer":"","explanation":"","quick_solution":"","subject":"","topic":"","difficulty":"","notes":""}. ' +
@@ -3870,8 +4018,9 @@ async function bankSolveProvider(connection,packet,options={}) {
 
 function bankSolveProviderOutput(provider,data) {
   if (provider==='claude') return Array.isArray(data?.content) ? data.content.find(block=>block?.type==='text')?.text : undefined;
-  if (provider==='teamsoclo') return data?.output_text ?? (Array.isArray(data?.output) ? data.output
-    .flatMap(item=>item?.content ?? []).find(item=>item?.type==='output_text')?.text : undefined);
+  if (provider==='teamsoclo') return (typeof data?.output_text==='string' && data.output_text) ||
+    (Array.isArray(data?.output) ? data.output.flatMap(item=>item?.content ?? [])
+      .filter(item=>item?.type==='output_text' && typeof item.text==='string').map(item=>item.text).join('') : undefined);
   return data?.choices?.[0]?.message?.content;
 }
 
@@ -3953,21 +4102,26 @@ function bankScanSolvePacket(row,group,pages) {
 async function bankScanSolveConnection(env,stage,input,settings) {
   const routes = aiResearchRoutes(settings,env);
   const options = input.options || {};
-  const solver = options.solverProvider ?? (routes.tutorConfigured ? routes.tutorProvider :
-    routes.phase2Configured ? routes.phase2Provider : routes.scanConfigured ? routes.scanProvider : null);
+  const solver = options.solverProvider ?? bankSolveRoutedSolver(routes) ?? (routes.scanConfigured ? routes.scanProvider : null);
   const originalSolver = input.solution?.provider ?? solver;
-  const verifier = options.solverVerifierProvider ?? options.verifierProvider ?? ['claude','grok'].find(provider=>provider!==originalSolver &&
-    (provider==='claude' ? routes.claudeConfigured : Boolean(settings?.keys?.grok)));
+  const crosscheck = options.verificationMode===bankSolveCrosscheck;
+  const verifier = options.solverVerifierProvider ?? options.verifierProvider ??
+    (crosscheck ? 'teamsoclo' : bankSolveRoutedVerifiers(routes,settings,originalSolver)[0]);
   const provider = stage==='answer_verify' ? verifier : solver;
-  if (!['openai','teamsoclo','claude','grok'].includes(provider) ||
-      (stage==='answer_verify' && (provider===originalSolver || !['claude','grok'].includes(provider)))) {
+  const canVerify = crosscheck ? provider==='teamsoclo' :
+    bankSolveExternalVerifiers.includes(provider) && provider!==originalSolver;
+  if (!bankSolveProviders.includes(provider) || (stage==='answer_verify' && !canVerify)) {
     throw bankScanSolveError('bank-ai-disabled');
   }
   let connection;
   try { connection = await aiResearchCredential(env,provider,settings,{preferSaved:true}); }
   catch { throw bankScanSolveError('ai-config-key'); }
   if (!connection) throw bankScanSolveError('bank-ai-disabled');
-  return connection;
+  const verification = stage==='answer_verify' ? {
+    verificationMode:bankSolveVerificationMode(connection.provider),
+    verificationMethod:bankSolveVerificationMethod(input.solution,connection),
+  } : {};
+  return {connection,verification};
 }
 
 /** @param {{fetcher?:typeof fetch,signal?:AbortSignal,reserve?:typeof bankAiReserve,scope?:any,budget?:import('./research-bank-ai.mjs').BankAiDiagnostics}} [options] */
@@ -3986,7 +4140,6 @@ async function bankScanSolveRequest(env,connection,packet,stage,maxTokens,option
     Object.assign(diagnostics,await reserve(env,{durable:true}));
     const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,fetcher,
       {diagnostics,signal,clientSignal:false});
-    if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
     bankAiRequireComplete(response,result,diagnostics);
     const output = bankSolveProviderOutput(provider,result);
     bankAiParseOutput(output);
@@ -3996,7 +4149,7 @@ async function bankScanSolveRequest(env,connection,packet,stage,maxTokens,option
   }
 }
 
-/** Run one paid stage from an independently checked V3 scan checkpoint. */
+/** Run one paid stage from a source-verified V3 scan checkpoint. */
 /** @param {{readConfig?:typeof readDocument,fetcher?:typeof fetch,signal?:AbortSignal,reserve?:typeof bankAiReserve}} [dependencies] */
 async function runBankScanSolveStage(env,input,dependencies={}) {
   const {readConfig=readDocument,fetcher,signal=input.signal,reserve} = dependencies;
@@ -4010,7 +4163,7 @@ async function runBankScanSolveStage(env,input,dependencies={}) {
   if (stage==='solve') options.classify = options.difficulty = false;
   const packet = bankScanSolvePacket(row,group,pages);
   const settings = await readConfig(env,aiConfigPath);
-  const connection = await bankScanSolveConnection(env,stage,input,settings);
+  const {connection,verification} = await bankScanSolveConnection(env,stage,input,settings);
   packet.system = bankSolveSystem(role,options) + ' Với ảnh, chỉ đọc các vùng region của câu và dữ kiện chung. ' +
     'Tọa độ là số từ 0 đến 1 theo toàn trang, tính từ góc trên trái. Bỏ qua đáp án và lời giải in trên ảnh.';
   packet.question = row.question_number;
@@ -4024,7 +4177,7 @@ async function runBankScanSolveStage(env,input,dependencies={}) {
       result.subject = result.topic = result.difficulty = '';
       if (!options.detailed) result.explanation = '';
     }
-    return {result:{...result,provider:connection.provider},usage,diagnostics};
+    return {result:{...result,provider:connection.provider,model:connection.model,...verification},usage,diagnostics};
   } catch { throw bankScanSolveError('bank-ai-response-format',{usage,diagnostics}); }
 }
 
@@ -4103,15 +4256,19 @@ async function bankSolveClaim(db,refs,uid,command,connections,clock) {
         (command.options.verify && command.verifierProvider && command.verifierProvider!==verifier?.provider)) {
       bankSolveFail('bank-solve-provider-changed');
     }
-    if (command.options.verify && (!verifier || verifier.provider===solver?.provider)) bankSolveFail('bank-solve-verifier');
+    const crosscheck = command.options.verificationMode===bankSolveCrosscheck;
+    const canVerify = crosscheck ? solver?.provider==='teamsoclo' && verifier?.provider==='teamsoclo' :
+      bankSolveExternalVerifiers.includes(verifier?.provider) && verifier.provider!==solver?.provider;
+    if (command.options.verify && !canVerify) bankSolveFail('bank-solve-verifier');
     const source = await bankSolvePacket(tx,refs,row,group);
     const contentHash = await bankSolveHash(source.content);
     const reference = bankSolveAnswerReference(row);
-    // For a recheck, an existing official/manual answer is a benchmark. A saved AI result
-    // can be used only against the unchanged source and a different provider.
+    // An official/manual answer is a local benchmark. Reuse a saved AI result
+    // only for unchanged source and the selected provider relationship.
     const referenceOnly = command.action==='verify' && Boolean(reference);
     const prior = command.action==='verify' && !referenceOnly && state?.contentHash===contentHash &&
-      state.proposal?.answer===row.ai_answer && state.provider && state.provider!==verifier?.provider ? state.proposal : null;
+      state.proposal?.answer===row.ai_answer && state.provider &&
+      (crosscheck ? state.provider===verifier?.provider : state.provider!==verifier?.provider) ? state.proposal : null;
     if (!solver && !referenceOnly && !prior) bankSolveFail('bank-solve-provider');
     const contract = JSON.stringify([bankSolvePromptVersion,contentHash,solver?.provider ?? null,solver?.model ?? null,
       command.options.verify ? [verifier.provider,verifier.model] : null,command.options]);
@@ -4229,20 +4386,28 @@ async function bankSolveEvaluate(db,refs,uid,command,context,connections,provide
   return {status:finalAgrees ? 'verified' : 'disputed',proposal,verdict};
 }
 
-function bankSolveNote(status,outcome) {
+function bankSolveNote(status,outcome,verificationMethod) {
+  const verification = {
+    same_model:'Kiểm tra chéo bằng hai lượt GPT TeamSoclo với cùng model.',
+    different_model:'Kiểm tra chéo bằng hai model GPT TeamSoclo.',
+    same_provider_model_unknown:'Kiểm tra chéo bằng hai lượt GPT TeamSoclo.',
+    solver_provider_unknown:'Đã có thêm một lượt giải để đối chiếu đáp án.',
+    reference_answer:'Kết quả lượt giải trùng với đáp án đối chiếu.',
+  }[verificationMethod];
   const lines = {
     solved:'AI đã đưa ra đáp án đề xuất.',
-    verified:'Kết quả trùng với kết quả giải độc lập.',
+    verified:verification || 'Kết quả trùng với kết quả giải của nhà cung cấp độc lập.',
     disputed:'Các đáp án chưa thống nhất. Cần kiểm duyệt.',
     needs_review:'Cần đối chiếu nội dung và ký hiệu trong đề gốc.',
     failed:'Lượt xử lý AI bị gián đoạn hoặc thất bại. Có thể thử lại.',
   };
-  return [lines[status],outcome.proposal?.notes,outcome.verdict?.notes,
+  return [lines[status],status!=='verified' && verificationMethod!=='reference_answer' && verification,
+    outcome.proposal?.notes,outcome.verdict?.notes,
     outcome.status==='disputed' && outcome.verdict?.answer && 'Kết quả đối chiếu: '+outcome.verdict.answer,
     outcome.retryBudget && 'Đã hết lượt AI dành cho lần đối chiếu lại.'].filter(Boolean).join('\n').slice(0,6000);
 }
 
-function bankSolveApply(row,context,command,outcome,uid,now) {
+function bankSolveApply(row,context,command,outcome,uid,now,verification) {
   let {status} = outcome;
   const {proposal,verdict} = outcome;
   const {reference,type} = context;
@@ -4252,9 +4417,21 @@ function bankSolveApply(row,context,command,outcome,uid,now) {
     bankSolveMatches(row.correct_answer,answer,type);
   if (preserveVerified) status = 'verified';
   const next = {...row,solving_status:status,updated_at:bankSolveStamp(now),updated_by:uid,version:row.version+1};
-  const aiNotes = bankSolveNote(status,outcome);
+  const aiNotes = bankSolveNote(status,outcome,verification?.verificationMethod ??
+    (preserveVerified ? row.ai_verification_method : null));
   next.ai_verification_notes = aiNotes;
   if (!row.verification_notes || row.verification_notes===row.ai_verification_notes) next.verification_notes = aiNotes;
+  if (verification) {
+    next.ai_verification_mode = verification.verificationMode;
+    next.ai_verification_method = verification.verificationMethod;
+    next.ai_verifier_provider = verification.verifierProvider;
+    next.ai_verifier_model = verification.verifierModel;
+  } else if (!preserveVerified) {
+    delete next.ai_verification_mode;
+    delete next.ai_verification_method;
+    delete next.ai_verifier_provider;
+    delete next.ai_verifier_model;
+  }
   if (answer) next.ai_answer = answer;
   if (reference?.official) {
     next.official_answer = reference.answer;
@@ -4328,20 +4505,27 @@ async function bankSolveFinish(db,refs,uid,command,context,connections,clock,out
       response = bankSolveResponse(command,scope?.row.version ?? command.expectedVersion,'failed',{error:'bank-solve-version'});
     } else {
       const {row} = scope;
-      const next = bankSolveApply(row,context,command,outcome,uid,now);
+      const prior = context.prior && context.prior===outcome.proposal;
+      const solver = prior ? context.state : connections.solver;
+      const verifier = connections.verifier;
+      const verification = outcome.verdict ? {
+        verificationMode:bankSolveVerificationMode(verifier.provider),
+        verificationMethod:context.referenceOnly ? 'reference_answer' : bankSolveVerificationMethod(solver,verifier),
+        verifierProvider:verifier.provider,verifierModel:verifier.model,
+      } : null;
+      const next = bankSolveApply(row,context,command,outcome,uid,now,verification);
       await bankSolveIndices(tx,refs,row,next);
       tx.set(refs.version(row.version),{...row,saved_at:bankSolveStamp(now),replaced_by:uid});
       tx.set(refs.question,next);
       if (outcome.proposal?.answer && !context.referenceOnly) {
-        const provider = context.prior===outcome.proposal ? context.state?.provider : connections.solver?.provider;
-        if (provider) tx.set(refs.state,{contentHash:context.contentHash,provider,proposal:outcome.proposal,
-          updated_at:bankSolveStamp(now)});
+        if (solver?.provider) tx.set(refs.state,{contentHash:context.contentHash,provider:solver.provider,
+          ...(solver.model && {model:solver.model}),proposal:outcome.proposal,updated_at:bankSolveStamp(now)});
       }
       if (command.action==='solve' && !context.cached && ['solved','verified'].includes(outcome.status)) {
         tx.set(context.cachePath,{outcome,created_at:bankSolveStamp(now)});
       }
       response = bankSolveResponse(command,next.version,next.solving_status,{...(outcome.cached && {cached:true}),
-        ...(outcome.error && {error:outcome.error})});
+        ...(outcome.error && {error:outcome.error}),...verification});
     }
     tx.set(refs.operation,{...receipt,response,outputs:{},inFlight:'',updated_at:bankSolveStamp(now)});
     tx.set(refs.active,{leases:leases.filter(item=>item!==lease)});
@@ -4357,6 +4541,12 @@ async function transactBankSolve(db,uid,input,connections,options={}) {
   const command = bankSolveCommand(input);
   if (!uid) bankSolveFail('unauthenticated');
   if (command.action==='capabilities') return bankSolveCapabilities(connections);
+  if (command.options?.verify) {
+    const {verifier,verifiers=verifier ? [verifier] : []} = connections;
+    const selected = verifiers.find(({provider})=>(!command.verifierProvider || command.verifierProvider===provider) &&
+      (!command.options.verificationMode || command.options.verificationMode===bankSolveVerificationMode(provider)));
+    connections = {...connections,verifier:selected};
+  }
   const doc = (bucket,id)=>db.doc(bankSolvePath+bucket+'/'+id);
   const operation = await bankSolveHash(JSON.stringify([uid,command.examId,command.questionId,command.operationId]));
   const refs = {exam:doc('exam_sets',command.examId),question:doc('questions',command.questionId),group:id=>doc('question_groups',id),
@@ -4379,12 +4569,12 @@ async function transactBankSolve(db,uid,input,connections,options={}) {
 }
 
 async function handleBankSolver(request,env,reply) {
-  if (request.method!=='POST') return reply({ok:false,error:'method-not-allowed'},405);
+  if (!['GET','POST'].includes(request.method)) return reply({ok:false,error:'method-not-allowed'},405);
   try {
     const uid = await verifiedUid(request,env);
     const account = await readDocument(env,'users/'+uid);
     if (!account || account.status==='banned' || (uid!==OWNER_UID && account.role!=='admin')) bankSolveFail('admin-required');
-    const input = await researchBody(request,4096);
+    const input = request.method==='GET' ? {action:'capabilities'} : await researchBody(request,4096);
     const command = bankSolveCommand(input);
     const read = path=>readDocument(env,path);
     const connections = command.action==='status' ? {} : await bankSolveConnections(await read(aiConfigPath),env);
@@ -5033,6 +5223,7 @@ async function handleBankPurge(request, env, reply) {
 const scanJobRoot = 'research/phase1/scanJobs';
 const scanJobIdle = Number.MAX_SAFE_INTEGER;
 const scanJobSchemaVersion = 2;
+const scanJobEngineVersion = 3;
 const scanJobBodyLimit = 600000;
 const scanJobLegacyLeaseMs = 240000;
 const scanJobKey = /^(?!__.*__$)[A-Za-z0-9_-]{1,100}$/u;
@@ -5042,6 +5233,9 @@ const scanJobDocuments = new Set(['application/pdf','application/vnd.openxmlform
 const scanJobTerminal = new Set(['done','review','failed']);
 const scanJobRepairStages = new Set(['extract','verify','questions','retry-questions','audit']);
 const scanJobQuestionStages = new Set(['solve','answer_verify','classify']);
+const scanJobProviderNames = ['openai','teamsoclo','claude','grok'];
+const scanJobStageNames = ['extract','verify','solve','answer_verify','classify'];
+const scanJobCrosscheck = 'teamsoclo_crosscheck';
 const scanJobStatuses = {unauthenticated:401,'admin-required':403,'invalid-request':400,
   'request-too-large':413,'scan-job-not-found':404,'scan-job-disabled':503,'scan-job-input':409,
   'scan-job-state':409,'scan-job-budget':409,'configuration-error':503,'database-error':503,
@@ -5063,7 +5257,9 @@ const scanJobPaths = (db,id) => ({job:db.doc(scanJobRoot+'/'+id),
 const scanJobGet = async (tx,path) => (await tx.get(path)).data() || null;
 
 function scanJobLog(job, entry) {
-  job.logs = [...(job.logs || []),{...entry,at:new Date().toISOString()}].slice(-40);
+  const log = {...entry,at:new Date().toISOString()};
+  if (log.diagnostics) log.diagnostics = scanJobDiagnostics(log.diagnostics);
+  job.logs = [...(job.logs || []),log].slice(-40);
   if (entry.code) job.lastError = entry.code;
 }
 
@@ -5074,7 +5270,79 @@ const scanJobLegacyTask = (job,task) => (job.schemaVersion || 1)<scanJobSchemaVe
 const scanJobLeaseEnd = job => job.leaseExpires || (job.leaseStarted ? job.leaseStarted+scanJobLegacyLeaseMs : 0);
 const scanJobTime = time => time>0 && time<scanJobIdle ? new Date(time).toISOString() : null;
 const scanJobStageName = task => task?.stage==='questions' ? task.nextQuestionStage || 'questions' : task?.stage;
+const scanJobWaitingForSource = task => scanJobStageName(task)==='waiting_source';
 const scanJobRetryable = job => ['review','paused','queued'].includes(job.status);
+const scanJobLiveLease = (job,now) => job.lease && (!scanJobLeaseEnd(job) || scanJobLeaseEnd(job)>now);
+const scanJobCanReconfigure = (job,now) => (scanJobRetryable(job) || job.status==='running') && !scanJobLiveLease(job,now) &&
+  job.options?.verificationMode!==scanJobCrosscheck;
+
+const scanJobModel = value => typeof value==='string' && /^(?:gpt|claude|grok)-[a-z0-9.-]{1,76}$/iu.test(value) ? value : null;
+const scanJobErrorCode = value => typeof value==='string' && /^(?:bank-(?:ai|solve)|scan-job|ai-config|configuration|service-auth|database)-[a-z0-9-]{1,70}$/u.test(value) ? value : '';
+const scanJobDiagnosticsTag = value => typeof value==='string' && /^[A-Za-z0-9_.\[\]-]{1,100}$/u.test(value) &&
+  !/^(?:sk|bearer|key|token)[_-]/iu.test(value) ? value : '';
+
+function scanJobDiagnostics(value) {
+  const diagnostics = {};
+  for (const key of ['httpStatus','upstreamStatus','durationMs','attempt','batchSize','imageCount','imageBytes','inputTokens',
+    'outputTokens','reasoningTokens','totalTokens','maxOutputTokens','estimatedTokenCeiling','dailyCalls','dailyLimit']) {
+    if (scanJobInt(value[key],0,Number.MAX_SAFE_INTEGER)) diagnostics[key] = value[key];
+  }
+  for (const key of ['upstreamErrorCode','upstreamErrorType','upstreamErrorParam','requestId','responseId','responseStatus',
+    'incompleteReason','stage','regionMode','endpoint','network','failureScope']) {
+    const tag = scanJobDiagnosticsTag(value[key]);
+    if (tag) diagnostics[key] = tag;
+  }
+  if ([
+    'Provider rejected the model, connection, or request settings.',
+    'Provider rejected the input for this request.',
+    'Provider rejected this request. The error did not identify a configuration or input issue.',
+    'Provider returned an error for this request.',
+  ].includes(value.safeErrorMessage)) diagnostics.safeErrorMessage = value.safeErrorMessage;
+  const provider = scanJobProvider(value.provider,scanJobProviderNames), model = scanJobModel(value.model);
+  if (provider) diagnostics.provider = provider;
+  if (model) diagnostics.model = model;
+  return diagnostics;
+}
+
+function scanJobProvenance(job,logs) {
+  const provenance = {};
+  for (const stage of scanJobStageNames) {
+    const observed = job.stageProviders?.[stage] || logs.findLast(entry=>entry.diagnostics?.provider &&
+      (entry.stage===stage || (stage==='extract' && ['layout','shared','answer_key'].includes(entry.stage))))?.diagnostics;
+    const provider = scanJobProvider(observed?.provider,scanJobProviderNames);
+    if (provider) provenance[stage] = {provider,model:scanJobModel(observed.model)};
+  }
+  return provenance;
+}
+
+function scanJobPublicLogs(logs,unresolved,pausedCode) {
+  const shownErrors = new Set();
+  return [...logs].reverse().sort((left,right)=>String(right.at || '').localeCompare(String(left.at || ''))).map(entry=>{
+    const code = scanJobErrorCode(entry.code);
+    const task = unresolved.get(entry.page);
+    const current = Boolean(code && !shownErrors.has(entry.page) &&
+      ((task && (task.lastError===undefined || task.lastError===code)) || (code===pausedCode && entry.page==null)));
+    if (current) shownErrors.add(entry.page);
+    const log = {current};
+    if (code) log.code = code;
+    if (scanJobInt(entry.page,1,10000)) log.page = entry.page;
+    if (scanJobInt(entry.attempt,1,5000)) log.attempt = entry.attempt;
+    if (typeof entry.question==='string' && /^[\p{L}\p{N} ._()-]{1,40}$/u.test(entry.question)) log.question = entry.question;
+    if (scanJobDiagnosticsTag(entry.stage)) log.stage = entry.stage;
+    if (typeof entry.at==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(entry.at)) log.at = entry.at;
+    if (['request','configuration_change','resume'].includes(entry.event)) log.event = entry.event;
+    if (entry.diagnostics && typeof entry.diagnostics==='object') log.diagnostics = scanJobDiagnostics(entry.diagnostics);
+    if (scanJobDiagnosticsTag(entry.incompleteReason)) log.incompleteReason = entry.incompleteReason;
+    if (entry.event==='configuration_change') {
+      log.from = scanJobVerificationConfig(entry.from);
+      log.to = scanJobVerificationConfig(entry.to);
+    }
+    return log;
+  });
+}
+
+const scanJobProgress = (completed,total,waiting=false) => ({completed,total,
+  percent:total ? Math.min(waiting ? 99 : 100,Math.floor(completed/total*100)) : 0});
 
 function scanJobRepairStage(job,task) {
   if (!task.uploaded || !['review','failed'].includes(task.stage)) return null;
@@ -5104,8 +5372,8 @@ function scanJobEstimatedCalls(job,work) {
 
 function scanJobSummary(job, now = Date.now(), legacyTargets = new Map()) {
   const work = job.tasks || [];
-  const leaseEnd = scanJobLeaseEnd(job);
-  const current = job.lease && (!leaseEnd || leaseEnd>now)
+  const options = job.options || {};
+  const current = scanJobLiveLease(job,now)
     ? work.find(task=>task.page===job.activePage && !scanJobTerminal.has(task.stage)) : null;
   const pages = {pending:0,active:0,retry:0,done:0,review:0,failed:0};
   const retries = [];
@@ -5115,7 +5383,7 @@ function scanJobSummary(job, now = Date.now(), legacyTargets = new Map()) {
     let state = 'pending';
     if (scanJobTerminal.has(task.stage)) state = task.stage;
     else if (task===current) state = 'active';
-    else if (task.repairRequested || task.retryReason || task.attempts>0 || task.due>now) {
+    else if (task.repairRequested || task.retryReason || task.attempts>0 || (task.due>now && !scanJobWaitingForSource(task))) {
       state = 'retry';
       retries.push(task);
     }
@@ -5128,57 +5396,101 @@ function scanJobSummary(job, now = Date.now(), legacyTargets = new Map()) {
   retries.sort((left,right)=>(left.due || scanJobIdle)-(right.due || scanJobIdle));
   const retry = retries[0];
   const logs = job.logs || [];
-  const lastError = logs.findLast(entry=>{
+  const lastError = scanJobErrorCode(logs.findLast(entry=>{
     const task = unresolved.get(entry.page);
     return task && entry.code && (task.lastError===entry.code || (scanJobLegacyTask(job,task) && task.lastError===undefined));
-  })?.code || [...unresolved.values()].find(task=>task.lastError)?.lastError || '';
+  })?.code || [...unresolved.values()].find(task=>task.lastError)?.lastError);
+  const pausedCode = job.status==='paused' ? scanJobErrorCode(job.lastError) : '';
+  const pauseReason = job.status==='paused' ? scanJobErrorCode(job.pauseReason) || pausedCode : '';
   const canRetry = scanJobRetryable(job) && (legacyTargets.size>0 || work.some(task=>scanJobRepairStage(job,task)));
   const count = key=>work.reduce((total,task)=>total+(task[key] || 0),0);
   const activeStage = current ? job.activeStage || scanJobStageName(current) : null;
   const activeProvider = current ? job.activeProvider ??
-    (activeStage==='extract' ? job.options?.provider : activeStage==='verify' ? job.options?.verifier :
-      ['solve','classify'].includes(activeStage) ? job.options?.solverProvider :
-        activeStage==='answer_verify' ? job.options?.solverVerifierProvider : null) : null;
+    (['extract','layout','shared','answer_key'].includes(activeStage) ? options.provider : activeStage==='verify' ? options.verifier :
+      ['solve','classify'].includes(activeStage) ? options.solverProvider :
+        activeStage==='answer_verify' ? options.solverVerifierProvider : null) : null;
+  const stageProviders = scanJobProvenance(job,logs);
+  const extracted = count('extracted');
+  const sourceVerified = work.reduce((total,task)=>total+(task.sourceVerified ??
+    (task.stage==='done' ? task.extracted || 0 : 0)),0);
+  const solved = count('solved');
   const answerVerified = count('verified');
+  const classify = options.classify || options.difficulty;
+  const classified = work.reduce((total,task)=>total+(task.classified ??
+    (classify && task.stage==='done' ? task.extracted || 0 : 0)),0);
+  const needed = stage=>work.some(task=>[scanJobStageName(task),task.resumeStage].includes(stage));
+  const waiting = extractedPages<work.length;
+  const progress = {
+    extract:scanJobProgress(extractedPages,work.length),
+    verify:scanJobProgress(sourceVerified,extracted,waiting || needed('verify')),
+    solve:options.solve ? scanJobProgress(solved,extracted,waiting || needed('solve')) : null,
+    answer_verify:options.solve && options.verify ? scanJobProgress(answerVerified,extracted,waiting || needed('answer_verify')) : null,
+    classify:classify ? scanJobProgress(classified,extracted,waiting || needed('classify')) : null,
+    overall:scanJobProgress(pages.done,work.length),
+  };
+  const verificationMode = options.verificationMode===scanJobCrosscheck ? scanJobCrosscheck : 'independent';
+  const waitingForSource = job.status==='queued' && work.some(scanJobWaitingForSource) &&
+    work.every(task=>scanJobTerminal.has(task.stage) || scanJobWaitingForSource(task));
   return {id:job.id,documentId:job.documentId,examId:job.examId,name:job.name,title:job.title,
-    schemaVersion:job.schemaVersion || 1,engineVersion:scanJobSchemaVersion,
-    start:job.start,end:job.end,status:job.status,options:{...job.options,maxCalls:job.maxCalls,maxTokens:job.maxTokens},
+    schemaVersion:job.schemaVersion || 1,engineVersion:scanJobEngineVersion,
+    start:job.start,end:job.end,status:job.status,options:{...options,verificationMode,maxCalls:job.maxCalls,maxTokens:job.maxTokens},
     maxCalls:job.maxCalls,maxTokens:job.maxTokens,missingPages:work.filter(task=>!task.uploaded).map(task=>task.page),
     total_pages:work.length,completed_pages:pages.done,pending_pages:pages.pending,retry_pages:pages.retry,
     active_pages:pages.active,review_pages:pages.review,failed_pages:pages.failed,
     active_page:current?.page ?? null,active_stage:activeStage,active_question:current ? job.activeQuestion || null : null,
-    active_provider:activeProvider ?? null,active_since:current ? scanJobTime(job.leaseStarted) : null,
+    active_provider:scanJobProvider(activeProvider,scanJobProviderNames),active_since:current ? scanJobTime(job.leaseStarted) : null,
+    active_model:current ? scanJobModel(job.activeModel) : null,
     active_attempt:current ? job.activeAttempt || (current.attempts || 0)+1 : null,
-    next_retry_at:scanJobTime(Math.max(retry?.due || 0,job.dailyRetryAt || 0)),retry_reason:retry?.retryReason || retry?.lastError ||
+    next_retry_at:scanJobTime(Math.max(retry?.due || 0,job.dailyRetryAt || 0)),retry_reason:scanJobErrorCode(retry?.retryReason || retry?.lastError ||
       (retry && !retry.repairRequested && scanJobLegacyTask(job,retry) ?
-        logs.findLast(entry=>entry.code && entry.page===retry.page)?.code : '') || '',
+        logs.findLast(entry=>entry.code && entry.page===retry.page)?.code : '')),
     can_retry:canRetry,retry_requires_budget:canRetry && scanJobBudgetExhausted(job),
-    extracted_pages:extractedPages,extraction_percent:work.length ? Math.floor(extractedPages/work.length*100) : 0,
-    extracted_questions:count('extracted'),source_verified_questions:work.reduce((total,task)=>
-      total+(task.sourceVerified ?? (task.stage==='done' ? task.extracted || 0 : 0)),0),solved_questions:count('solved'),
-    answer_verified_questions:answerVerified,verified_questions:answerVerified,
-    current_stage:job.status==='uploading' ? 'render' : activeStage || (job.status==='completed' ? 'done' : job.status),
+    can_reconfigure_verification:scanJobCanReconfigure(job,now),verification_mode:verificationMode,
+    stageProviders,stage_progress:progress,pause_reason:pauseReason,
+    extracted_pages:extractedPages,extraction_percent:progress.extract.percent,
+    extracted_questions:extracted,source_verified_questions:sourceVerified,solved_questions:solved,
+    answer_verified_questions:answerVerified,verified_questions:answerVerified,classified_questions:classified,
+    current_stage:activeStage || (job.status==='uploading' ? 'render' : job.status==='completed' ? 'done' :
+      waitingForSource ? 'waiting_source' : job.status),
     retry_count:job.retryCount,calls:job.calls,tokens:job.tokens,unknown_usage_calls:job.unknownTokenCalls || 0,
     reserved_unknown_tokens:job.unknownTokenReserve || 0,daily_calls:job.dailyCalls ?? null,daily_call_limit:job.dailyCallLimit ?? null,estimated_calls:scanJobEstimatedCalls(job,work),
     elapsed_ms:job.processingMs || 0,
-    last_error:(job.status==='paused' && job.lastError) || lastError,logs,
+    last_error:pausedCode || lastError,logs:scanJobPublicLogs(logs,unresolved,pausedCode),
     created_at:new Date(job.createdAt).toISOString(),updated_at:new Date(job.updatedAt).toISOString(),
-    percent:work.length ? Math.floor(pages.done/work.length*100) : 0};
+    percent:progress.overall.percent};
 }
 
 const scanJobProvider = (value,allowed) => allowed.includes(value) ? value : null;
+
+function scanJobVerificationConfig(options) {
+  return {
+    verificationMode:options?.verificationMode===scanJobCrosscheck ? scanJobCrosscheck : 'independent',
+    verifier:scanJobProvider(options?.verifier,scanJobProviderNames),
+    solverProvider:scanJobProvider(options?.solverProvider,scanJobProviderNames),
+    solverVerifierProvider:scanJobProvider(options?.solverVerifierProvider,scanJobProviderNames),
+  };
+}
+
 function scanJobOptions(value = {}) {
+  const mode = value.verificationMode ?? 'independent';
+  if (!['independent',scanJobCrosscheck].includes(mode)) scanJobFail('invalid-request');
+  const crosscheck = mode===scanJobCrosscheck;
+  const verifiers = crosscheck ? ['teamsoclo'] : ['claude','grok'];
   const options = {retry:value.retry!==false,autoResume:value.autoResume!==false,solve:value.solve===true,
     detailed:value.detailed===true,verify:value.verify===true,classify:value.classify===true,difficulty:value.difficulty===true,
     provider:scanJobProvider(value.provider,['openai','teamsoclo']),
-    verifier:scanJobProvider(value.verifier,['claude','grok']),
-    solverProvider:scanJobProvider(value.solverProvider,['openai','teamsoclo','claude','grok']),
-    solverVerifierProvider:scanJobProvider(value.solverVerifierProvider,['claude','grok'])};
-  if (!options.provider || ((options.solve || options.classify || options.difficulty) && !options.solverProvider) ||
-      (options.solve && options.verify && (!options.solverVerifierProvider || options.solverVerifierProvider===options.solverProvider))) {
+    verifier:scanJobProvider(value.verifier,verifiers),
+    solverProvider:scanJobProvider(value.solverProvider,scanJobProviderNames),
+    solverVerifierProvider:scanJobProvider(value.solverVerifierProvider,verifiers)};
+  const needsSolver = options.solve || options.classify || options.difficulty;
+  const needsAnswerVerifier = options.solve && options.verify;
+  if (!options.provider || (needsSolver && !options.solverProvider) ||
+      (needsAnswerVerifier && (!options.solverVerifierProvider || (!crosscheck && options.solverVerifierProvider===options.solverProvider))) ||
+      (crosscheck && (options.provider!=='teamsoclo' || !options.verifier || (needsSolver && options.solverProvider!=='teamsoclo'))) ||
+      (!crosscheck && (value.verifier==='teamsoclo' || value.solverVerifierProvider==='teamsoclo'))) {
     scanJobFail('invalid-request');
   }
-  return options;
+  return {...options,verificationMode:mode};
 }
 
 function scanJobBudgets(input, previous) {
@@ -5194,7 +5506,9 @@ async function scanJobCreate(db, uid, input, now) {
   if (!name || !title || !scanJobAsset.test(documentId) || (examId && !scanJobKey.test(examId)) ||
       !scanJobInt(start,1,10000) || !scanJobInt(end,start,10000) || end-start>=1000) scanJobFail('invalid-request');
   const options = scanJobOptions(input.options || {});
-  const id = await bankSolveHash(JSON.stringify([uid,documentId,examId,start,end,options]));
+  const {verificationMode,...legacyOptions} = options;
+  const id = await bankSolveHash(JSON.stringify([uid,documentId,examId,start,end,
+    verificationMode===scanJobCrosscheck ? options : legacyOptions]));
   const paths = scanJobPaths(db,id);
   return db.runTransaction(async tx => {
     const existing = await scanJobGet(tx,paths.job);
@@ -5312,7 +5626,49 @@ function scanJobSchedule(job, now) {
   job.status = pending.length ? 'queued' : job.tasks.every(task=>task.stage==='done') ? 'completed' : 'review';
 }
 
-function scanJobControl(job, input, now, legacyTargets) {
+async function scanJobReconfigureVerification(job,input,now,checkTeamSoclo) {
+  if (input.confirmation!==true || input.verificationMode!==scanJobCrosscheck) scanJobFail('invalid-request');
+  if (job.options?.verificationMode===scanJobCrosscheck) return false;
+  if (!scanJobCanReconfigure(job,now)) scanJobFail('scan-job-state');
+  if (!(await checkTeamSoclo())) scanJobFail('configuration-error');
+  const options = job.options || {};
+  const answerVerification = options.solve && options.verify;
+  const needsSolver = options.solve || options.classify || options.difficulty;
+  job.options = {...options,verificationMode:scanJobCrosscheck,verifier:'teamsoclo',
+    ...(needsSolver && {solverProvider:'teamsoclo'}),...(answerVerification && {solverVerifierProvider:'teamsoclo'})};
+  job.verificationChange = {event:'configuration_change',at:new Date(now).toISOString(),
+    from:scanJobVerificationConfig(options),to:scanJobVerificationConfig(job.options)};
+  scanJobLog(job,job.verificationChange);
+  job.pauseReason = '';
+  let hasRepairs = false;
+  for (const task of job.tasks) {
+    if (!task.uploaded || ['done','extract'].includes(task.stage)) continue;
+    const repair = scanJobRepairStage(job,task);
+    const legacy = scanJobLegacyTask(job,task);
+    const source = repair!=='extract' && (task.stage==='verify' || repair==='verify' ||
+      (task.stage==='review' && task.extracted>0 && (!options.verifier || task.sourceVerified<task.extracted ||
+        (legacy && task.sourceVerified===undefined))));
+    const answer = answerVerification && (task.nextQuestionStage==='answer_verify' || task.resumeStage==='answer_verify' ||
+      (legacy && (task.currentStage==='answer_verify' || (repair==='retry-questions' && task.solved===undefined))) ||
+      task.solved>(task.verified || 0));
+    if (!source && !answer) continue;
+    if (source) Object.assign(task,{stage:'verify',verifyIndividual:true,outputTokens:0});
+    else task.stage = 'retry-questions';
+    if (answer) task.verificationRepair = true;
+    if (repair && repair!=='extract') task.resumeStage = '';
+    Object.assign(task,{attempts:0,lost:0,due:now,repairRequested:true,retryReason:'',lastError:''});
+    hasRepairs = true;
+  }
+  if (hasRepairs) {
+    job.resumeRequested = true;
+    job.lastError = scanJobBudgetExhausted(job) ? 'scan-job-budget' : '';
+    job.pauseReason = job.lastError;
+    job.status = job.lastError ? 'paused' : 'queued';
+  }
+  return true;
+}
+
+async function scanJobControl(job, input, now, legacyTargets, checkTeamSoclo) {
   switch (input.action) {
     case 'start':
       if (job.status!=='uploading') return false;
@@ -5322,6 +5678,7 @@ function scanJobControl(job, input, now, legacyTargets) {
     case 'pause':
       if (!['queued','running'].includes(job.status)) return false;
       job.status = 'paused';
+      job.pauseReason = 'scan-job-paused';
       scanJobLog(job,{code:'scan-job-paused'});
       break;
     case 'cancel':
@@ -5334,7 +5691,9 @@ function scanJobControl(job, input, now, legacyTargets) {
       if (scanJobBudgetExhausted(job)) scanJobFail('scan-job-budget');
       job.resumeRequested = true;
       job.lastError = '';
+      job.pauseReason = '';
       job.status = 'queued';
+      scanJobLog(job,{event:'resume'});
       break;
     case 'retry': {
       if (!scanJobRetryable(job)) return false;
@@ -5355,16 +5714,49 @@ function scanJobControl(job, input, now, legacyTargets) {
       }
       job.resumeRequested = true;
       job.lastError = '';
+      job.pauseReason = '';
       job.status = 'queued';
       break;
     }
+    case 'reconfigureVerification':
+      if (!(await scanJobReconfigureVerification(job,input,now,checkTeamSoclo))) return false;
+      break;
     default: scanJobFail('invalid-request');
   }
   scanJobSchedule(job,now);
   return true;
 }
 
-async function transactScanJob(db, uid, input, now = Date.now()) {
+function scanJobDraftRows(reviewed,draft,key) {
+  const rows = [...reviewed], seen = new Set(reviewed.map(key));
+  for (const row of draft) {
+    const id = key(row);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    rows.push({...row,verification:{status:'needs_review',issues:[]}});
+  }
+  return rows;
+}
+
+function scanJobResultPayload(task,reviewed,draft) {
+  const document = reviewed || draft;
+  if (!document?.payload) return {questions:[],groups:[],answer_key:[],warnings:[],missing:true};
+  const result = JSON.parse(document.payload);
+  if (!reviewed || !draft?.payload || task.stage==='done') return result;
+  const extracted = JSON.parse(draft.payload);
+  return {...result,
+    questions:scanJobDraftRows(result.questions || [],extracted.questions || [],row=>row.source_page+'/'+String(row.question_number).trim()),
+    groups:scanJobDraftRows(result.groups || [],extracted.groups || [],group=>group.source_page+'/'+group.from+'/'+group.to),
+  };
+}
+
+/** @param {*} db
+ * @param {string} uid
+ * @param {*} input
+ * @param {number} [now]
+ * @param {{checkTeamSoclo?: () => boolean | Promise<boolean>}} [options]
+ */
+async function transactScanJob(db, uid, input, now = Date.now(), {checkTeamSoclo=()=>false} = {}) {
   if (!input || !uid) scanJobFail('invalid-request');
   const {action,id} = input;
   if (action==='create') return scanJobCreate(db,uid,input,now);
@@ -5381,15 +5773,14 @@ async function transactScanJob(db, uid, input, now = Date.now()) {
       if (!scanJobInt(input.page,job.start,job.end)) scanJobFail('invalid-request');
       const task = job.tasks[input.page-job.start];
       const [result,staged,draft] = await tx.getAll(paths.result(input.page),paths.input(input.page),paths.extracted(input.page));
-      const reviewed = result.data();
-      const data = reviewed || draft.data(), manifest=staged.data();
-      const payload = data ? JSON.parse(data.payload) : {questions:[],groups:[],answer_key:[],warnings:[],missing:true};
+      const reviewed = result.data(), manifest = staged.data();
+      const payload = scanJobResultPayload(task,reviewed,draft.data());
       return {...payload,answer_key:reviewed ? payload.answer_key || [] : [],
         warnings:[...new Set([...(payload.warnings || []),...(payload.audit || []),
         ...(task.duplicatePage ? ['Có câu trùng bản chép ở trang '+task.duplicatePage+'. Đối chiếu PDF gốc.'] : [])])],
         sourceAssetId:manifest?.assetId ?? null,source_page:input.page,pageStatus:task.stage};
     }
-    const changed = action==='stage' ? await scanJobStage(tx,paths,job,input) : scanJobControl(job,input,now,legacyTargets);
+    const changed = action==='stage' ? await scanJobStage(tx,paths,job,input) : await scanJobControl(job,input,now,legacyTargets,checkTeamSoclo);
     if (changed) {
       job.updatedAt = now;
       tx.set(paths.job,job);
@@ -5406,7 +5797,14 @@ async function handleScanJobs(request,env,reply) {
     if (!user || user.status==='banned' || (uid!==OWNER_UID && user.role!=='admin')) scanJobFail('admin-required');
     const input = await researchBody(request,scanJobBodyLimit);
     if (env.RESEARCH_SCAN_JOBS!=='1' && !['list','get','result','pause','cancel'].includes(input?.action)) scanJobFail('scan-job-disabled');
-    return reply({ok:true,result:await transactScanJob(firestore(env),uid,input)});
+    let teamSocloConfigured;
+    const checkTeamSoclo = async () => {
+      if (teamSocloConfigured!==undefined) return teamSocloConfigured;
+      const config = await readDocument(env,aiConfigPath);
+      teamSocloConfigured = Boolean(await aiResearchCredential(env,'teamsoclo',config).catch(()=>null));
+      return teamSocloConfigured;
+    };
+    return reply({ok:true,result:await transactScanJob(firestore(env),uid,input,Date.now(),{checkTeamSoclo})});
   } catch (error) {
     const code = error.code || error.message;
     return reply({ok:false,error:Object.hasOwn(scanJobStatuses,code) ? code : 'database-error'},scanJobStatuses[code] || 503);
@@ -5444,8 +5842,10 @@ const scanRunPhase = task => task.stage==='questions' ? task.nextQuestionStage |
 
 function scanRunTask(job, now) {
   return job.tasks.filter(task=>task.uploaded && !scanRunFinished.has(task.stage) && (task.due || 0)<=now)
-    .sort((a,b)=>scanRunPhases.indexOf(scanRunPhase(a))-scanRunPhases.indexOf(scanRunPhase(b)) ||
-      (a.lastServedAt || 0)-(b.lastServedAt || 0) || (b.priority || 0)-(a.priority || 0) || a.page-b.page)[0];
+    .sort((a,b)=>Number(b.retryReason==='bank-ai-limit')-Number(a.retryReason==='bank-ai-limit') ||
+      (a.lastServedAt || 0)-(b.lastServedAt || 0) ||
+      scanRunPhases.indexOf(scanRunPhase(a))-scanRunPhases.indexOf(scanRunPhase(b)) ||
+      (b.priority || 0)-(a.priority || 0) || a.page-b.page)[0];
 }
 
 function scanRunScopeId(mode,index) {
@@ -5524,7 +5924,9 @@ async function scanRunClaim(db, now) {
     checkpoint = checkpointDoc.data() || {};
     const draft = scanRunPayload(draftDoc?.data()), result = scanRunPayload(resultDoc?.data());
     if (task.stage==='verify' && task.verifyIndividual && task.repairRequested) {
-      checkpoint.verification = Object.fromEntries(Object.entries(checkpoint.verification || {}).filter(([,state])=>state.status==='done'));
+      const verified = scanRunVerifyItems(draft).filter(item=>scanRunVerifiedItem(item,result)).map(item=>item.key);
+      checkpoint.verification = Object.fromEntries(Object.entries(checkpoint.verification || {})
+        .filter(([key,state])=>state.status==='done' && verified.includes(key)));
       tx.set(paths.checkpoint(task.page),checkpoint);
       task.repairRequested = false;
     }
@@ -5543,7 +5945,7 @@ async function scanRunClaim(db, now) {
     const verifyItem = task.stage==='verify' && task.verifyIndividual ? scanRunNextVerify(checkpoint,draft,result) : null;
     const nextQuestion = task.stage==='questions' ? scanRunQuestion(job,result) : null;
     const paid = scanRunPaid(task.stage) && !(plan && ['regions','targets'].includes(plan.mode) && !plan.item) &&
-      !(task.stage==='verify' && task.verifyIndividual && !verifyItem) && !(task.stage==='questions' && !nextQuestion);
+      !(task.stage==='verify' && task.verifyIndividual && !verifyItem) && !(task.stage==='questions' && (!nextQuestion || nextQuestion.stage==='waiting_source'));
     if (paid && (job.calls>=job.maxCalls || !scanRunRemaining(job))) {
       job.status = 'paused';
       job.nextRun = scanJobIdle;
@@ -5558,11 +5960,14 @@ async function scanRunClaim(db, now) {
     job.leaseExpires = expires;
     job.activePage = task.page;
     job.activePaid = paid;
-    job.activeStage = plan?.mode==='layout' ? 'layout' : plan?.mode==='keys' ? 'answer_key' : plan?.mode==='shared' ? 'shared' : scanRunPhase(task);
+    job.activeStage = plan?.mode==='layout' ? 'layout' : plan?.mode==='keys' ? 'answer_key' : plan?.mode==='shared' ? 'shared' : nextQuestion?.stage || scanRunPhase(task);
     job.activeQuestion = plan?.item?.slice.question_number || verifyItem?.question || task.nextQuestion || '';
     job.activeProvider = task.stage==='verify' ? job.options.verifier :
       job.activeStage==='answer_verify' ? job.options.solverVerifierProvider :
       task.stage==='questions' ? job.options.solverProvider : task.stage==='extract' ? job.options.provider : null;
+    const role = ['layout','shared','answer_key'].includes(job.activeStage) ? 'extract' : job.activeStage;
+    const lastProvider = job.stageProviders?.[role];
+    job.activeModel = lastProvider?.provider===job.activeProvider ? lastProvider?.model || null : null;
     job.activeAttempt = (plan?.item?.prior?.attempts || task.attempts || 0)+1;
     task.lastAttemptAt = task.lastServedAt = Math.max(now,(job.lastServedAt || 0)+1);
     job.lastServedAt = task.lastServedAt;
@@ -5621,7 +6026,8 @@ function scanRunMerge(left,right,replaceWarnings=false) {
     [`${key.question_number}/${key.answer}/${key.region.page}`,key]));
   return {questions:[...rows.values()].sort((a,b)=>String(a.question_number).localeCompare(String(b.question_number),'vi',{numeric:true})),
     groups:[...groups.values()],answer_key:[...keys.values()],warnings:[...warnings].slice(0,80),
-    verification_provider:right.verification_provider ?? left.verification_provider ?? null};
+    verification_provider:right.verification_provider ?? left.verification_provider ?? null,
+    ...(right.verification_mode || left.verification_mode ? {verification_mode:right.verification_mode || left.verification_mode} : {})};
 }
 
 function scanRunPartition(raw,page,context=[],target='') {
@@ -5646,7 +6052,9 @@ async function scanRunQuestionGroup(db,paths,job,task,result,row) {
     return local;
   }
   const number = Number(row.question_number);
-  const previous = job.tasks.findLast(item=>item.page<task.page && item.groupRanges?.some(range=>number>=(range.from ?? range[0]) && number<=(range.to ?? range[1])));
+  const referencePage = row.shared_group?.source_page;
+  const previous = job.tasks.findLast(item=>item.page<task.page && (referencePage ? item.page===referencePage :
+    item.groupRanges?.some(range=>number>=(range.from ?? range[0]) && number<=(range.to ?? range[1]))));
   if (!previous) {
     if (row.shared_group || row.shared_context || row.question_type==='shared') throw Error('bank-solve-review');
     return null;
@@ -5666,12 +6074,21 @@ function scanRunQuestion(job,data) {
   const stages = [['solve',job.options.solve,()=>true],
     ['answer_verify',job.options.solve && job.options.verify,state=>state.solve==='done'],
     ['classify',job.options.classify || job.options.difficulty,()=>true]];
+  let waiting;
   for (const [stage,enabled,ready] of stages) {
     if (!enabled) continue;
-    const item = eligible.find(({row})=>!row.scan_steps?.[stage] && ready(row.scan_steps || {}));
-    if (item) return {index:item.index,stage};
+    for (const {row,index} of eligible) {
+      if (row.scan_steps?.[stage] || !ready(row.scan_steps || {})) continue;
+      const page = row.shared_group?.source_page;
+      const dependency = Number.isInteger(page) && page<row.source_page ? job.tasks[page-job.start] : null;
+      if (dependency && ['extract','verify'].includes(dependency.stage) && !scanRunRelated(data,row)) {
+        waiting ??= {index,stage:'waiting_source'};
+        continue;
+      }
+      return {index,stage};
+    }
   }
-  return null;
+  return waiting || null;
 }
 
 async function scanRunReadInput(db,paths,numbers) {
@@ -5712,6 +6129,8 @@ async function scanRunReadImages(db, paths, imageRefs) {
 function scanRunPageRange(job,task,raw) {
   const numbers = new Set([task.page]);
   for (const row of [...raw.questions,...raw.groups]) {
+    const sharedPage = row.shared_group?.source_page;
+    if (Number.isInteger(sharedPage) && sharedPage>=job.start && sharedPage<=job.end) numbers.add(sharedPage);
     for (const box of row.source_bbox || []) if (Number.isInteger(box.page) && box.page>=job.start && box.page<=job.end) numbers.add(box.page);
   }
   return [...numbers].sort((a,b)=>a-b).slice(0,3);
@@ -5750,10 +6169,19 @@ function scanRunVerifyItems(draft) {
   ];
 }
 
+function scanRunVerifiedItem(item,result) {
+  const {questions,groups,answer_key} = item.extraction;
+  return questions.every(wanted=>result.questions.some(row=>scanRunKey(row)===scanRunKey(wanted) &&
+      scanRunApproved(row) && scanRunSignature(row)===scanRunSignature(wanted))) &&
+    groups.every(wanted=>result.groups.some(group=>group.source_page===wanted.source_page &&
+      group.from===wanted.from && group.to===wanted.to && group.verification?.status==='verified' &&
+      scanRunSignature(group)===scanRunSignature(wanted))) &&
+    answer_key.every(wanted=>result.answer_key.some(key=>key.question_number===wanted.question_number &&
+      key.answer===wanted.answer && JSON.stringify(key.region)===JSON.stringify(wanted.region)));
+}
+
 function scanRunNextVerify(checkpoint,draft,result) {
-  return scanRunVerifyItems(draft).find(item=>!checkpoint.verification?.[item.key] && !(item.question &&
-    result.questions.some(row=>scanRunKey(row)===scanRunKey(item.extraction.questions[0]) && scanRunApproved(row) &&
-      scanRunSignature(row)===scanRunSignature(item.extraction.questions[0]))));
+  return scanRunVerifyItems(draft).find(item=>!checkpoint.verification?.[item.key] && !scanRunVerifiedItem(item,result));
 }
 
 async function scanRunWork(db,env,claim,providers,signal) {
@@ -5802,11 +6230,14 @@ async function scanRunWork(db,env,claim,providers,signal) {
   }
   if (stage==='questions') {
     const next = claim.nextQuestion;
-    if (!next) return {data:result,usage:{calls:0,tokens:0}};
+    if (!next || next.stage==='waiting_source') return {data:result,usage:{calls:0,tokens:0}};
     const row = result.questions[next.index];
     try {
       const group = await scanRunQuestionGroup(db,paths,job,task,result,row);
-      const key = await bankSolveHash(JSON.stringify([2,next.stage,row.scan_question_id || scanRunKey(row),
+      const plan = job.options;
+      const key = await bankSolveHash(JSON.stringify([3,next.stage,plan.verificationMode || 'independent',
+        next.stage==='answer_verify' ? plan.solverVerifierProvider : plan.solverProvider,plan.detailed,plan.classify,plan.difficulty,
+        row.scan_question_id || scanRunKey(row),
         row.content_blocks,row.option_blocks,row.shared_group,row.shared_context,group?.content_blocks,
         next.stage==='answer_verify' ? [row.solver?.provider,row.solver?.answer,row.scan_verify_epoch || 0,row.scan_verify_rounds || 0] : null]));
       const cache = paths.solved(key);
@@ -5837,14 +6268,20 @@ function scanRunSummary(task,data) {
   task.sourceVerified = data.questions.filter(scanRunApproved).length;
   task.solved = data.questions.filter(row=>row.scan_steps?.solve==='done').length;
   task.verified = data.questions.filter(row=>row.solver?.status==='verified').length;
+  task.classified = data.questions.filter(row=>row.scan_steps?.classify==='done').length;
   task.groupRanges = data.groups.slice(0,20).map(({from,to})=>({from,to}));
 }
 
-function scanRunAdvanceQuestionStage(job,task,data) {
+function scanRunAdvanceQuestionStage(job,task,data,now) {
+  if (task.verificationRepair && task.stage==='verify') {
+    task.stage = 'retry-questions';
+    return;
+  }
   const next = scanRunQuestion(job,data);
   task.stage = next ? 'questions' : 'audit';
   task.nextQuestionStage = next?.stage || '';
   task.nextQuestion = next ? data.questions[next.index].question_number : '';
+  if (next?.stage==='waiting_source') task.due = now+15000;
 }
 
 function scanRunAudit(job,task,data) {
@@ -5886,7 +6323,10 @@ function scanRunApplyAnswer(job,data,step,update,compare) {
   if (matched) row.scan_steps.answer_verify = 'done';
   else if (!job.options.retry || row.scan_verify_rounds>=2) row.scan_steps.answer_verify = 'failed';
   row.solver = {...row.solver,status:matched ? 'verified' : 'needs_review',
-    notes:matched ? update.notes || '' : 'Hai lượt giải chưa thống nhất. '+(update.notes || '')};
+    notes:matched ? update.notes || '' : 'Hai lượt giải chưa thống nhất. '+(update.notes || ''),
+    ...(update.provider && {verifierProvider:update.provider}),...(update.model && {verifierModel:update.model}),
+    ...(update.verificationMode && {verificationMode:update.verificationMode}),
+    ...(update.verificationMethod && {verificationMethod:update.verificationMethod})};
 }
 
 function scanRunRecordScope(checkpoint,claim,state) {
@@ -6003,7 +6443,7 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
     }
     if (work.individualFinished) {
       task.repairRequested = false;
-      scanRunAdvanceQuestionStage(job,task,data);
+      scanRunAdvanceQuestionStage(job,task,data,now);
     }
     scanRunPut(tx,paths.result(task.page),data);
     scanRunSummary(task,data);
@@ -6013,7 +6453,8 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
     const data = work.data;
     if (work.step) scanRunApplyAnswer(job,data,work.step,work.update,compare);
     if (stage==='retry-questions') {
-      for (const row of data.questions) for (const name of scanRunRepairable) {
+      const stages = task.verificationRepair ? ['answer_verify'] : scanRunRepairable;
+      for (const row of data.questions) for (const name of stages) {
         if (row.scan_steps?.[name]==='failed') {
           delete row.scan_steps[name];
           if (name==='answer_verify') {
@@ -6022,9 +6463,10 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
           }
         }
       }
+      task.verificationRepair = false;
       data.audit = [];
     }
-    scanRunAdvanceQuestionStage(job,task,data);
+    scanRunAdvanceQuestionStage(job,task,data,now);
     scanRunPut(tx,paths.result(task.page),data);
     scanRunSummary(task,data);
     return;
@@ -6036,7 +6478,7 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
     draft.groups.some(group=>!data.groups.some(item=>item.from===group.from && item.to===group.to &&
       item.source_page===group.source_page && item.verification?.status!=='needs_review' && !item.warnings?.length)) ||
     Object.values(checkpoint.verification || {}).some(item=>item.status==='failed');
-  if (incompleteVerification) issues.push('Bảng đáp án hoặc dữ kiện chung còn mục chưa được đối chiếu độc lập.');
+  if (incompleteVerification) issues.push('Bảng đáp án hoặc dữ kiện chung còn mục chưa được đối chiếu.');
   const missingLabels = work.missingLabels || [];
   const labels = new Set(data.questions.filter(row=>row.extraction_status==='extracted').map(row=>String(row.question_number)));
   const missingLayout = [...new Set((checkpoint.layout || []).filter(item=>item.kind==='question' && item.question_number &&
@@ -6113,10 +6555,25 @@ function scanRunWait(error,attempt,random) {
 const scanRunSized = new Set(['bank-ai-timeout','bank-ai-worker-timeout','bank-ai-upstream-timeout','bank-ai-incomplete',
   'bank-ai-output-limit','bank-ai-truncated','bank-ai-malformed-json','scan-job-result-too-large','scan-job-target-missing']);
 
+function scanRunUpstreamConfiguration(job,error,stage,page) {
+  const detail = error.diagnostics;
+  if (detail?.failureScope==='configuration') return true;
+  if ((error.code || error.message)!=='bank-ai-upstream-request' || detail?.failureScope==='input') return false;
+  const tuple = data=>[data?.provider,data?.model,data?.endpoint,data?.upstreamStatus || data?.httpStatus,
+    data?.upstreamErrorCode,data?.upstreamErrorType,data?.upstreamErrorParam];
+  if (!detail?.provider || !detail.model || !(detail.upstreamErrorCode || detail.upstreamErrorType || detail.upstreamErrorParam)) return false;
+  const fingerprint = JSON.stringify(tuple(detail));
+  const prior = (job.logs || []).findLast(entry=>entry.event==='resume' || entry.event==='configuration_change' ||
+    (entry.stage===stage && (entry.event==='request' || entry.code==='bank-ai-upstream-request')));
+  return prior?.code==='bank-ai-upstream-request' && prior.page!==page && prior.diagnostics?.failureScope!=='input' &&
+    JSON.stringify(tuple(prior.diagnostics))===fingerprint;
+}
+
 function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
   const code = typeof error.code==='string' ? error.code : error.message;
   const errorCode = /^[a-z][a-z0-9-]{2,70}$/u.test(code || '') ? code : 'scan-job-error';
   const stage = error.scanStep?.stage || job.activeStage || task.stage;
+  const systemic = scanRunUpstreamConfiguration(job,error,stage,task.page);
   task.lastError = task.retryReason = errorCode;
   scanJobLog(job,{page:task.page,stage,code:errorCode,attempt:job.activeAttempt,question:job.activeQuestion,
     ...(error.diagnostics && {diagnostics:error.diagnostics}),...(error.incompleteReason && {incompleteReason:error.incompleteReason})});
@@ -6133,13 +6590,17 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     if (!job.options.autoResume) job.status = 'paused';
     return;
   }
-  if (scanRunPause.has(code) || ['bank-ai-redirect','scan-job-budget','bank-ai-job-budget','bank-solve-job-budget'].includes(code)) {
+  if (systemic || scanRunPause.has(code) || ['bank-ai-redirect','scan-job-budget','bank-ai-job-budget','bank-solve-job-budget'].includes(code)) {
+    if (systemic) job.pauseReason = 'scan-job-upstream-config';
+    else job.pauseReason = errorCode;
     if (Number.isSafeInteger(error.requiredTokens)) job.requiredTokens = error.requiredTokens;
     job.status = 'paused';
     return;
   }
-  const temporary = scanRunTemporary.has(code) || scanRunStatusRetry.has(error.status ?? error.upstreamStatus);
-  const sized = scanRunSized.has(code);
+  const upstreamStatus = error.upstreamStatus ?? error.diagnostics?.upstreamStatus ?? error.diagnostics?.httpStatus ?? error.status;
+  const rejected = [400,404,422].includes(upstreamStatus) || code==='bank-ai-upstream-request';
+  const temporary = !rejected && (scanRunTemporary.has(code) || scanRunStatusRetry.has(upstreamStatus));
+  const sized = scanRunSized.has(code) || (rejected && error.diagnostics?.failureScope==='input');
   const retry = job.options.retry && (temporary || sized);
   const attempt = (claim.plan?.item?.prior?.attempts || task.attempts || 0)+1;
   const due = now + scanRunWait(error,attempt,random);
@@ -6174,6 +6635,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     if (plan.mode==='layout' || (retry && sized && plan.mode==='page' && manifest.regions.length)) {
       task.mode = 'regions';
       task.part = task.attempts = 0;
+      if (error.retryAfterMs>0) task.due = due;
       return;
     }
   }
@@ -6181,6 +6643,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     task.verifyIndividual = true;
     task.attempts = 0;
     checkpoint.verification ||= {};
+    if (error.retryAfterMs>0) task.due = due;
     return;
   }
   if (retry && attempt<2) {
@@ -6207,7 +6670,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     const row = context.result.questions[error.scanStep.index];
     row.scan_steps = {...row.scan_steps,[error.scanStep.stage]:'failed'};
     row.solver = {...row.solver,status:error.scanStep.stage==='classify' && row.solver?.status ? row.solver.status : 'needs_review',notes:errorCode};
-    scanRunAdvanceQuestionStage(job,task,context.result);
+    scanRunAdvanceQuestionStage(job,task,context.result,now);
     scanRunPut(tx,paths.result(task.page),context.result);
     scanRunSummary(task,context.result);
     return;
@@ -6235,6 +6698,11 @@ async function scanRunSettle(db,claim,work,error,now,providers,random) {
     }
     if (Number.isSafeInteger(diagnostics?.dailyCalls)) job.dailyCalls = diagnostics.dailyCalls;
     if (Number.isSafeInteger(diagnostics?.dailyLimit)) job.dailyCallLimit = diagnostics.dailyLimit;
+    if (diagnostics?.provider && diagnostics.model) {
+      const stage = ['layout','shared','answer_key'].includes(job.activeStage) ? 'extract' : job.activeStage;
+      job.stageProviders ||= {};
+      job.stageProviders[stage] = {provider:diagnostics.provider,model:diagnostics.model};
+    }
     const checkpoint = snapshots[4].data() || {};
     const context = {draft:scanRunPayload(snapshots[2].data()),result:scanRunPayload(snapshots[3].data()),checkpoint};
     const controlled = ['paused','canceled'].includes(job.status) ? job.status : null;
@@ -8530,7 +8998,7 @@ export default {async scheduled(_controller,env){
   if(path==='/api/research/bank-ai'||path.startsWith('/api/research/bank-ai/'))return handleResearchBankAi(request,env,path,reply);
   if(path==='/api/research/solve')return handleBankSolver(request,env,reply);
   if(path==='/api/research/scan-jobs'){
-    Object.assign(headers,{'X-Research-Scan-Version':'2'});
+    Object.assign(headers,{'X-Research-Scan-Version':String(scanJobEngineVersion),'Access-Control-Expose-Headers':'X-Research-Scan-Version'});
     return handleScanJobs(request,env,reply);
   }
   if(path==='/api/research/trash/purge')return handleBankPurge(request,env,reply);

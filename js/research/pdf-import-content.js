@@ -90,7 +90,8 @@ export function buildPdfRecord(row,crops,pages,verificationProvider,group=false)
   ].flatMap(items=>items.map(block=>block.asset_id))].filter(Boolean))];
   return {
     extraction_version:3,extraction_confidence:row.extraction_confidence ?? null,
-    extraction_verification:{status:row.verification?.status,provider:verificationProvider},
+    extraction_verification:{status:row.verification?.status,provider:verificationProvider,
+      ...(row.verification?.method && {method:row.verification.method})},
     extraction_status,source_bbox,source_image,content_blocks,...(option_blocks && {option_blocks}),
     ...(group ? {} : {question_text:'',question_latex:'',options:{},table_text:clean(row.table_text),
       shared_context:clean(row.shared_context),scan_review:'pending',math_validated:false}),

@@ -630,9 +630,10 @@ try {
   await routesForm.getByText(/Quét PDF · Bước 1 · TeamSoclo \/ GPT · Đọc được danh sách model \(HTTP 200\)/).waitFor();
   const staleConsent=await worker.fetch(new Request('https://worker/api/research/bank-ai/scan',{
     method:'POST',headers:{Authorization:'Bearer research-ui-admin','Content-Type':'application/json'},
-    body:JSON.stringify({authorized:true,pages:[{number:1,jpeg:'/9j/AA=='}],through:1}),
+    body:JSON.stringify({authorized:true,provider:'openai',pages:[{number:1,jpeg:'/9j/AA=='}],through:1}),
   }),workerEnv);
   assert.equal(staleConsent.status,409);
+  assert.equal((await staleConsent.json()).error,'bank-ai-provider-changed');
   assert.equal(bankCalls.length,0);
 
   assert.equal(await page.getByRole('button',{name:'Cấu hình GPT',exact:true}).count(),0);
@@ -852,7 +853,7 @@ try {
     assert.equal(saved.extraction_version,3);
     assert.equal(saved.extraction_status,'extracted');
     assert.equal(saved.scan_review,'pending');
-    assert.deepEqual(saved.extraction_verification,{status:'verified',provider:'claude'});
+    assert.deepEqual(saved.extraction_verification,{status:'verified',provider:'claude',method:'independent'});
     assert.equal(saved.correct_answer,null);
     assert.equal(saved.content_blocks[1].latex,'\\frac{x^{2}}{\\sqrt{x}}');
     assert.equal(saved.source_bbox[0].asset_id,saved.source_image);
@@ -867,7 +868,7 @@ try {
     buffer:pdfFixture(1,0,['25 27 m 88 27 l 67 77 l h S BT /F1 15 Tf 25 285 Td (Cau 75. Tinh dao ham de giai) Tj ET'])});
   await solveScan.getByRole('checkbox',{name:/TeamSoclo.*trích xuất|Tôi có quyền dùng tài liệu/}).check();
   await solveScan.getByRole('checkbox',{name:/AI tự động giải đề và điền đáp án/}).check();
-  await solveScan.getByRole('checkbox',{name:/Sử dụng AI thứ hai kiểm chứng đáp án/}).check();
+  await solveScan.getByRole('checkbox',{name:/Kiểm chứng đáp án bằng lượt AI riêng/}).check();
   await solveScan.getByRole('checkbox',{name:/Đồng ý dùng API AI/}).check();
   await click('Quét các trang đã chọn',solveScan);
   await solveScan.getByRole('checkbox',{name:/Câu 75 · Trang 1/}).check();

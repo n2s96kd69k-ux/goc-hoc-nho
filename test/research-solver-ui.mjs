@@ -24,7 +24,7 @@ const harness = [
   'window.openView = row => viewQuestion(document.querySelector("main"),{get:async()=>null},row);',
   'window.openEdit = row => editQuestion(document.querySelector("main"),{listGroups:async()=>[],',
   '  saveQuestions:async entries=>{window.savedQuestion=entries[0].value;}},{id:"fixture-exam"},row,()=>{});',
-  'window.openImport = () => bankAiPdf(document.querySelector("main"),null,null,()=>{});',
+  'window.openImport = () => bankAiPdf(document.querySelector("main"),{saveScanAsset:async()=>{}},null,()=>{});',
   '</script>',
 ].join('\n');
 const config = {solverConfigured:true,solverProvider:'openai',verifierConfigured:true,verifierProvider:'claude',
@@ -90,7 +90,7 @@ test('Manual solver respects consent, pauses serial work, and retries only faile
   assert.ok(await start.isDisabled());
   const toggles = solver.locator('fieldset input[type=checkbox]');
   assert.deepEqual(await toggles.evaluateAll(items=>items.map(item=>item.checked)),[false,false,false,false]);
-  await solver.getByLabel('Sử dụng AI thứ hai kiểm chứng đáp án.').check();
+  await solver.getByLabel('Kiểm chứng đáp án bằng lượt AI riêng.').check();
   await solver.getByText(/Dữ liệu gửi đến OpenAI và Claude/).waitFor();
   await consent.check();
   await solver.getByLabel('Tạo lời giải chi tiết cho từng câu hỏi.').check();
@@ -145,7 +145,7 @@ test('Reloaded solver replays an unresolved operation with its original version'
   await page.evaluate(()=>{ window.versions.connection = 19; window.openSolver(); });
   solver = page.getByRole('dialog',{name:'Kiểm chứng lại đáp án'});
   const resume = solver.getByRole('button',{name:'Tiếp tục'});
-  await solver.getByText(/Dữ liệu gửi đến Claude và có thể gửi đến OpenAI/).waitFor();
+  await solver.getByText(/Kiểm chứng bằng nhà cung cấp riêng Claude.*Dữ liệu gửi đến OpenAI và Claude/).waitFor();
   assert.ok(await resume.isDisabled());
   await solver.getByLabel('Đồng ý dùng API AI có thể tính phí.').check();
   await resume.click();
@@ -153,6 +153,60 @@ test('Reloaded solver replays an unresolved operation with its original version'
   assert.deepEqual(calls[1],calls[0]);
   assert.equal(calls[2].questionId,'next');
   assert.equal(await page.evaluate(()=>window.hasCheckpoint()),false);
+});
+
+test('A TeamSoclo-only configuration can verify a manual solution and submit a durable scan',testOptions,async t=>{
+  const page = await openHarness(t);
+  const model = 'gpt-fixture', verificationMode = 'teamsoclo_crosscheck';
+  const team = {provider:'teamsoclo',model,verificationMode};
+  const teamConfig = {solverConfigured:true,solverProvider:team.provider,solverModel:model,
+    verifierConfigured:true,verifierProvider:team.provider,verifierModel:model,verificationMode,verifierOptions:[team]};
+  const calls = [], created = [];
+  const job = {id:'fixture-job',name:'hai-trang.docx',status:'queued',engineVersion:3};
+  await page.route('**/api/research/solve',route=>{
+    const input = route.request().postDataJSON();
+    if (input.action==='capabilities') return respond(route,teamConfig);
+    if (input.action==='status') return respond(route,null);
+    calls.push(input);
+    return respond(route,{status:'verified'});
+  });
+  await page.route('**/api/research/bank-ai',route=>respond(route,{scanProvider:team.provider,scanModel:model,
+    scanConfigured:true,scanLayout:3,scanVerifierProvider:team.provider,scanVerifierProviders:[team.provider],
+    scanVerifierModel:model,scanVerificationMode:verificationMode,scanJobs:true,scanEngineVersion:3}));
+  await page.route('**/api/research/scan-jobs',route=>{
+    const input = route.request().postDataJSON();
+    if (input.action==='create') created.push(input.options);
+    return respond(route,input.action==='list' ? [job] : job);
+  });
+  await page.evaluate(()=>{ window.openSolver(['good']); });
+  const solver = page.getByRole('dialog',{name:'AI giải câu hỏi'});
+  await solver.getByLabel('Kiểm chứng đáp án bằng lượt AI riêng.').check();
+  const method = solver.getByLabel('Phương thức kiểm chứng');
+  await method.waitFor();
+  assert.equal(await method.inputValue(),verificationMode);
+  await solver.getByText(/Kiểm tra chéo bằng GPT TeamSoclo.*cùng nhà cung cấp và mô hình/).waitFor();
+  await solver.getByLabel('Đồng ý dùng API AI có thể tính phí.').check();
+  await solver.getByRole('button',{name:'Bắt đầu'}).click();
+  await solver.getByText(/Đã xử lý 1\/1 câu.*Đã kiểm chứng bằng AI 1/).first().waitFor();
+  assert.equal(calls[0].options.verificationMode,verificationMode);
+  assert.equal(calls[0].verifierProvider,team.provider);
+  await solver.getByRole('button',{name:'Đóng'}).click();
+
+  await page.evaluate(()=>{ window.openImport(); });
+  const scanner = page.getByRole('dialog',{name:'Quét PDF / Word bằng GPT'});
+  const sourceMethod = scanner.getByLabel('Phương thức kiểm định nguồn');
+  await sourceMethod.waitFor();
+  assert.equal(await sourceMethod.inputValue(),team.provider);
+  await scanner.getByLabel('Tệp PDF hoặc Word', {exact:false}).setInputFiles(
+    new URL('./fixtures/vact/hai-trang.docx',import.meta.url).pathname);
+  await scanner.getByLabel(/Tôi có quyền dùng tài liệu.*TeamSoclo/).check();
+  await scanner.getByLabel('AI tự động giải đề và điền đáp án.').check();
+  await scanner.getByLabel('Kiểm chứng đáp án bằng lượt AI riêng.').check();
+  await scanner.getByLabel('Đồng ý dùng API AI có thể tính phí.').check();
+  await scanner.getByRole('button',{name:'Quét các trang đã chọn'}).click();
+  await page.getByRole('heading',{name:job.name}).waitFor();
+  assert.deepEqual(created,[{retry:true,autoResume:true,solve:true,detailed:false,verify:true,classify:false,difficulty:false,
+    provider:team.provider,verifier:team.provider,solverProvider:team.provider,solverVerifierProvider:team.provider,verificationMode}]);
 });
 
 test('PDF solver options stay off initially and answer details safely render LaTeX',testOptions,async t=>{

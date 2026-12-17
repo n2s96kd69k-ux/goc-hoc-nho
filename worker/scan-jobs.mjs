@@ -1,11 +1,13 @@
 import {verifiedUid,firestore,readDocument} from './transport.mjs';
 import {OWNER_UID} from './economy.mjs';
 import {researchBody} from './research.mjs';
+import {aiConfigPath,aiResearchCredential} from './vact-ai.mjs';
 import {hash as bankSolveHash} from '../js/research/model.mjs';
 
 export const scanJobRoot = 'research/phase1/scanJobs';
 export const scanJobIdle = Number.MAX_SAFE_INTEGER;
 const scanJobSchemaVersion = 2;
+export const scanJobEngineVersion = 3;
 const scanJobBodyLimit = 600000;
 const scanJobLegacyLeaseMs = 240000;
 const scanJobKey = /^(?!__.*__$)[A-Za-z0-9_-]{1,100}$/u;
@@ -15,6 +17,9 @@ const scanJobDocuments = new Set(['application/pdf','application/vnd.openxmlform
 const scanJobTerminal = new Set(['done','review','failed']);
 const scanJobRepairStages = new Set(['extract','verify','questions','retry-questions','audit']);
 const scanJobQuestionStages = new Set(['solve','answer_verify','classify']);
+const scanJobProviderNames = ['openai','teamsoclo','claude','grok'];
+const scanJobStageNames = ['extract','verify','solve','answer_verify','classify'];
+const scanJobCrosscheck = 'teamsoclo_crosscheck';
 const scanJobStatuses = {unauthenticated:401,'admin-required':403,'invalid-request':400,
   'request-too-large':413,'scan-job-not-found':404,'scan-job-disabled':503,'scan-job-input':409,
   'scan-job-state':409,'scan-job-budget':409,'configuration-error':503,'database-error':503,
@@ -36,7 +41,9 @@ export const scanJobPaths = (db,id) => ({job:db.doc(scanJobRoot+'/'+id),
 const scanJobGet = async (tx,path) => (await tx.get(path)).data() || null;
 
 export function scanJobLog(job, entry) {
-  job.logs = [...(job.logs || []),{...entry,at:new Date().toISOString()}].slice(-40);
+  const log = {...entry,at:new Date().toISOString()};
+  if (log.diagnostics) log.diagnostics = scanJobDiagnostics(log.diagnostics);
+  job.logs = [...(job.logs || []),log].slice(-40);
   if (entry.code) job.lastError = entry.code;
 }
 
@@ -47,7 +54,79 @@ const scanJobLegacyTask = (job,task) => (job.schemaVersion || 1)<scanJobSchemaVe
 const scanJobLeaseEnd = job => job.leaseExpires || (job.leaseStarted ? job.leaseStarted+scanJobLegacyLeaseMs : 0);
 const scanJobTime = time => time>0 && time<scanJobIdle ? new Date(time).toISOString() : null;
 const scanJobStageName = task => task?.stage==='questions' ? task.nextQuestionStage || 'questions' : task?.stage;
+const scanJobWaitingForSource = task => scanJobStageName(task)==='waiting_source';
 const scanJobRetryable = job => ['review','paused','queued'].includes(job.status);
+const scanJobLiveLease = (job,now) => job.lease && (!scanJobLeaseEnd(job) || scanJobLeaseEnd(job)>now);
+const scanJobCanReconfigure = (job,now) => (scanJobRetryable(job) || job.status==='running') && !scanJobLiveLease(job,now) &&
+  job.options?.verificationMode!==scanJobCrosscheck;
+
+const scanJobModel = value => typeof value==='string' && /^(?:gpt|claude|grok)-[a-z0-9.-]{1,76}$/iu.test(value) ? value : null;
+const scanJobErrorCode = value => typeof value==='string' && /^(?:bank-(?:ai|solve)|scan-job|ai-config|configuration|service-auth|database)-[a-z0-9-]{1,70}$/u.test(value) ? value : '';
+const scanJobDiagnosticsTag = value => typeof value==='string' && /^[A-Za-z0-9_.\[\]-]{1,100}$/u.test(value) &&
+  !/^(?:sk|bearer|key|token)[_-]/iu.test(value) ? value : '';
+
+function scanJobDiagnostics(value) {
+  const diagnostics = {};
+  for (const key of ['httpStatus','upstreamStatus','durationMs','attempt','batchSize','imageCount','imageBytes','inputTokens',
+    'outputTokens','reasoningTokens','totalTokens','maxOutputTokens','estimatedTokenCeiling','dailyCalls','dailyLimit']) {
+    if (scanJobInt(value[key],0,Number.MAX_SAFE_INTEGER)) diagnostics[key] = value[key];
+  }
+  for (const key of ['upstreamErrorCode','upstreamErrorType','upstreamErrorParam','requestId','responseId','responseStatus',
+    'incompleteReason','stage','regionMode','endpoint','network','failureScope']) {
+    const tag = scanJobDiagnosticsTag(value[key]);
+    if (tag) diagnostics[key] = tag;
+  }
+  if ([
+    'Provider rejected the model, connection, or request settings.',
+    'Provider rejected the input for this request.',
+    'Provider rejected this request. The error did not identify a configuration or input issue.',
+    'Provider returned an error for this request.',
+  ].includes(value.safeErrorMessage)) diagnostics.safeErrorMessage = value.safeErrorMessage;
+  const provider = scanJobProvider(value.provider,scanJobProviderNames), model = scanJobModel(value.model);
+  if (provider) diagnostics.provider = provider;
+  if (model) diagnostics.model = model;
+  return diagnostics;
+}
+
+function scanJobProvenance(job,logs) {
+  const provenance = {};
+  for (const stage of scanJobStageNames) {
+    const observed = job.stageProviders?.[stage] || logs.findLast(entry=>entry.diagnostics?.provider &&
+      (entry.stage===stage || (stage==='extract' && ['layout','shared','answer_key'].includes(entry.stage))))?.diagnostics;
+    const provider = scanJobProvider(observed?.provider,scanJobProviderNames);
+    if (provider) provenance[stage] = {provider,model:scanJobModel(observed.model)};
+  }
+  return provenance;
+}
+
+function scanJobPublicLogs(logs,unresolved,pausedCode) {
+  const shownErrors = new Set();
+  return [...logs].reverse().sort((left,right)=>String(right.at || '').localeCompare(String(left.at || ''))).map(entry=>{
+    const code = scanJobErrorCode(entry.code);
+    const task = unresolved.get(entry.page);
+    const current = Boolean(code && !shownErrors.has(entry.page) &&
+      ((task && (task.lastError===undefined || task.lastError===code)) || (code===pausedCode && entry.page==null)));
+    if (current) shownErrors.add(entry.page);
+    const log = {current};
+    if (code) log.code = code;
+    if (scanJobInt(entry.page,1,10000)) log.page = entry.page;
+    if (scanJobInt(entry.attempt,1,5000)) log.attempt = entry.attempt;
+    if (typeof entry.question==='string' && /^[\p{L}\p{N} ._()-]{1,40}$/u.test(entry.question)) log.question = entry.question;
+    if (scanJobDiagnosticsTag(entry.stage)) log.stage = entry.stage;
+    if (typeof entry.at==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(entry.at)) log.at = entry.at;
+    if (['request','configuration_change','resume'].includes(entry.event)) log.event = entry.event;
+    if (entry.diagnostics && typeof entry.diagnostics==='object') log.diagnostics = scanJobDiagnostics(entry.diagnostics);
+    if (scanJobDiagnosticsTag(entry.incompleteReason)) log.incompleteReason = entry.incompleteReason;
+    if (entry.event==='configuration_change') {
+      log.from = scanJobVerificationConfig(entry.from);
+      log.to = scanJobVerificationConfig(entry.to);
+    }
+    return log;
+  });
+}
+
+const scanJobProgress = (completed,total,waiting=false) => ({completed,total,
+  percent:total ? Math.min(waiting ? 99 : 100,Math.floor(completed/total*100)) : 0});
 
 function scanJobRepairStage(job,task) {
   if (!task.uploaded || !['review','failed'].includes(task.stage)) return null;
@@ -77,8 +156,8 @@ function scanJobEstimatedCalls(job,work) {
 
 export function scanJobSummary(job, now = Date.now(), legacyTargets = new Map()) {
   const work = job.tasks || [];
-  const leaseEnd = scanJobLeaseEnd(job);
-  const current = job.lease && (!leaseEnd || leaseEnd>now)
+  const options = job.options || {};
+  const current = scanJobLiveLease(job,now)
     ? work.find(task=>task.page===job.activePage && !scanJobTerminal.has(task.stage)) : null;
   const pages = {pending:0,active:0,retry:0,done:0,review:0,failed:0};
   const retries = [];
@@ -88,7 +167,7 @@ export function scanJobSummary(job, now = Date.now(), legacyTargets = new Map())
     let state = 'pending';
     if (scanJobTerminal.has(task.stage)) state = task.stage;
     else if (task===current) state = 'active';
-    else if (task.repairRequested || task.retryReason || task.attempts>0 || task.due>now) {
+    else if (task.repairRequested || task.retryReason || task.attempts>0 || (task.due>now && !scanJobWaitingForSource(task))) {
       state = 'retry';
       retries.push(task);
     }
@@ -101,57 +180,101 @@ export function scanJobSummary(job, now = Date.now(), legacyTargets = new Map())
   retries.sort((left,right)=>(left.due || scanJobIdle)-(right.due || scanJobIdle));
   const retry = retries[0];
   const logs = job.logs || [];
-  const lastError = logs.findLast(entry=>{
+  const lastError = scanJobErrorCode(logs.findLast(entry=>{
     const task = unresolved.get(entry.page);
     return task && entry.code && (task.lastError===entry.code || (scanJobLegacyTask(job,task) && task.lastError===undefined));
-  })?.code || [...unresolved.values()].find(task=>task.lastError)?.lastError || '';
+  })?.code || [...unresolved.values()].find(task=>task.lastError)?.lastError);
+  const pausedCode = job.status==='paused' ? scanJobErrorCode(job.lastError) : '';
+  const pauseReason = job.status==='paused' ? scanJobErrorCode(job.pauseReason) || pausedCode : '';
   const canRetry = scanJobRetryable(job) && (legacyTargets.size>0 || work.some(task=>scanJobRepairStage(job,task)));
   const count = key=>work.reduce((total,task)=>total+(task[key] || 0),0);
   const activeStage = current ? job.activeStage || scanJobStageName(current) : null;
   const activeProvider = current ? job.activeProvider ??
-    (activeStage==='extract' ? job.options?.provider : activeStage==='verify' ? job.options?.verifier :
-      ['solve','classify'].includes(activeStage) ? job.options?.solverProvider :
-        activeStage==='answer_verify' ? job.options?.solverVerifierProvider : null) : null;
+    (['extract','layout','shared','answer_key'].includes(activeStage) ? options.provider : activeStage==='verify' ? options.verifier :
+      ['solve','classify'].includes(activeStage) ? options.solverProvider :
+        activeStage==='answer_verify' ? options.solverVerifierProvider : null) : null;
+  const stageProviders = scanJobProvenance(job,logs);
+  const extracted = count('extracted');
+  const sourceVerified = work.reduce((total,task)=>total+(task.sourceVerified ??
+    (task.stage==='done' ? task.extracted || 0 : 0)),0);
+  const solved = count('solved');
   const answerVerified = count('verified');
+  const classify = options.classify || options.difficulty;
+  const classified = work.reduce((total,task)=>total+(task.classified ??
+    (classify && task.stage==='done' ? task.extracted || 0 : 0)),0);
+  const needed = stage=>work.some(task=>[scanJobStageName(task),task.resumeStage].includes(stage));
+  const waiting = extractedPages<work.length;
+  const progress = {
+    extract:scanJobProgress(extractedPages,work.length),
+    verify:scanJobProgress(sourceVerified,extracted,waiting || needed('verify')),
+    solve:options.solve ? scanJobProgress(solved,extracted,waiting || needed('solve')) : null,
+    answer_verify:options.solve && options.verify ? scanJobProgress(answerVerified,extracted,waiting || needed('answer_verify')) : null,
+    classify:classify ? scanJobProgress(classified,extracted,waiting || needed('classify')) : null,
+    overall:scanJobProgress(pages.done,work.length),
+  };
+  const verificationMode = options.verificationMode===scanJobCrosscheck ? scanJobCrosscheck : 'independent';
+  const waitingForSource = job.status==='queued' && work.some(scanJobWaitingForSource) &&
+    work.every(task=>scanJobTerminal.has(task.stage) || scanJobWaitingForSource(task));
   return {id:job.id,documentId:job.documentId,examId:job.examId,name:job.name,title:job.title,
-    schemaVersion:job.schemaVersion || 1,engineVersion:scanJobSchemaVersion,
-    start:job.start,end:job.end,status:job.status,options:{...job.options,maxCalls:job.maxCalls,maxTokens:job.maxTokens},
+    schemaVersion:job.schemaVersion || 1,engineVersion:scanJobEngineVersion,
+    start:job.start,end:job.end,status:job.status,options:{...options,verificationMode,maxCalls:job.maxCalls,maxTokens:job.maxTokens},
     maxCalls:job.maxCalls,maxTokens:job.maxTokens,missingPages:work.filter(task=>!task.uploaded).map(task=>task.page),
     total_pages:work.length,completed_pages:pages.done,pending_pages:pages.pending,retry_pages:pages.retry,
     active_pages:pages.active,review_pages:pages.review,failed_pages:pages.failed,
     active_page:current?.page ?? null,active_stage:activeStage,active_question:current ? job.activeQuestion || null : null,
-    active_provider:activeProvider ?? null,active_since:current ? scanJobTime(job.leaseStarted) : null,
+    active_provider:scanJobProvider(activeProvider,scanJobProviderNames),active_since:current ? scanJobTime(job.leaseStarted) : null,
+    active_model:current ? scanJobModel(job.activeModel) : null,
     active_attempt:current ? job.activeAttempt || (current.attempts || 0)+1 : null,
-    next_retry_at:scanJobTime(Math.max(retry?.due || 0,job.dailyRetryAt || 0)),retry_reason:retry?.retryReason || retry?.lastError ||
+    next_retry_at:scanJobTime(Math.max(retry?.due || 0,job.dailyRetryAt || 0)),retry_reason:scanJobErrorCode(retry?.retryReason || retry?.lastError ||
       (retry && !retry.repairRequested && scanJobLegacyTask(job,retry) ?
-        logs.findLast(entry=>entry.code && entry.page===retry.page)?.code : '') || '',
+        logs.findLast(entry=>entry.code && entry.page===retry.page)?.code : '')),
     can_retry:canRetry,retry_requires_budget:canRetry && scanJobBudgetExhausted(job),
-    extracted_pages:extractedPages,extraction_percent:work.length ? Math.floor(extractedPages/work.length*100) : 0,
-    extracted_questions:count('extracted'),source_verified_questions:work.reduce((total,task)=>
-      total+(task.sourceVerified ?? (task.stage==='done' ? task.extracted || 0 : 0)),0),solved_questions:count('solved'),
-    answer_verified_questions:answerVerified,verified_questions:answerVerified,
-    current_stage:job.status==='uploading' ? 'render' : activeStage || (job.status==='completed' ? 'done' : job.status),
+    can_reconfigure_verification:scanJobCanReconfigure(job,now),verification_mode:verificationMode,
+    stageProviders,stage_progress:progress,pause_reason:pauseReason,
+    extracted_pages:extractedPages,extraction_percent:progress.extract.percent,
+    extracted_questions:extracted,source_verified_questions:sourceVerified,solved_questions:solved,
+    answer_verified_questions:answerVerified,verified_questions:answerVerified,classified_questions:classified,
+    current_stage:activeStage || (job.status==='uploading' ? 'render' : job.status==='completed' ? 'done' :
+      waitingForSource ? 'waiting_source' : job.status),
     retry_count:job.retryCount,calls:job.calls,tokens:job.tokens,unknown_usage_calls:job.unknownTokenCalls || 0,
     reserved_unknown_tokens:job.unknownTokenReserve || 0,daily_calls:job.dailyCalls ?? null,daily_call_limit:job.dailyCallLimit ?? null,estimated_calls:scanJobEstimatedCalls(job,work),
     elapsed_ms:job.processingMs || 0,
-    last_error:(job.status==='paused' && job.lastError) || lastError,logs,
+    last_error:pausedCode || lastError,logs:scanJobPublicLogs(logs,unresolved,pausedCode),
     created_at:new Date(job.createdAt).toISOString(),updated_at:new Date(job.updatedAt).toISOString(),
-    percent:work.length ? Math.floor(pages.done/work.length*100) : 0};
+    percent:progress.overall.percent};
 }
 
 const scanJobProvider = (value,allowed) => allowed.includes(value) ? value : null;
+
+function scanJobVerificationConfig(options) {
+  return {
+    verificationMode:options?.verificationMode===scanJobCrosscheck ? scanJobCrosscheck : 'independent',
+    verifier:scanJobProvider(options?.verifier,scanJobProviderNames),
+    solverProvider:scanJobProvider(options?.solverProvider,scanJobProviderNames),
+    solverVerifierProvider:scanJobProvider(options?.solverVerifierProvider,scanJobProviderNames),
+  };
+}
+
 function scanJobOptions(value = {}) {
+  const mode = value.verificationMode ?? 'independent';
+  if (!['independent',scanJobCrosscheck].includes(mode)) scanJobFail('invalid-request');
+  const crosscheck = mode===scanJobCrosscheck;
+  const verifiers = crosscheck ? ['teamsoclo'] : ['claude','grok'];
   const options = {retry:value.retry!==false,autoResume:value.autoResume!==false,solve:value.solve===true,
     detailed:value.detailed===true,verify:value.verify===true,classify:value.classify===true,difficulty:value.difficulty===true,
     provider:scanJobProvider(value.provider,['openai','teamsoclo']),
-    verifier:scanJobProvider(value.verifier,['claude','grok']),
-    solverProvider:scanJobProvider(value.solverProvider,['openai','teamsoclo','claude','grok']),
-    solverVerifierProvider:scanJobProvider(value.solverVerifierProvider,['claude','grok'])};
-  if (!options.provider || ((options.solve || options.classify || options.difficulty) && !options.solverProvider) ||
-      (options.solve && options.verify && (!options.solverVerifierProvider || options.solverVerifierProvider===options.solverProvider))) {
+    verifier:scanJobProvider(value.verifier,verifiers),
+    solverProvider:scanJobProvider(value.solverProvider,scanJobProviderNames),
+    solverVerifierProvider:scanJobProvider(value.solverVerifierProvider,verifiers)};
+  const needsSolver = options.solve || options.classify || options.difficulty;
+  const needsAnswerVerifier = options.solve && options.verify;
+  if (!options.provider || (needsSolver && !options.solverProvider) ||
+      (needsAnswerVerifier && (!options.solverVerifierProvider || (!crosscheck && options.solverVerifierProvider===options.solverProvider))) ||
+      (crosscheck && (options.provider!=='teamsoclo' || !options.verifier || (needsSolver && options.solverProvider!=='teamsoclo'))) ||
+      (!crosscheck && (value.verifier==='teamsoclo' || value.solverVerifierProvider==='teamsoclo'))) {
     scanJobFail('invalid-request');
   }
-  return options;
+  return {...options,verificationMode:mode};
 }
 
 function scanJobBudgets(input, previous) {
@@ -167,7 +290,9 @@ async function scanJobCreate(db, uid, input, now) {
   if (!name || !title || !scanJobAsset.test(documentId) || (examId && !scanJobKey.test(examId)) ||
       !scanJobInt(start,1,10000) || !scanJobInt(end,start,10000) || end-start>=1000) scanJobFail('invalid-request');
   const options = scanJobOptions(input.options || {});
-  const id = await bankSolveHash(JSON.stringify([uid,documentId,examId,start,end,options]));
+  const {verificationMode,...legacyOptions} = options;
+  const id = await bankSolveHash(JSON.stringify([uid,documentId,examId,start,end,
+    verificationMode===scanJobCrosscheck ? options : legacyOptions]));
   const paths = scanJobPaths(db,id);
   return db.runTransaction(async tx => {
     const existing = await scanJobGet(tx,paths.job);
@@ -285,7 +410,49 @@ export function scanJobSchedule(job, now) {
   job.status = pending.length ? 'queued' : job.tasks.every(task=>task.stage==='done') ? 'completed' : 'review';
 }
 
-function scanJobControl(job, input, now, legacyTargets) {
+async function scanJobReconfigureVerification(job,input,now,checkTeamSoclo) {
+  if (input.confirmation!==true || input.verificationMode!==scanJobCrosscheck) scanJobFail('invalid-request');
+  if (job.options?.verificationMode===scanJobCrosscheck) return false;
+  if (!scanJobCanReconfigure(job,now)) scanJobFail('scan-job-state');
+  if (!(await checkTeamSoclo())) scanJobFail('configuration-error');
+  const options = job.options || {};
+  const answerVerification = options.solve && options.verify;
+  const needsSolver = options.solve || options.classify || options.difficulty;
+  job.options = {...options,verificationMode:scanJobCrosscheck,verifier:'teamsoclo',
+    ...(needsSolver && {solverProvider:'teamsoclo'}),...(answerVerification && {solverVerifierProvider:'teamsoclo'})};
+  job.verificationChange = {event:'configuration_change',at:new Date(now).toISOString(),
+    from:scanJobVerificationConfig(options),to:scanJobVerificationConfig(job.options)};
+  scanJobLog(job,job.verificationChange);
+  job.pauseReason = '';
+  let hasRepairs = false;
+  for (const task of job.tasks) {
+    if (!task.uploaded || ['done','extract'].includes(task.stage)) continue;
+    const repair = scanJobRepairStage(job,task);
+    const legacy = scanJobLegacyTask(job,task);
+    const source = repair!=='extract' && (task.stage==='verify' || repair==='verify' ||
+      (task.stage==='review' && task.extracted>0 && (!options.verifier || task.sourceVerified<task.extracted ||
+        (legacy && task.sourceVerified===undefined))));
+    const answer = answerVerification && (task.nextQuestionStage==='answer_verify' || task.resumeStage==='answer_verify' ||
+      (legacy && (task.currentStage==='answer_verify' || (repair==='retry-questions' && task.solved===undefined))) ||
+      task.solved>(task.verified || 0));
+    if (!source && !answer) continue;
+    if (source) Object.assign(task,{stage:'verify',verifyIndividual:true,outputTokens:0});
+    else task.stage = 'retry-questions';
+    if (answer) task.verificationRepair = true;
+    if (repair && repair!=='extract') task.resumeStage = '';
+    Object.assign(task,{attempts:0,lost:0,due:now,repairRequested:true,retryReason:'',lastError:''});
+    hasRepairs = true;
+  }
+  if (hasRepairs) {
+    job.resumeRequested = true;
+    job.lastError = scanJobBudgetExhausted(job) ? 'scan-job-budget' : '';
+    job.pauseReason = job.lastError;
+    job.status = job.lastError ? 'paused' : 'queued';
+  }
+  return true;
+}
+
+async function scanJobControl(job, input, now, legacyTargets, checkTeamSoclo) {
   switch (input.action) {
     case 'start':
       if (job.status!=='uploading') return false;
@@ -295,6 +462,7 @@ function scanJobControl(job, input, now, legacyTargets) {
     case 'pause':
       if (!['queued','running'].includes(job.status)) return false;
       job.status = 'paused';
+      job.pauseReason = 'scan-job-paused';
       scanJobLog(job,{code:'scan-job-paused'});
       break;
     case 'cancel':
@@ -307,7 +475,9 @@ function scanJobControl(job, input, now, legacyTargets) {
       if (scanJobBudgetExhausted(job)) scanJobFail('scan-job-budget');
       job.resumeRequested = true;
       job.lastError = '';
+      job.pauseReason = '';
       job.status = 'queued';
+      scanJobLog(job,{event:'resume'});
       break;
     case 'retry': {
       if (!scanJobRetryable(job)) return false;
@@ -328,16 +498,49 @@ function scanJobControl(job, input, now, legacyTargets) {
       }
       job.resumeRequested = true;
       job.lastError = '';
+      job.pauseReason = '';
       job.status = 'queued';
       break;
     }
+    case 'reconfigureVerification':
+      if (!(await scanJobReconfigureVerification(job,input,now,checkTeamSoclo))) return false;
+      break;
     default: scanJobFail('invalid-request');
   }
   scanJobSchedule(job,now);
   return true;
 }
 
-export async function transactScanJob(db, uid, input, now = Date.now()) {
+function scanJobDraftRows(reviewed,draft,key) {
+  const rows = [...reviewed], seen = new Set(reviewed.map(key));
+  for (const row of draft) {
+    const id = key(row);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    rows.push({...row,verification:{status:'needs_review',issues:[]}});
+  }
+  return rows;
+}
+
+function scanJobResultPayload(task,reviewed,draft) {
+  const document = reviewed || draft;
+  if (!document?.payload) return {questions:[],groups:[],answer_key:[],warnings:[],missing:true};
+  const result = JSON.parse(document.payload);
+  if (!reviewed || !draft?.payload || task.stage==='done') return result;
+  const extracted = JSON.parse(draft.payload);
+  return {...result,
+    questions:scanJobDraftRows(result.questions || [],extracted.questions || [],row=>row.source_page+'/'+String(row.question_number).trim()),
+    groups:scanJobDraftRows(result.groups || [],extracted.groups || [],group=>group.source_page+'/'+group.from+'/'+group.to),
+  };
+}
+
+/** @param {*} db
+ * @param {string} uid
+ * @param {*} input
+ * @param {number} [now]
+ * @param {{checkTeamSoclo?: () => boolean | Promise<boolean>}} [options]
+ */
+export async function transactScanJob(db, uid, input, now = Date.now(), {checkTeamSoclo=()=>false} = {}) {
   if (!input || !uid) scanJobFail('invalid-request');
   const {action,id} = input;
   if (action==='create') return scanJobCreate(db,uid,input,now);
@@ -354,15 +557,14 @@ export async function transactScanJob(db, uid, input, now = Date.now()) {
       if (!scanJobInt(input.page,job.start,job.end)) scanJobFail('invalid-request');
       const task = job.tasks[input.page-job.start];
       const [result,staged,draft] = await tx.getAll(paths.result(input.page),paths.input(input.page),paths.extracted(input.page));
-      const reviewed = result.data();
-      const data = reviewed || draft.data(), manifest=staged.data();
-      const payload = data ? JSON.parse(data.payload) : {questions:[],groups:[],answer_key:[],warnings:[],missing:true};
+      const reviewed = result.data(), manifest = staged.data();
+      const payload = scanJobResultPayload(task,reviewed,draft.data());
       return {...payload,answer_key:reviewed ? payload.answer_key || [] : [],
         warnings:[...new Set([...(payload.warnings || []),...(payload.audit || []),
         ...(task.duplicatePage ? ['Có câu trùng bản chép ở trang '+task.duplicatePage+'. Đối chiếu PDF gốc.'] : [])])],
         sourceAssetId:manifest?.assetId ?? null,source_page:input.page,pageStatus:task.stage};
     }
-    const changed = action==='stage' ? await scanJobStage(tx,paths,job,input) : scanJobControl(job,input,now,legacyTargets);
+    const changed = action==='stage' ? await scanJobStage(tx,paths,job,input) : await scanJobControl(job,input,now,legacyTargets,checkTeamSoclo);
     if (changed) {
       job.updatedAt = now;
       tx.set(paths.job,job);
@@ -379,7 +581,14 @@ export async function handleScanJobs(request,env,reply) {
     if (!user || user.status==='banned' || (uid!==OWNER_UID && user.role!=='admin')) scanJobFail('admin-required');
     const input = await researchBody(request,scanJobBodyLimit);
     if (env.RESEARCH_SCAN_JOBS!=='1' && !['list','get','result','pause','cancel'].includes(input?.action)) scanJobFail('scan-job-disabled');
-    return reply({ok:true,result:await transactScanJob(firestore(env),uid,input)});
+    let teamSocloConfigured;
+    const checkTeamSoclo = async () => {
+      if (teamSocloConfigured!==undefined) return teamSocloConfigured;
+      const config = await readDocument(env,aiConfigPath);
+      teamSocloConfigured = Boolean(await aiResearchCredential(env,'teamsoclo',config).catch(()=>null));
+      return teamSocloConfigured;
+    };
+    return reply({ok:true,result:await transactScanJob(firestore(env),uid,input,Date.now(),{checkTeamSoclo})});
   } catch (error) {
     const code = error.code || error.message;
     return reply({ok:false,error:Object.hasOwn(scanJobStatuses,code) ? code : 'database-error'},scanJobStatuses[code] || 503);

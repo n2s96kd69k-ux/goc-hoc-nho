@@ -8,7 +8,7 @@ const modeLabels = {solve:'AI giải câu hỏi',verify:'Kiểm chứng lại đ
 const providerLabels = {openai:'OpenAI',teamsoclo:'TeamSoclo / GPT',claude:'Claude',grok:'Grok',gemini:'Gemini'};
 const optionLabels = {
   detailed:'Tạo lời giải chi tiết cho từng câu hỏi.',
-  verify:'Sử dụng AI thứ hai kiểm chứng đáp án.',
+  verify:'Kiểm chứng đáp án bằng lượt AI riêng.',
   classify:'Phân loại câu hỏi theo môn học và chuyên đề.',
   difficulty:'Tự động xác định độ khó của câu hỏi.',
 };
@@ -30,7 +30,8 @@ const errors = {
   'bank-solve-format':'Nhà cung cấp AI trả kết quả thiếu hoặc sai định dạng.',
   'bank-solve-timeout':'Nhà cung cấp AI phản hồi quá lâu.',
   'bank-solve-interrupted':'Lượt xử lý trước bị gián đoạn. Hãy thử lại câu này.',
-  'bank-solve-verifier':'Cần cấu hình nhà cung cấp AI kiểm chứng độc lập.',
+  'bank-solve-verifier':'Cấu hình AI hiện tại chưa hỗ trợ phương thức kiểm chứng đã chọn.',
+  'bank-ai-capability':'Mô hình AI đã chọn chưa hỗ trợ tính năng cần cho lượt kiểm chứng.',
   'bank-solve-images':'Cần kiểm tra lại hình minh họa và dữ kiện đính kèm.',
   'bank-solve-operation':'Mã lượt xử lý không khớp. Thử lại với lượt mới.',
   'bank-solve-network':'Mất kết nối khi xử lý câu hỏi. Có thể thử lại từ tiến trình đã lưu.',
@@ -48,31 +49,83 @@ const stopOn = new Set([...unresolved,'unauthenticated','admin-required','not-fo
   'bank-solve-verifier','bank-solve-provider-changed','service-auth-failed','configuration-error']);
 
 const solverError = code => Object.assign(Error(errors[code] || 'Chưa xử lý được câu hỏi.'),{code});
-const configSignature = config => JSON.stringify([config.solverProvider,config.verifierProvider]);
-const readOptions = options => Object.fromEntries(Object.keys(optionLabels).map(key=>[key,options?.[key]===true]));
+const configSignature = config => JSON.stringify([config.solverProvider,config.solverModel,config.verifierProvider,
+  config.verifierModel,config.verifierOptions]);
+export const teamCrosscheck = 'teamsoclo_crosscheck';
+export const teamCrosscheckLabel = 'Kiểm tra chéo bằng GPT TeamSoclo';
+const readOptions = options => ({
+  ...Object.fromEntries(Object.keys(optionLabels).map(key=>[key,options?.[key]===true])),
+  ...(options?.verificationMode===teamCrosscheck && {verificationMode:teamCrosscheck}),
+});
+
+const verificationSelect = '<label class="research-wide" data-solver-method hidden><span>Phương thức kiểm chứng</span>' +
+  '<select name="solver_verification_mode" disabled></select></label>';
 
 export const solverOptionsHtml = (options, keys = Object.keys(optionLabels)) => keys.map(key=>
   '<label class="research-check research-wide"><input type="checkbox" name="solver_' + key + '"' +
-    (options?.[key] ? ' checked' : '') + '> ' + optionLabels[key] + '</label>').join('');
+    (options?.[key] ? ' checked' : '') + '> ' + optionLabels[key] + '</label>').join('') +
+  verificationSelect;
 
-export const solverFormOptions = form => Object.fromEntries(Object.keys(optionLabels).map(key=>
-  [key,form.elements['solver_'+key]?.checked===true]));
+export const solverFormOptions = form => readOptions({
+  ...Object.fromEntries(Object.keys(optionLabels).map(key=>[key,form.elements['solver_'+key]?.checked===true])),
+  verificationMode:form.elements.solver_verification_mode?.value,
+});
+
+const providerModel = (provider,model) =>
+  [(Object.hasOwn(providerLabels,provider) && providerLabels[provider]) || 'API đã cấu hình',model].filter(Boolean).join(' / ');
+
+export function solverVerifier(config,options) {
+  if (options?.verificationMode===teamCrosscheck) {
+    return config?.verifierOptions?.find(item=>item.provider==='teamsoclo' && item.verificationMode===teamCrosscheck) ||
+      (config?.verifierProvider==='teamsoclo' && config.verifierConfigured
+        ? {provider:'teamsoclo',model:config.verifierModel,verificationMode:teamCrosscheck} : null);
+  }
+  return config?.verifierConfigured ? {provider:config.verifierProvider,model:config.verifierModel,
+    verificationMode:config.verificationMode} : null;
+}
+
+export function syncSolverVerification(form,config,{enabled,locked = false,selectedMode} = {}) {
+  const select = form.elements.solver_verification_mode;
+  if (!select) return;
+  const defaultVerifier = solverVerifier(config);
+  const options = new Map();
+  if (defaultVerifier && defaultVerifier.provider!=='teamsoclo') {
+    options.set('', 'Đối chiếu bằng ' + providerModel(defaultVerifier.provider,defaultVerifier.model));
+  }
+  const team = solverVerifier(config,{verificationMode:teamCrosscheck});
+  if (team) options.set(teamCrosscheck,teamCrosscheckLabel);
+  const value = selectedMode ?? (options.has(select.value) ? select.value : options.keys().next().value);
+  const markup = [...options].map(([key,label])=>'<option value="' + key + '">' + esc(label) + '</option>').join('');
+  if (select.innerHTML!==markup) select.innerHTML = markup;
+  if (options.has(value)) select.value = value;
+  select.parentElement.hidden = !enabled || !options.size;
+  select.disabled = locked || select.parentElement.hidden;
+}
 
 export function solverCapabilityError(config, mode, options) {
   if (mode!=='verify' && !config?.solverConfigured) return errors['bank-solve-disabled'];
-  if ((mode==='verify' || options?.verify) && !config?.verifierConfigured) return errors['bank-solve-verifier'];
+  if ((mode==='verify' || options?.verify) && !solverVerifier(config,options)) return errors['bank-solve-verifier'];
   return '';
 }
 
 export function solverProviderNotice(config, mode, options) {
   if (!config) return '';
-  const solver = providerLabels[config.solverProvider] || 'API giải đề đã cấu hình';
-  const verifier = providerLabels[config.verifierProvider] || 'API kiểm chứng đã cấu hình';
-  const providers = mode==='verify'
-    ? verifier + (config.solverConfigured ? ' và có thể gửi đến ' + solver + ' để tạo lời giải độc lập' : '')
-    : solver + (options?.verify && config.verifierConfigured ? ' và ' + verifier : '');
-  return 'Dữ liệu gửi đến ' + providers +
-    ' có thể gồm nội dung câu hỏi, hình và dữ kiện liên quan. Các lượt gọi API có thể tính phí.';
+  const checking = mode==='verify' || options?.verify;
+  const verifier = checking ? solverVerifier(config,options) : null;
+  const sendTo = [...new Set([config.solverConfigured && providerModel(config.solverProvider,config.solverModel),
+    verifier && providerModel(verifier.provider,verifier.model)].filter(Boolean))].join(' và ');
+  let method = '';
+  if (verifier?.provider==='teamsoclo') {
+    method = teamCrosscheckLabel + ' qua các lượt riêng' +
+      (config.solverProvider==='teamsoclo' && config.solverModel===verifier.model
+        ? ' dùng cùng nhà cung cấp và mô hình.' : '.');
+  } else if (verifier) {
+    method = verifier.provider!==config.solverProvider
+      ? 'Kiểm chứng bằng nhà cung cấp riêng ' + providerModel(verifier.provider,verifier.model) + '.'
+      : 'Kiểm chứng bằng lượt riêng của ' + providerModel(verifier.provider,verifier.model) + '.';
+  }
+  return [method,'Dữ liệu gửi đến ' + sendTo +
+    ' có thể gồm nội dung câu hỏi, hình và dữ kiện liên quan. Các lượt gọi API có thể tính phí.'].filter(Boolean).join(' ');
 }
 
 async function solverRequest(user, input, signal, timeout = 175000) {
@@ -209,7 +262,7 @@ export function openBankSolver(root,{
     '<p><strong>' + esc(title) + '</strong> · ' + (queue?.items.length || items.length) + ' câu</p>' +
     '<p data-solver-provider></p><form class="research-form">' +
     (optionKeys.length ? '<fieldset class="research-wide"><legend>Tùy chọn</legend>' +
-      solverOptionsHtml(queue?.options || options,optionKeys) + '</fieldset>' : '') +
+      solverOptionsHtml(queue?.options || options,optionKeys) + '</fieldset>' : verificationSelect) +
     '<label class="research-check research-wide"><input name="paid" type="checkbox"> Đồng ý dùng API AI có thể tính phí.</label>' +
     '</form><div class="research-actions">' +
     button(queue ? 'Tiếp tục' : 'Bắt đầu','solver-start','','primary') +
@@ -245,6 +298,8 @@ export function openBankSolver(root,{
 
   function paint() {
     if (!visible()) return;
+    syncSolverVerification(form,config,{enabled:originalMode==='verify' || Boolean(currentOptions().verify),
+      locked:Boolean(queue) || running,selectedMode:queue?.options.verificationMode});
     const setupProblem = config ? solverCapabilityError(config,originalMode,currentOptions()) : configError;
     provider.textContent = setupProblem || (config
       ? solverProviderNotice(config,originalMode,currentOptions()) : 'Đang kiểm tra cấu hình API AI…');
@@ -299,7 +354,7 @@ export function openBankSolver(root,{
       if (!Number.isSafeInteger(row.version)) throw solverError('bank-solve-version');
       item.expectedVersion = row.version;
       item.solverProvider = config.solverProvider || undefined;
-      item.verifierProvider = queue.options.verify ? config.verifierProvider || undefined : undefined;
+      item.verifierProvider = queue.options.verify ? solverVerifier(config,queue.options)?.provider || undefined : undefined;
     }
     if (pause || !visible()) return;
     saveCheckpoint(key,queue);
@@ -319,8 +374,12 @@ export function openBankSolver(root,{
 
   async function run(retryFailed = false) {
     if (!eligible() || running || !visible() || activeJobs.has(key) || getCurrentUser()!==user) return;
-    if (!queue) queue = {id:crypto.randomUUID(),mode:originalMode,options:currentOptions(),
-      items:items.map(questionId=>({questionId,operationId:crypto.randomUUID(),state:'pending'}))};
+    if (!queue) {
+      const options = currentOptions();
+      if (!options.verify) delete options.verificationMode;
+      queue = {id:crypto.randomUUID(),mode:originalMode,options,
+        items:items.map(questionId=>({questionId,operationId:crypto.randomUUID(),state:'pending'}))};
+    }
     if (retryFailed) {
       for (const item of queue.items) {
         if (item.state!=='failed') continue;
@@ -406,6 +465,7 @@ export function openBankSolver(root,{
       const loaded = await loadBankSolverCapabilities(configRequest.signal);
       if (!visible()) return;
       config = loaded;
+      if (!queue) syncSolverVerification(form,config,{selectedMode:options?.verificationMode});
       if (autoStart && authorized && confirmedConfig && configSignature(config)===configSignature(confirmedConfig)) approval.checked = true;
       paint();
       if (autoStart && authorized && approval.checked && !checkpoint) void run();

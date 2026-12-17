@@ -32,11 +32,24 @@ const rowFor = source_page=>({source_page,question_number:String(source_page),qu
   source_bbox:[{page:source_page,x:0.1,y:0.1,w:0.9,h:0.5}],
   content_blocks:[{type:'math',latex:math}],extraction_status:'extracted',extraction_confidence:0.99,warnings:[]});
 
-async function scanFixture(t) {
+async function scanFixture(t,{restoreAiConfig=false}={}) {
   const projectId = 'demo-goc-hoc-nho';
   const env = await initializeTestEnvironment({projectId,firestore:{rules:await readFile('firestore.rules','utf8')}});
   const previousFetch = globalThis.fetch;
-  t.after(async ()=>{globalThis.fetch=previousFetch;await env.cleanup();});
+  let initialConfig;
+  if (restoreAiConfig) await env.withSecurityRulesDisabled(async ctx=>{
+    initialConfig = (await sdk.getDoc(sdk.doc(ctx.firestore(),'vactAi','config'))).data();
+  });
+  t.after(async ()=>{
+    globalThis.fetch = previousFetch;
+    try {
+      if (restoreAiConfig) await env.withSecurityRulesDisabled(async ctx=>{
+        const config = sdk.doc(ctx.firestore(),'vactAi','config');
+        if (initialConfig) await sdk.setDoc(config,initialConfig);
+        else await sdk.deleteDoc(config);
+      });
+    } finally { await env.cleanup(); }
+  });
   await env.withSecurityRulesDisabled(ctx=>sdk.setDoc(sdk.doc(ctx.firestore(),'users','scan-owner'),{role:'admin'}));
   const {privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
   const workerEnv = {FIREBASE_PROJECT_ID:projectId,FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:projectId,
@@ -309,9 +322,23 @@ test('expired lease cannot settle over a newer worker, and verified corrections 
   assert.equal((await control('result',{id,page:2})).questions[0].question_text,value.question_text);
   const old = {...value,question_latex:'x+1',content_blocks:[{type:'math',latex:'x+1'}],
     verification:{status:'needs_review',issues:[{message:'Sai dấu'}]},solver:{answer:'cũ',status:'verified'},scan_steps:{solve:'done'}};
-  await db.runTransaction(async tx=>tx.set(paths.result(2),{payload:JSON.stringify({...payload(old),warnings:['Cảnh báo đã sửa']})}));
-  await run(async(_env,{extraction})=>({result:{...extraction,verification_provider:'grok',questions:extraction.questions.map(
-    row=>({...row,verification:{status:'verified',issues:[]}}))},usage}));
+  await db.runTransaction(async tx=>{
+    tx.set(paths.result(2),{payload:JSON.stringify({...payload(old),warnings:['Cảnh báo đã sửa']})});
+    tx.set(paths.checkpoint(2),{verification:{'verify:0':{status:'done',warnings:['Cảnh báo đã sửa']}}});
+  });
+  const migrated = await transactScanJob(db,uid,{action:'reconfigureVerification',id,confirmation:true,
+    verificationMode:'teamsoclo_crosscheck'},now,{checkTeamSoclo:()=>true});
+  assert.equal(migrated.id,id);
+  let verifiedAgain = false;
+  await run(async(_env,{stage,options,extraction})=>{
+    assert.equal(stage,'verify');
+    assert.equal(options.verifier,'teamsoclo');
+    verifiedAgain = true;
+    return {result:{...extraction,verification_provider:'teamsoclo',questions:extraction.questions.map(
+      row=>({...row,verification:{status:'verified',issues:[]}}))},usage};
+  });
+  assert.equal(verifiedAgain,true);
+  await run(assert.fail);
   await run(assert.fail);
   const final = await control('result',{id,page:2});
   assert.equal(final.questions[0].question_latex,math);
@@ -353,4 +380,199 @@ test('daily quota defers all paid pages until the next Vietnam day without losin
   assert.equal(await run(),true);
   assert.deepEqual(pages,[3,4,4]);
   assert.equal((await control('get',{id})).extracted_questions,2);
+});
+
+test('saved TeamSoclo key drives the actual durable adapters and disputed answers require review',async t=>{
+  const {db,workerEnv,uid,pdf,image,store} = await scanFixture(t,{restoreAiConfig:true});
+  const model = 'gpt-6.2-sol', secret = 'fixture-only-key';
+  const keyBytes = new Uint8Array(32).fill(9);
+  const iv = new Uint8Array(12).fill(7);
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw',keyBytes,'AES-GCM',false,['encrypt']);
+  const ciphertext = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode('vact-ai:teamsoclo')},
+    key,encoder.encode(JSON.stringify([secret,model])));
+  workerEnv.VACT_AI_CONFIG_KEY = Buffer.from(keyBytes).toString('base64');
+  await db.runTransaction(async tx=>tx.set(db.doc('vactAi/config'),{
+    scanProvider:'teamsoclo',tutorProvider:null,phase2Provider:null,
+    keys:{teamsoclo:{source:'secret',iv:Buffer.from(iv).toString('base64'),ciphertext:Buffer.from(ciphertext).toString('base64')}},
+  }));
+  let now = Date.parse('2026-12-02T08:00:00+07:00');
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Đề TeamSoclo',documentId:pdf.id,start:18,end:19,
+    options:{provider:'teamsoclo',verifier:'teamsoclo',solverProvider:'teamsoclo',solverVerifierProvider:'teamsoclo',
+      verificationMode:'teamsoclo_crosscheck',verify:true,solve:true,classify:true,detailed:true}});
+  for (const page of [18,19]) await control('stage',{id,page,assetId:image.id});
+  await control('start',{id});
+
+  const stages = [];
+  const otherFetch = globalThis.fetch;
+  const nextPage = {extract:18,verify:18};
+  globalThis.fetch = async (url,init)=>{
+    const address = new URL(url);
+    if (['oauth2.googleapis.com','firestore.googleapis.com'].includes(address.hostname)) return otherFetch(url,init);
+    assert.equal(String(url),'https://gpt.teamsoclo.site/v1/responses');
+    assert.equal(init.headers.Authorization,'Bearer '+secret);
+    const body = JSON.parse(init.body);
+    assert.deepEqual(Object.keys(body).sort(),['input','instructions','max_output_tokens','model','store']);
+    assert.equal(body.model,model);
+    assert.equal(body.store,false);
+    const content = typeof body.input==='string' ? [] : body.input[0].content;
+    const inputText = typeof body.input==='string' ? body.input : content[0].text;
+    const answerCheck = body.instructions.includes('Tự giải lại');
+    const classify = body.instructions.includes('Phân loại câu hỏi');
+    const sourceCheck = body.instructions.includes('mỗi index');
+    const solverPacket = !sourceCheck && inputText.startsWith('{') ? JSON.parse(inputText) : null;
+    let result;
+    if (solverPacket) {
+      const page = Number(solverPacket.question_number);
+      const stage = answerCheck ? 'answer_verify' : classify ? 'classify' : 'solve';
+      stages.push([stage,page]);
+      assert.match(inputText,/sqrt/);
+      assert.doesNotMatch(inputText,/FIXTURE_PRIOR_REASONING|OFFICIAL_ONLY/);
+      const answer = page===19 && answerCheck ? '2' : '1';
+      result = classify ? {status:'classified',subject:'Toán',topic:'Tích phân',difficulty:'medium',notes:''}
+        : answerCheck ? {status:'solved',answer,notes:'Đọc lại đề'}
+        : {status:'solved',answer,explanation:'FIXTURE_PRIOR_REASONING',quick_solution:'Đổi biến',notes:'',
+          subject:'',topic:'',difficulty:''};
+    } else {
+      assert.ok(content.some(part=>part.type==='input_image'));
+      const page = sourceCheck ? nextPage.verify++ : nextPage.extract++;
+      stages.push([sourceCheck ? 'verify' : 'extract',page]);
+      const question = {...rowFor(page),shared_context:'',review_note:'',table_text:'',correct_answer:'OFFICIAL_ONLY',
+        content_blocks:[{type:'text',text:'Tính tích phân',latex:'',region:null,rows:[]},
+          {type:'math',text:'',latex:math,region:null,rows:[]}],
+        option_blocks:{A:[],B:[],C:[],D:[]}};
+      result = sourceCheck ? {questions:[{index:0,status:'verified',issues:[]}],groups:[],answer_key:[],issues:[]}
+        : {questions:[question],groups:[],answer_key:[],warnings:[]};
+    }
+    return Response.json({status:'completed',usage:{total_tokens:48},output_text:JSON.stringify(result)});
+  };
+  let job;
+  for (let attempt=0;attempt<40;attempt++) {
+    await runNextScanJob(db,workerEnv,{clock:()=>now});
+    job = await control('get',{id});
+    if (['completed','review','paused'].includes(job.status)) break;
+    now+=20000;
+  }
+  assert.equal(job.status,'review',JSON.stringify({job,stages}));
+  assert.equal(job.source_verified_questions,2,JSON.stringify({job,stages}));
+  assert.equal(job.verified_questions,1,JSON.stringify({job,stages}));
+  assert.equal(job.classified_questions,2);
+  assert.equal(job.unknown_usage_calls,0);
+  assert.ok(!JSON.stringify(job).includes(secret));
+  for (const page of [18,19]) {
+    const result = await control('result',{id,page});
+    const [row] = result.questions;
+    assert.equal(row.question_latex,math);
+    assert.equal(row.verification.method,'teamsoclo_crosscheck');
+    assert.equal(row.solver.status,page===18 ? 'verified' : 'needs_review');
+    assert.equal(row.solver.verificationMethod,'same_model');
+    assert.deepEqual(stages.filter(([,n])=>n===page).map(([stage])=>stage),
+      page===18 ? ['extract','verify','solve','answer_verify','classify']
+        : ['extract','verify','solve','answer_verify','answer_verify','classify']);
+  }
+  const [verified] = (await control('result',{id,page:18})).questions;
+  const payload = {exam_sets:[{id:'team-draft',title:'Đề TeamSoclo',attachments:[pdf.id]}],questions:[{
+    ...verified,exam_id:'team-draft',_scanQuestionId:verified.scan_question_id,attachments:[image.id],
+    extraction_version:3,extraction_verification:{...verified.verification,provider:'teamsoclo'},source_image:image.id,
+    source_bbox:verified.source_bbox.map(box=>({...box,asset_id:image.id})),
+  }]};
+  const prepared = await store.prepareImport(payload,null,false,[],{scanJobId:id});
+  const [questionId] = await store.commitImport(prepared);
+  const saved = await store.get('questions',questionId);
+  assert.equal(saved.content_blocks[1].latex,math);
+  assert.equal(saved.extraction_verification.method,'teamsoclo_crosscheck');
+  assert.equal(saved.source_image,image.id);
+  assert.equal((await store.prepareImport(payload,null,false,[],{scanJobId:id})).rows.length,0);
+});
+
+test('configuration rejection pauses shared work and resumes verification from the saved draft',async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = Date.parse('2026-12-03T08:00:00+07:00');
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Khôi phục kiểm định',documentId:pdf.id,start:20,end:22,
+    options:{provider:'teamsoclo',verifier:'teamsoclo',verificationMode:'teamsoclo_crosscheck'}});
+  for (const page of [20,21,22]) await control('stage',{id,page,assetId:image.id});
+  await control('start',{id});
+  const seen = [];
+  let rejected = true;
+  const providers = {
+    vision(_env,{stage,through,extraction}) {
+      seen.push([stage,through]);
+      if (stage==='verify' && rejected) throw Object.assign(retryError('bank-ai-upstream-request',502),{diagnostics:{
+        provider:'teamsoclo',model:'gpt-6.2-sol',endpoint:'responses',httpStatus:400,
+        upstreamErrorCode:'unsupported_parameter',upstreamErrorParam:'max_output_tokens',failureScope:'configuration',
+        rawBody:'FIXTURE_RAW_SECRET',
+      }});
+      return {result:stage==='extract' ? {questions:[rowFor(through)],groups:[],answer_key:[],warnings:[]} :
+        {...extraction,verification_provider:'teamsoclo',verification_mode:'teamsoclo_crosscheck',
+          questions:extraction.questions.map(row=>({...row,verification:{status:'verified',issues:[]}}))},usage};
+    },solve:assert.fail,compare:assert.fail,
+  };
+  const run = async()=>{now+=1000;return runNextScanJob(db,workerEnv,{clock:()=>now,providers});};
+  for (let cycle=0;cycle<8 && (await control('get',{id})).status!=='paused';cycle++) await run();
+  const paused = await control('get',{id});
+  assert.equal(paused.status,'paused');
+  assert.equal(paused.pause_reason,'scan-job-upstream-config');
+  assert.equal(seen.filter(([stage])=>stage==='verify').length,1);
+  assert.equal(await run(),false);
+  assert.partialDeepStrictEqual(paused.logs.find(log=>log.code==='bank-ai-upstream-request').diagnostics,
+    {httpStatus:400,upstreamErrorCode:'unsupported_parameter',upstreamErrorParam:'max_output_tokens',failureScope:'configuration'});
+  assert.doesNotMatch(JSON.stringify(paused),/FIXTURE_RAW_SECRET/);
+  const stored = await db.runTransaction(async tx=>(await tx.get(scanJobPaths(db,id).job)).data());
+  assert.doesNotMatch(JSON.stringify(stored.logs),/FIXTURE_RAW_SECRET/);
+  assert.equal((await control('result',{id,page:20})).questions[0].question_latex,math);
+
+  rejected = false;
+  await control('resume',{id});
+  for (let cycle=0;cycle<12 && (await control('get',{id})).status!=='completed';cycle++) await run();
+  const completed = await control('get',{id});
+  assert.equal(completed.status,'completed');
+  assert.equal(completed.source_verified_questions,3);
+  assert.equal(completed.pause_reason,'');
+  assert.deepEqual(seen.filter(([stage])=>stage==='extract').map(([,page])=>page),[20,21,22]);
+});
+
+test('a question waits for verified shared data from a delayed prior page while unrelated work proceeds',async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = Date.parse('2026-12-04T08:00:00+07:00');
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Dữ kiện nối trang',documentId:pdf.id,start:1,end:3,
+    options:{provider:'teamsoclo',verifier:'grok',solverProvider:'teamsoclo',solve:true}});
+  for (const page of [1,2,3]) await control('stage',{id,page,assetId:image.id});
+  await control('start',{id});
+  const group = {source_page:1,from:2,to:2,text:'Dữ kiện chung',source_bbox:[{page:1,x:.2,y:.2,w:.5,h:.3}],
+    content_blocks:[{type:'math',latex:math}],warnings:[]};
+  const seen = [];
+  const providers = {
+    vision(_env,{stage,through,extraction}) {
+      if (stage==='extract') {
+        const row = rowFor(through);
+        if (through===2) row.shared_group = {source_page:1,from:2,to:2};
+        return {result:{questions:[row],groups:through===1 ? [group] : [],answer_key:[],warnings:[]},usage};
+      }
+      if (through===1 && !seen.includes('deferred')) {
+        seen.push('deferred');
+        throw retryError('bank-ai-overloaded',503,45000);
+      }
+      seen.push('verified:'+through);
+      const verification = {status:'verified',issues:[]};
+      return {result:{...extraction,verification_provider:'grok',groups:extraction.groups.map(item=>({...item,verification})),
+        questions:extraction.questions.map(row=>({...row,verification}))},usage};
+    },
+    solve(_env,{row,group}) {
+      seen.push('solved:'+row.source_page);
+      if (row.source_page===2) assert.equal(group.content_blocks[0].latex,math);
+      return {result:{status:'solved',answer:'1',provider:'teamsoclo'},usage};
+    },compare:assert.fail,
+  };
+  for (let cycle=0;cycle<35;cycle++) {
+    const ran = await runNextScanJob(db,workerEnv,{clock:()=>now,random:()=>0.5,providers});
+    const state = await control('get',{id});
+    if (state.status==='completed' || state.status==='review') break;
+    now+=ran ? 1000 : 15000;
+  }
+  assert.equal((await control('get',{id})).status,'completed',JSON.stringify(seen));
+  assert.ok(seen.indexOf('solved:3')<seen.indexOf('verified:1'),JSON.stringify(seen));
+  assert.ok(seen.indexOf('verified:1')<seen.indexOf('solved:2'),JSON.stringify(seen));
 });

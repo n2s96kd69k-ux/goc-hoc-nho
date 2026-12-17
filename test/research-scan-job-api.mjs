@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scanJobPaths,scanJobSummary,transactScanJob} from '../worker/scan-jobs.mjs';
+import {hash} from '../js/research/model.mjs';
 
 const now = 1700000000000;
 const asset = value=>value.toString(16).padStart(64,'0');
@@ -33,14 +34,19 @@ function scanJobFixture() {
 test('scan job summary classifies each page once and preserves historical errors',()=>{
   const work = Array.from({length:17},(_,index)=>({page:index+6,stage:'extract',uploaded:true,lastServedAt:0}));
   Object.assign(work[0],{attempts:1,retryReason:'bank-ai-timeout',due:now+30000,lastError:'bank-ai-timeout'});
-  Object.assign(work[1],{stage:'questions',extracted:5,sourceVerified:5,solved:4,verified:3,extractionDone:true});
+  Object.assign(work[1],{stage:'questions',extracted:5,sourceVerified:5,solved:4,verified:3,classified:2,extractionDone:true});
   Object.assign(work[2],{stage:'done',extractionDone:true});
   Object.assign(work[3],{stage:'review',resumeStage:'verify',extractionDone:true});
   Object.assign(work[4],{stage:'failed',resumeStage:'extract'});
   const job = {tasks:work,schemaVersion:2,status:'running',activePage:7,lease:'live',leaseStarted:now-5000,
     leaseExpires:now+10000,activeStage:'answer_verify',activeQuestion:'4',activeProvider:'grok',activeAttempt:2,
+    options:{solve:true,verify:true,classify:true},stageProviders:{answer_verify:{provider:'grok',model:'grok-4.20-0309-non-reasoning'}},
     createdAt:now-40000,updatedAt:now,lastError:'bank-ai-incomplete',unknownTokenCalls:2,
-    logs:[{page:6,code:'bank-ai-timeout'},{page:8,code:'bank-ai-incomplete'}]};
+    logs:[{page:6,code:'bank-ai-timeout',at:'2023-11-14T22:13:10.000Z',
+      diagnostics:{provider:'teamsoclo',model:'gpt-6.2-sol',httpStatus:504,upstreamErrorParam:'input[0]',
+        requestId:'req_good',durationMs:2000,incompleteReason:'timeout',failureScope:'unknown',credential:'secret',
+        upstreamBody:'private PDF and credential'}},
+    {page:8,code:'bank-ai-incomplete',at:'2023-11-14T22:13:15.000Z'}]};
   const state = scanJobSummary(job,now);
   assert.deepEqual(['pending','active','retry','completed','review','failed'].map(name=>state[name+'_pages']),[12,1,1,1,1,1]);
   assert.equal(state.total_pages,17);
@@ -54,7 +60,14 @@ test('scan job summary classifies each page once and preserves historical errors
   assert.equal(state.extracted_pages,3);
   assert.equal(state.extraction_percent,17);
   assert.deepEqual([state.extracted_questions,state.source_verified_questions,state.solved_questions,
-    state.answer_verified_questions,state.unknown_usage_calls],[5,5,4,3,2]);
+    state.answer_verified_questions,state.classified_questions,state.unknown_usage_calls],[5,5,4,3,2,2]);
+  assert.deepEqual(state.stage_progress.classify,{completed:2,total:5,percent:40});
+  assert.equal(state.stage_progress.verify.percent,99);
+  assert.equal(state.percent,5);
+  assert.deepEqual(state.stageProviders,job.stageProviders);
+  assert.deepEqual(state.logs.map(log=>[log.page,log.current]),[[8,false],[6,true]]);
+  assert.deepEqual(state.logs[1].diagnostics,{provider:'teamsoclo',model:'gpt-6.2-sol',httpStatus:504,
+    upstreamErrorParam:'input[0]',requestId:'req_good',durationMs:2000,incompleteReason:'timeout',failureScope:'unknown'});
   assert.equal(scanJobSummary(job,now+10001).active_pages,0);
 
   Object.assign(work[0],{stage:'done',lastError:'',retryReason:'',due:0});
@@ -62,6 +75,29 @@ test('scan job summary classifies each page once and preserves historical errors
   assert.equal(recovered.last_error,'');
   assert.equal(recovered.logs.length,2);
   assert.equal(recovered.next_retry_at,null);
+});
+
+test('new jobs require explicit TeamSoclo cross-check and keep the legacy independent duplicate key',async()=>{
+  const {db,records} = scanJobFixture();
+  const documentId = asset(199);
+  const input = {action:'create',documentId,start:1,end:1,name:'fixture.pdf',title:'Scan'};
+  const initial = {retry:true,autoResume:true,solve:true,detailed:false,verify:true,classify:false,difficulty:false,
+    provider:'teamsoclo',verifier:'grok',solverProvider:'teamsoclo',solverVerifierProvider:'grok'};
+  const legacyId = await hash(JSON.stringify([owner,documentId,null,1,1,initial]));
+  records.set(scanJobPaths(db,'').asset(documentId),{mime:'application/pdf',size:500});
+  const legacy = await transactScanJob(db,owner,{...input,options:initial},now);
+  assert.equal(legacy.id,legacyId);
+  assert.equal(legacy.options.verificationMode,'independent');
+  assert.equal(legacy.engineVersion,3);
+  assert.equal(legacy.schemaVersion,2);
+  const explicit = await transactScanJob(db,owner,{...input,options:{...initial,verificationMode:'independent'}},now);
+  assert.equal(explicit.id,legacyId);
+  const crosscheck = {...initial,verifier:'teamsoclo',solverVerifierProvider:'teamsoclo'};
+  await assert.rejects(transactScanJob(db,owner,{...input,options:crosscheck},now),/invalid-request/);
+  await assert.rejects(transactScanJob(db,owner,{...input,options:{...initial,solverProvider:'grok'}},now),/invalid-request/);
+  const accepted = await transactScanJob(db,owner,{...input,options:{...crosscheck,verificationMode:'teamsoclo_crosscheck'}},now);
+  assert.notEqual(accepted.id,legacyId);
+  assert.equal(accepted.options.verificationMode,'teamsoclo_crosscheck');
 });
 
 test('stage validates and deduplicates assets in a 400-target manifest',async()=>{
@@ -150,8 +186,109 @@ test('pausing and resuming a live job preserves its lease',async()=>{
     nextRun:now+10000,activePage:1,tasks:[{page:1,uploaded:true,stage:'extract',due:0}]};
   records.set(paths.job,job);
   const request = action=>transactScanJob(db,owner,{action,id},now);
-  assert.equal((await request('pause')).status,'paused');
+  const paused = await request('pause');
+  assert.equal(paused.status,'paused');
+  assert.equal(paused.pause_reason,'scan-job-paused');
   assert.equal((await request('resume')).status,'running');
   assert.equal(records.get(paths.job).lease,'claim');
   assert.equal(records.get(paths.job).nextRun,job.leaseExpires);
+  assert.equal(records.get(paths.job).pauseReason,'');
+});
+
+test('a question waiting on source is pending and exposes no retry error',()=>{
+  const task = {page:2,uploaded:true,stage:'questions',nextQuestionStage:'waiting_source',due:now+15000,
+    extractionDone:true,extracted:1,sourceVerified:1,solved:0};
+  const job = {status:'queued',createdAt:now,updatedAt:now,options:{solve:true},tasks:[task]};
+  const state = scanJobSummary(job,now);
+  assert.equal(state.pending_pages,1);
+  assert.equal(state.retry_pages,0);
+  assert.equal(state.current_stage,'waiting_source');
+  assert.equal(state.next_retry_at,null);
+  assert.equal(state.percent,0);
+});
+
+test('confirmed migration repairs old source and answer checks on the original job',async()=>{
+  const {db,records} = scanJobFixture();
+  const id = asset(10), paths = scanJobPaths(db,id);
+  const tasks = [
+    {page:1,uploaded:true,stage:'failed',extracted:2,sourceVerified:1,solved:1,resumeStage:'verify',attempts:2,lastError:'bank-ai-key'},
+    {page:2,uploaded:true,stage:'review',extracted:2,sourceVerified:2,solved:2,verified:1,resumeStage:'retry-questions'},
+    {page:3,uploaded:true,stage:'done',extracted:1,sourceVerified:1,solved:1,verified:1},
+    {page:4,uploaded:true,stage:'review',extracted:1,sourceVerified:1,solved:0,verified:0,resumeStage:'retry-questions'},
+    {page:5,uploaded:true,stage:'failed',resumeStage:'extract',extracted:1,coverageIssue:true},
+  ];
+  const job = {id,owner,documentId:asset(100),status:'paused',start:1,end:5,createdAt:now-9000,updatedAt:now-4000,
+    options:{provider:'openai',verifier:'claude',solverProvider:'grok',solverVerifierProvider:'claude',
+      solve:true,verify:true,classify:true,difficulty:true,retry:false,autoResume:false},
+    calls:12,tokens:20000,unknownTokenCalls:2,unknownTokenReserve:10000,maxCalls:25,maxTokens:100000,retryCount:2,
+    logs:[{page:1,code:'bank-ai-key'}],tasks,lastError:'bank-ai-key',pauseReason:'scan-job-upstream-config',dailyRetryAt:now+60000};
+  const preserved = new Map([
+    [paths.input(1),{assetId:asset(101),regions:[{assetId:asset(102)}]}],
+    [paths.checkpoint(1),{scopes:{'target:0':{status:'done'},'target:1':{status:'done'}},
+      verification:{'verify:0':{status:'done'},'verify:1':{status:'failed'}}}],
+    [paths.extracted(1),{payload:'draft payload'}],
+    [paths.result(1),{payload:'partial checked payload'}],
+    [paths.result(3),{payload:'completed payload'}],
+    [paths.identity('identity'),{page:3}],
+    [paths.solved('solved-cache'),{result:{status:'solved',answer:'4'}}],
+  ]);
+  for (const [path,data] of preserved) records.set(path,data);
+  records.set(paths.job,job);
+  const request = {action:'reconfigureVerification',id,confirmation:true,verificationMode:'teamsoclo_crosscheck'};
+  let credentialsChecked = 0;
+  const configured = {checkTeamSoclo:()=>{credentialsChecked++; return true;}};
+  await assert.rejects(transactScanJob(db,owner,{...request,confirmation:false},now,configured),/invalid-request/);
+  await assert.rejects(transactScanJob(db,'other-admin',request,now,configured),/scan-job-not-found/);
+  records.set(paths.job,{...job,lease:'live',leaseExpires:now+1000});
+  await assert.rejects(transactScanJob(db,owner,request,now,configured),/scan-job-state/);
+  assert.equal(credentialsChecked,0);
+  records.set(paths.job,job);
+  await assert.rejects(transactScanJob(db,owner,request,now),/configuration-error/);
+  const summary = await transactScanJob(db,owner,request,now,configured);
+  const migrated = records.get(paths.job);
+  assert.deepEqual([summary.id,summary.documentId,summary.schemaVersion,summary.status,summary.engineVersion],
+    [id,job.documentId,1,'queued',3]);
+  assert.equal(summary.can_reconfigure_verification,false);
+  assert.equal(summary.next_retry_at,new Date(job.dailyRetryAt).toISOString());
+  assert.equal(migrated.nextRun,job.dailyRetryAt);
+  assert.equal(migrated.pauseReason,'');
+  assert.deepEqual(migrated.options,{...job.options,verificationMode:'teamsoclo_crosscheck',
+    verifier:'teamsoclo',solverProvider:'teamsoclo',solverVerifierProvider:'teamsoclo'});
+  assert.deepEqual(migrated.tasks.slice(2),tasks.slice(2));
+  assert.deepEqual(migrated.tasks.slice(0,2).map(task=>[task.stage,task.repairRequested,task.verifyIndividual,task.verificationRepair]),
+    [['verify',true,true,true],['retry-questions',true,undefined,true]]);
+  for (const key of ['calls','tokens','unknownTokenCalls','unknownTokenReserve','maxCalls','maxTokens','retryCount']) {
+    assert.deepEqual(migrated[key],job[key]);
+  }
+  assert.deepEqual(migrated.logs.slice(0,job.logs.length),job.logs);
+  for (const [path,data] of preserved) assert.deepEqual(records.get(path),data);
+  const change = summary.logs[0];
+  assert.equal(change.event,'configuration_change');
+  assert.equal(change.from.verifier,'claude');
+  assert.equal(change.to.verifier,'teamsoclo');
+  await transactScanJob(db,owner,request,now+500,configured);
+  assert.equal(credentialsChecked,1);
+  assert.deepEqual(records.get(paths.job),migrated);
+});
+
+test('result includes extracted questions while a page is still being verified',async()=>{
+  const {db,records} = scanJobFixture();
+  const id = asset(11), paths = scanJobPaths(db,id);
+  const first = {source_page:1,question_number:'1',question_latex:'\\sqrt{2}',verification:{status:'verified'}};
+  const second = {source_page:1,question_number:'2',question_text:'Tính tích phân.',extraction_status:'extracted'};
+  const group = {source_page:1,from:2,to:3,content_blocks:[{type:'text',text:'Dữ kiện chung'}]};
+  const key = {question_number:'1',answer:'B',region:{page:1}};
+  records.set(paths.job,{id,owner,start:1,end:1,tasks:[{page:1,uploaded:true,stage:'verify'}]});
+  records.set(paths.input(1),{assetId:asset(120)});
+  const reviewed = {payload:JSON.stringify({questions:[first],groups:[],answer_key:[key],verification_provider:'teamsoclo'})};
+  records.set(paths.result(1),reviewed);
+  records.set(paths.extracted(1),{payload:JSON.stringify({questions:[{...first,question_number:' 1 ',question_latex:'other'},second],
+    groups:[group],answer_key:[key,{...key,question_number:'2'}]})});
+  const result = await transactScanJob(db,owner,{action:'result',id,page:1},now);
+  assert.deepEqual(result.questions,[first,{...second,verification:{status:'needs_review',issues:[]}}]);
+  assert.deepEqual(result.groups,[{...group,verification:{status:'needs_review',issues:[]}}]);
+  assert.deepEqual(result.answer_key,[key]);
+  assert.equal(result.sourceAssetId,asset(120));
+  assert.equal(result.pageStatus,'verify');
+  assert.deepEqual(records.get(paths.result(1)),reviewed);
 });

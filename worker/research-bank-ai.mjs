@@ -3,6 +3,7 @@ import {OWNER_UID} from './economy.mjs';
 import {studyDate} from './study-rewards.mjs';
 import {researchBody} from './research.mjs';
 import {aiConfigPath,aiResearchRoutes,aiResearchCredential,aiProviderNetworkKind,aiTextRequest} from './vact-ai.mjs';
+import {scanJobEngineVersion} from './scan-jobs.mjs';
 const bankAiDailyLimit = 25;
 const bankAiString = {type:'string'};
 const bankAiRow = {
@@ -188,14 +189,15 @@ function bankAiScanTarget(input,pages) {
   return {question_number:target.question_number.trim(),source_page:target.source_page,source_bbox,...(crop && {crop})};
 }
 
-function bankAiSafeId(value,credential) {
+function bankAiSafeId(value,credential,body) {
   return typeof value==='string' && /^[A-Za-z0-9_-]{6,100}$/.test(value) &&
     !/^(?:sk|bearer|key|token)[_-]/i.test(value) &&
-    !(credential && (value===credential || (credential.length>=8 && value.includes(credential)))) ? value : undefined;
+    !(credential && (value===credential || (credential.length>=8 && value.includes(credential)))) &&
+    !(typeof body==='string' && body.includes(value)) ? value : undefined;
 }
 
 /** @typedef {{calls:number,tokens:number,unknownTokenCalls?:number}} BankAiUsage */
-/** @typedef {{provider?:string,model?:string,stage?:string,requestId?:string,responseId?:string,httpStatus?:number,upstreamStatus?:number,responseStatus?:string,incompleteReason?:string,inputTokens?:number,outputTokens?:number,reasoningTokens?:number,totalTokens?:number,maxOutputTokens?:number,imageCount?:number,imageBytes?:number,durationMs?:number,attempt?:number,batchSize?:number,regionMode?:string,targetQuestion?:string,endpoint?:string,network?:string,dailyCalls?:number,dailyLimit?:number,estimatedTokenCeiling?:number}} BankAiDiagnostics */
+/** @typedef {{provider?:string,model?:string,stage?:string,requestId?:string,responseId?:string,httpStatus?:number,upstreamStatus?:number,responseStatus?:string,upstreamErrorCode?:string,upstreamErrorType?:string,upstreamErrorParam?:string,safeErrorMessage?:string,failureScope?:'configuration'|'input'|'unknown',incompleteReason?:string,inputTokens?:number,outputTokens?:number,reasoningTokens?:number,totalTokens?:number,maxOutputTokens?:number,imageCount?:number,imageBytes?:number,durationMs?:number,attempt?:number,batchSize?:number,regionMode?:string,targetQuestion?:string,endpoint?:string,network?:string,dailyCalls?:number,dailyLimit?:number,estimatedTokenCeiling?:number}} BankAiDiagnostics */
 
 /** @param {BankAiDiagnostics} diagnostics */
 function bankAiResponseError(response,reason,status=response.status,diagnostics={}) {
@@ -206,38 +208,92 @@ function bankAiResponseError(response,reason,status=response.status,diagnostics=
   Object.assign(diagnostics,{httpStatus:response.status,upstreamStatus:status,...(requestId && {requestId})});
   return Object.assign(Error(reason),{code:reason,status,upstreamStatus:response.status,
     diagnostics,
+    ...(diagnostics.endpoint && {endpoint:diagnostics.endpoint}),
     ...(Number.isSafeInteger(retryAfterMs) && {retryAfterMs}),
     ...(requestId && {requestId})});
 }
 
-export function bankAiUpstreamError(response,detail={},diagnostics={}) {
+const bankAiConfigurationCodes = [
+  'invalid_endpoint','endpoint_not_found','unsupported_endpoint','invalid_model','model_not_found','unsupported_model',
+  'model_not_supported','unsupported_tool','unsupported_response_format','invalid_json_schema','model_not_available',
+  'unsupported_image_input','image_input_not_supported','vision_not_supported',
+];
+const bankAiInputCodes = [
+  'invalid_image','invalid_image_url','invalid_image_format','invalid_base64_image','invalid_image_data','image_parse_error',
+  'image_file_too_large','image_too_large','image_too_small','request_too_large','payload_too_large',
+  'context_length_exceeded','model_context_window_exceeded','input_too_long','too_many_images',
+];
+const bankAiParameterCodes = [
+  'unsupported_parameter','unrecognized_parameter','unknown_parameter','missing_required_parameter',
+];
+const bankAiCreditCodes = [
+  'credit_balance_exhausted','insufficient_quota','billing_hard_limit_reached','project_usage_limit_exceeded',
+  'organization_usage_limit_exceeded','insufficient_user_quota','insufficient_token_quota',
+];
+const bankAiRegionCodes = ['country_unsupported','unsupported_country_region_territory'];
+const bankAiContentCodes = ['content_filter','content_policy_violation','safety','refusal'];
+const bankAiEmbeddedStatuses = {
+  server_error:500,api_error:500,overloaded_error:503,service_unavailable:503,rate_limit_exceeded:429,rate_limit_error:429,
+  timeout:504,authentication_error:401,invalid_api_key:401,permission_error:403,permission_denied:403,
+  not_found_error:404,invalid_request_error:400,invalid_request:400,bad_request:400,validation_error:422,
+  unprocessable_entity:422,
+};
+const bankAiDiagnosticLabels = new Set([...bankAiConfigurationCodes,...bankAiInputCodes,...bankAiParameterCodes,
+  ...bankAiCreditCodes,...bankAiRegionCodes,...bankAiContentCodes,...Object.keys(bankAiEmbeddedStatuses),
+  'invalid_parameter','unsupported_value','invalid_value','invalid_type','invalid_argument','invalid_request_body',
+  'request_error','not_found','bad_request_error','request_validation_error','value_error']);
+const bankAiModelParam = /^(?:model|tools(?:\[\d{1,3}\](?:\.type)?)?|tool_choice|max_tool_calls)$/;
+const bankAiFormatParam = /^(?:response_format|text\.format)(?:\.(?:type|schema|json_schema|name|strict))?$/;
+const bankAiSettingsParam = /^(?:reasoning(?:\.(?:effort|summary))?|store|max_output_tokens|max_tokens|max_completion_tokens|instructions|temperature|top_p)$/;
+const bankAiStaticParam = /^(?:reasoning(?:\.(?:effort|summary))?|store|temperature|top_p)$/;
+const bankAiInputParam = /^(?:input|messages)(?:\[\d{1,3}\](?:\.(?:type|role|content(?:\[\d{1,3}\](?:\.(?:type|image_url(?:\.(?:url|detail))?|detail|source(?:\.(?:data|media_type|type))?|text))?)?))?)?$/;
+const bankAiImageParam = /(?:^|\.)(?:image_url|source|detail)(?:\.|$)/;
+
+export function bankAiUpstreamError(response,detail={},diagnostics={},credential) {
   let status = response.status;
-  const code = detail?.code ?? detail?.type;
-  const embeddedStatus = {server_error:500,api_error:500,overloaded_error:503,
-    service_unavailable:503,rate_limit_exceeded:429,rate_limit_error:429,timeout:504,
-    authentication_error:401,invalid_api_key:401,content_filter:422,content_policy_violation:422}[code];
+  // The error envelope may echo request data. Store known identifiers and schema paths, never its prose.
+  const label = value=>bankAiDiagnosticLabels.has(value) && value!==credential ? value : undefined;
+  const upstreamErrorCode = label(detail?.code);
+  const upstreamErrorType = label(detail?.type);
+  const rawParam = detail?.param;
+  const upstreamErrorParam = typeof rawParam==='string' && rawParam.length<=100 && rawParam!==credential &&
+    [bankAiModelParam,bankAiFormatParam,bankAiSettingsParam,bankAiInputParam].some(pattern=>pattern.test(rawParam)) ? rawParam : undefined;
+  const code = upstreamErrorCode ?? upstreamErrorType;
+  const embeddedStatus = bankAiEmbeddedStatuses[code] ?? bankAiEmbeddedStatuses[upstreamErrorType] ??
+    (bankAiCreditCodes.includes(code) ? 402 : bankAiContentCodes.includes(code) ? 422 :
+      [...bankAiConfigurationCodes,...bankAiInputCodes,...bankAiParameterCodes].includes(code) ? 400 : undefined);
   if (response.ok && Number.isInteger(embeddedStatus)) status = embeddedStatus;
-  const param = detail?.param;
+  const invalidRequest = [400,404,413,422].includes(status);
+  const isFormat = ['unsupported_response_format','invalid_json_schema'].includes(code) ||
+    (invalidRequest && bankAiFormatParam.test(upstreamErrorParam));
+  const isModel = ['model_not_found','invalid_model','unsupported_model','model_not_supported','unsupported_tool',
+    'model_not_available','unsupported_image_input','image_input_not_supported','vision_not_supported'].includes(code) ||
+    (invalidRequest && bankAiModelParam.test(upstreamErrorParam));
+  const configuration = isFormat || isModel || bankAiConfigurationCodes.includes(code) ||
+    (invalidRequest && (bankAiStaticParam.test(upstreamErrorParam) ||
+      (bankAiParameterCodes.includes(code) && bankAiSettingsParam.test(upstreamErrorParam))));
+  const input = status===413 || bankAiInputCodes.includes(code) ||
+    (invalidRequest && bankAiImageParam.test(upstreamErrorParam) && !bankAiParameterCodes.includes(code));
   let reason = 'bank-ai-provider';
-  if (status === 402 || [
-    'credit_balance_exhausted','insufficient_quota','billing_hard_limit_reached',
-    'project_usage_limit_exceeded','organization_usage_limit_exceeded',
-    'insufficient_user_quota','insufficient_token_quota',
-  ].includes(code) || detail?.type === 'insufficient_quota') reason = 'bank-ai-credits';
-  else if (['country_unsupported','unsupported_country_region_territory'].includes(code)) reason = 'bank-ai-region';
-  else if (['model_not_found','unsupported_model','model_not_supported','unsupported_tool'].includes(code) ||
-    ([400,404,422].includes(status) && ['model','tools','tools[0]','tools[0].type','tool_choice','max_tool_calls'].includes(param))) {
-    reason = 'bank-ai-model';
-  } else if ([401,403].includes(status)) reason = 'bank-ai-key';
+  if (status === 402 || bankAiCreditCodes.includes(code) || upstreamErrorType === 'insufficient_quota') reason = 'bank-ai-credits';
+  else if (bankAiRegionCodes.includes(code)) reason = 'bank-ai-region';
+  else if (isModel) reason = 'bank-ai-model';
+  else if ([401,403].includes(status)) reason = 'bank-ai-key';
   else if (status === 429) reason = 'bank-ai-quota';
   else if ([408,504].includes(status)) reason = 'bank-ai-upstream-timeout';
   else if ([503,529].includes(status) || code==='overloaded_error') reason = 'bank-ai-overloaded';
-  else if (['content_filter','content_policy_violation','safety','refusal'].includes(code)) reason = 'bank-ai-content-filter';
-  else if (['unsupported_response_format','invalid_json_schema'].includes(code) ||
-    ([400,422].includes(status) && ['response_format','text.format','text.format.type','text.format.schema'].includes(param))) {
-    reason = 'bank-ai-response-format';
-  }
-  else if ([400,404,422].includes(status)) reason = 'bank-ai-upstream-request';
+  else if (bankAiContentCodes.includes(code)) reason = 'bank-ai-content-filter';
+  else if (isFormat) reason = 'bank-ai-response-format';
+  else if (invalidRequest) reason = 'bank-ai-upstream-request';
+  const failureScope = configuration || ['bank-ai-key','bank-ai-region'].includes(reason) ? 'configuration'
+    : input || reason==='bank-ai-content-filter' ? 'input' : 'unknown';
+  const safeErrorMessage = failureScope==='configuration' ? 'Provider rejected the model, connection, or request settings.'
+    : failureScope==='input' ? 'Provider rejected the input for this request.'
+    : invalidRequest ? 'Provider rejected this request. The error did not identify a configuration or input issue.'
+    : 'Provider returned an error for this request.';
+  Object.assign(diagnostics,{safeErrorMessage,failureScope,
+    ...(upstreamErrorCode && {upstreamErrorCode}),...(upstreamErrorType && {upstreamErrorType}),
+    ...(upstreamErrorParam && {upstreamErrorParam})});
   return bankAiResponseError(response,reason,status,diagnostics);
 }
 
@@ -348,7 +404,7 @@ export async function bankAiProviderRequest(url,headers,body,timeout,usage,endpo
     }
     diagnostics.httpStatus = diagnostics.upstreamStatus = response.status;
     const credential = (headers.Authorization ?? '').replace(/^Bearer /i,'') || headers['x-api-key'];
-    const requestId = bankAiSafeId(response.headers.get('x-request-id') || response.headers.get('request-id'),credential);
+    const requestId = bankAiSafeId(response.headers.get('x-request-id') || response.headers.get('request-id'),credential,body);
     if (requestId) diagnostics.requestId = requestId;
     if (response.status>=300 && response.status<400) {
       await response.body?.cancel().catch(()=>{});
@@ -367,7 +423,7 @@ export async function bankAiProviderRequest(url,headers,body,timeout,usage,endpo
       observedUsage = bankAiTokenCount(result?.usage?.total_tokens)!==undefined ||
         (counts.inputTokens!==undefined && counts.outputTokens!==undefined);
     }
-    const responseId = bankAiSafeId(result?.id,credential);
+    const responseId = bankAiSafeId(result?.id,credential,body);
     if (responseId) diagnostics.responseId = responseId;
     const responseStatus = result?.status ?? result?.stop_reason ?? result?.choices?.[0]?.finish_reason;
     if (['queued','in_progress','completed','failed','cancelled','incomplete','end_turn','stop','length','max_tokens',
@@ -375,7 +431,7 @@ export async function bankAiProviderRequest(url,headers,body,timeout,usage,endpo
       diagnostics.responseStatus = responseStatus;
     }
     if (timeout.aborted) throw networkError(timeout.reason);
-    if (!response.ok) throw bankAiUpstreamError(response,result?.error,diagnostics);
+    if (!response.ok || result?.error) throw bankAiUpstreamError(response,result?.error ?? result,diagnostics,credential);
     if (!result || !bankAiJsonObject(result)) throw bankAiResponseError(response,'bank-ai-response-format',response.status,diagnostics);
     return {response,result,diagnostics};
   } finally {
@@ -407,7 +463,6 @@ export function bankAiRequireComplete(response,result,diagnostics) {
 
 async function bankAiResponses(credential,body,timeout=AbortSignal.timeout(85000),usage,context) {
   const {response,result,diagnostics} = await bankAiPost(credential,body,timeout,usage,context);
-  if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
   bankAiRequireComplete(response,result,diagnostics);
   const team = credential.provider === 'teamsoclo';
   if (result.status !== 'completed' && !(team && !result.status)) throw bankAiResponseError(response,'bank-ai-provider',response.status,diagnostics);
@@ -430,7 +485,6 @@ async function bankAiChatCitations(credential,instructions,query,timeout) {
     web_search_options:{},max_completion_tokens:1600,
     messages:[{role:'user',content:instructions+'\n\nTừ khóa tìm kiếm:\n'+query}],
   },timeout);
-  if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
   const choice = result.choices?.[0];
   if (choice?.finish_reason === 'length') throw bankAiResponseError(response,'bank-ai-incomplete',response.status,diagnostics);
   if (choice?.message?.role !== 'assistant') throw bankAiResponseError(response,'bank-ai-response-format',response.status,diagnostics);
@@ -489,7 +543,8 @@ async function bankAiScan(credential,pages,through,layout) {
     ]}],
     ...(credential.provider === 'openai' && {text:{format:{type:'json_schema',name:'exam_scan',strict:true,schema}}}),
     max_output_tokens:12500,
-  });
+  },undefined,undefined,{diagnostics:bankAiRequestDiagnostics(credential,'extract',
+    pages.map(page=>({...page,base64:page.jpeg})),12500)});
   let result;
   try { result = JSON.parse(parts.map(part=>part.text).join('').trim().replace(/^`{3}(?:json)?\s*([\s\S]*?)\s*`{3}$/i,'$1')); } catch { throw Error('bank-ai-incomplete'); }
   const pageNumbers = new Set(pages.map(page=>page.number));
@@ -732,7 +787,8 @@ const bankAiV3Instructions = 'Chép từng câu theo thứ tự đọc, kể c�
   'Đặt các phương án hoặc mệnh đề a–d vào option_blocks.A–D; bỏ nhãn lặp. Ghi question_type khi nhận ra. ' +
   'Chỉ ghi correct_answer khi đáp án in ngay cùng câu. Ghi shared_group với from/to và source_page nếu xác định được dãy câu dùng chung, ' +
   'hoặc null nếu không có. Nếu dữ kiện chung nhìn thấy, ghi thành group; không chép lại vào thân câu. ' +
-  'Nếu câu bị cắt hoặc không đọc được, giữ phần đọc rõ cùng cảnh báo. Báo số trang nếu có nội dung không xác định được số câu.';
+  'Nếu câu bị cắt hoặc công thức không rõ, chỉ giữ phần đọc được, ghi cảnh báo kèm vùng để đọc lại và giữ ảnh nguồn. ' +
+  'Báo số trang nếu có nội dung không xác định được số câu.';
 const bankAiLayoutInstructions = 'Xác định các vùng câu hỏi, dữ kiện chung và bảng đáp án, theo thứ tự đọc. '+
   'Đọc nhãn số câu nếu rõ. Nếu không rõ, để question_number rỗng nhưng vẫn ghi vùng. '+
   'Tách riêng các cột, các hình/bảng liên quan nằm trong vùng câu, và phần tiếp nối tại đầu hoặc cuối trang. '+
@@ -749,6 +805,17 @@ function bankAiCoordinates(region,contextPages) {
   return ' Mọi tọa độ đầu ra theo toàn trang PDF. Với ảnh vùng cắt, chuyển từ ảnh sang trang bằng '+
     'x_trang=x_vùng+x_ảnh*w_vùng, y_trang=y_vùng+y_ảnh*h_vùng, w_trang=w_ảnh*w_vùng, h_trang=h_ảnh*h_vùng.'+
     (region ? ' Vị trí ảnh cắt chính trên trang: '+JSON.stringify(region)+'.' : '');
+}
+
+const bankAiPageImageLabel = page=>page.region
+  ? 'Ảnh '+page.kind+' từ trang '+page.number+', vùng trên trang gốc '+JSON.stringify(page.region)
+  : 'Trang PDF '+page.number;
+
+function bankAiVisionInput(prompt,images) {
+  return [{role:'user',content:[{type:'input_text',text:prompt},...images.flatMap(page=>[
+    {type:'input_text',text:bankAiPageImageLabel(page)},
+    {type:'input_image',image_url:'data:'+page.mime+';base64,'+page.base64,detail:'high'},
+  ])]}];
 }
 
 /** @typedef {{usage?:BankAiUsage,diagnostics?:BankAiDiagnostics,region?:ReturnType<typeof bankAiRegion>,contextPages?:any[],stage?:string,scope?:any,remainingTokens?:number,signal?:AbortSignal,clientSignal?:boolean,fetcher?:typeof fetch,beforeRequest?:(diagnostics:BankAiDiagnostics)=>Promise<void>}} BankAiStageOptions */
@@ -779,19 +846,14 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
   const instructions = [bankAiSourceInstructions,prompt,bankAiCoordinates(region,contextPages),
     ...(credential.provider==='teamsoclo' ? ['Trả về một đối tượng JSON theo schema: '+JSON.stringify(schema)] : [])].join('\n');
   const inputText = range+focus+(region ? ' Ghi cảnh báo vị trí nếu thấy phần tiếp nối không xác định được số hoặc trang bắt đầu.' : '');
-  const imageLabel = page=>page.region ? 'Ảnh '+page.kind+' từ trang '+page.number+', vùng trên trang gốc '+JSON.stringify(page.region)
-    : 'Trang PDF '+page.number;
   const maxOutput = bankAiBudgetOutput(expanded,remainingTokens,
-    [instructions,JSON.stringify(schema),inputText,...images.map(imageLabel)].join('\n'),images.length,diagnostics);
+    [instructions,JSON.stringify(schema),inputText,...images.map(bankAiPageImageLabel)].join('\n'),images.length,diagnostics);
   Object.assign(diagnostics,bankAiRequestDiagnostics(credential,stage,images,maxOutput,
     {mode:target ? 'target' : region ? 'region' : stage==='extract' ? 'page' : stage,...scope},target?.question_number));
   await options.beforeRequest?.(diagnostics);
   const parts = await bankAiResponses(credential,{
     instructions,
-    input:[{role:'user',content:[{type:'input_text',text:inputText},...images.flatMap(page=>[
-      {type:'input_text',text:imageLabel(page)},
-      {type:'input_image',image_url:'data:'+page.mime+';base64,'+page.base64,detail:'high'},
-    ])]}],
+    input:bankAiVisionInput(inputText,images),
     ...(credential.provider==='openai' && {text:{format:{type:'json_schema',name:'exam_'+kind,strict:true,schema}}}),
     ...(credential.provider==='openai' && /^gpt-5(?:[.\-]|$)/.test(credential.model) && {reasoning:{effort:'low'}}),
     max_output_tokens:maxOutput,
@@ -854,10 +916,13 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
   return {questions,groups,answer_key,warnings:[...new Set(warnings)]};
 }
 
-function bankAiVerifiers(config,env,routes) {
+function bankAiVerifiers(config,routes) {
   const configured = provider=>provider==='claude' ? routes.claudeConfigured : provider==='grok' && Boolean(config?.keys?.grok);
   return [...new Set([routes.phase2Provider,routes.tutorProvider,'claude','grok'])].filter(configured);
 }
+
+const bankAiCrosscheck = 'teamsoclo_crosscheck';
+const bankAiVerificationMode = (extractor,verifier)=>!verifier ? 'manual' : extractor===verifier ? bankAiCrosscheck : 'independent';
 
 async function bankAiCache(env,key,load) {
   const path = 'research/phase1/scanCache/'+await bankAiDigest(new TextEncoder().encode(JSON.stringify([bankAiScanCacheVersion,...key])));
@@ -905,20 +970,27 @@ async function bankAiVerify(credential,pages,through,target,extraction,timeout,o
     bankAiVerifierInstructions+JSON.stringify(bankAiVerificationSchema)].join('\n');
   const baseline = Math.min(8800,1400+extraction.questions.length*420+extraction.groups.length*380+extraction.answer_key.length*100);
   const requested = Number.isSafeInteger(scope.outputTokens) ? Math.min(12000,Math.max(baseline,scope.outputTokens)) : baseline;
-  const maxOutput = bankAiBudgetOutput(requested,remainingTokens,instructions+'\n'+prompt,images.length,diagnostics);
+  const team = credential.provider==='teamsoclo';
+  const budgetText = [instructions,prompt,...(team ? images.map(bankAiPageImageLabel) : [])].join('\n');
+  const maxOutput = bankAiBudgetOutput(requested,remainingTokens,budgetText,images.length,diagnostics);
   Object.assign(diagnostics,bankAiRequestDiagnostics(credential,'verify',images,maxOutput,
     {mode:keysOnly ? 'answer_key' : target ? 'target' : region ? 'region' : 'page',...scope},target?.question_number));
   await options.beforeRequest?.(diagnostics);
-  const {url,headers,body} = aiTextRequest(credential.provider,credential.key,credential.model,maxOutput,instructions,prompt,images);
-  const endpoint = credential.provider==='claude' ? 'messages' : 'chat-completions';
-  const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,options.fetcher??fetch,{...options,diagnostics});
-  if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
-  bankAiRequireComplete(response,result,diagnostics);
   let output;
-  if (credential.provider==='claude' && result?.role==='assistant' && result.stop_reason==='end_turn' && Array.isArray(result.content)) {
-    output = result.content.filter(part=>part?.type==='text').map(part=>part.text).join('');
-  } else if (credential.provider==='grok' && result?.choices?.[0]?.finish_reason==='stop' &&
-    result.choices[0].message?.role==='assistant') output = result.choices[0].message.content;
+  if (team) {
+    const parts = await bankAiResponses(credential,{instructions,input:bankAiVisionInput(prompt,images),
+      max_output_tokens:maxOutput},timeout,usage,{...options,diagnostics});
+    output = parts.map(part=>part.text).join('');
+  } else {
+    const {url,headers,body} = aiTextRequest(credential.provider,credential.key,credential.model,maxOutput,instructions,prompt,images);
+    const endpoint = credential.provider==='claude' ? 'messages' : 'chat-completions';
+    const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,options.fetcher??fetch,{...options,diagnostics});
+    bankAiRequireComplete(response,result,diagnostics);
+    if (credential.provider==='claude' && result?.role==='assistant' && result.stop_reason==='end_turn' && Array.isArray(result.content)) {
+      output = result.content.filter(part=>part?.type==='text').map(part=>part.text).join('');
+    } else if (credential.provider==='grok' && result?.choices?.[0]?.finish_reason==='stop' &&
+      result.choices[0].message?.role==='assistant') output = result.choices[0].message.content;
+  }
   const verification = bankAiParseOutput(output);
   const pageNumbers = new Set(images.map(page=>page.number));
   const invalid = ()=>bankAiParseFailure('bank-ai-response-format');
@@ -944,7 +1016,9 @@ function bankAiVerificationIssue(message,region=null) {
   return {message,region,suggestion:''};
 }
 
-function bankAiApplyVerification(extraction,verdict,verifier,failure) {
+function bankAiApplyVerification(extraction,verdict,verifier,failure,extractor) {
+  const provider = verdict ? verifier : null;
+  const method = bankAiVerificationMode(extractor,provider);
   const issues = verdict?.issues || [bankAiVerificationIssue(failure)];
   const warnings = [...extraction.warnings,...issues.map(issue=>issue.message)];
   const groups = extraction.groups.map((group,index)=>{
@@ -955,7 +1029,7 @@ function bankAiApplyVerification(extraction,verdict,verifier,failure) {
     if (!verified && !groupIssues.length) {
       groupIssues.push(bankAiVerificationIssue('Dữ kiện chung cần đối chiếu với PDF gốc.',group.source_bbox[0] ?? null));
     }
-    return {...group,verification:{status:verified ? 'verified' : 'needs_review',issues:groupIssues}};
+    return {...group,verification:{status:verified ? 'verified' : 'needs_review',method,issues:groupIssues}};
   });
   const questions = extraction.questions.map((row,index)=>{
     const region = row.source_bbox[0] || null;
@@ -969,17 +1043,17 @@ function bankAiApplyVerification(extraction,verdict,verifier,failure) {
         rowIssues.push(...group.verification.issues);
       }
     }
-    if (rowVerdict?.status==='needs_review' && !rowIssues.length) {
-      rowIssues.push(bankAiVerificationIssue('Đối chiếu độc lập đánh dấu câu cần xem lại.',region));
+    if ((rowVerdict?.status==='needs_review' || row.extraction_status==='needs_review') && !rowIssues.length) {
+      rowIssues.push(bankAiVerificationIssue('Câu còn phần cần kiểm tra với PDF gốc.',region));
     }
     const status = rowVerdict?.status==='verified' && !rowIssues.length ? 'verified' : 'needs_review';
-    return {...row,verification:{status,issues:rowIssues}};
+    return {...row,verification:{status,method,issues:rowIssues}};
   });
   const answer_key = extraction.answer_key.filter((_,index)=>!issues.length &&
     verdict?.answer_key[index]?.status==='verified' && !verdict.answer_key[index].issues.length);
-  if (answer_key.length<extraction.answer_key.length) warnings.push('Có mục đáp án chưa được đối chiếu độc lập với bảng đáp án trong PDF.');
+  if (answer_key.length<extraction.answer_key.length) warnings.push('Có mục đáp án chưa được đối chiếu với bảng đáp án trong PDF.');
   return {...extraction,questions,groups,answer_key,warnings:[...new Set(warnings)],layout:3,
-    verification_provider:verdict ? verifier : null,verification_issues:issues};
+    verification_provider:provider,verification_mode:method,verification_issues:issues};
 }
 
 async function bankAiScanV3(env,credential,pages,through,target,verifier,config,signal) {
@@ -992,23 +1066,25 @@ async function bankAiScanV3(env,credential,pages,through,target,verifier,config,
   };
   const key = [credential.provider,credential.model,through,pageKey];
   const extraction = target ? await extract() : await bankAiCache(env,['extract',...key],extract);
-  if (!verifier) return bankAiApplyVerification(extraction,null,null,'Lượt này chưa có đối chiếu độc lập. Hãy kiểm tra các câu trên PDF gốc.');
+  if (!verifier) return bankAiApplyVerification(extraction,null,null,'Lượt này chưa đối chiếu nguồn. Hãy kiểm tra các câu trên PDF gốc.');
   try {
-    const independent = await aiResearchCredential(env,verifier,config,{preferSaved:true});
-    if (!independent) throw Error('bank-ai-disabled');
-    const verifyTimeout = AbortSignal.any([signal,AbortSignal.timeout(bankAiStageTimeoutMs(env,'verify',independent.provider))]);
+    const verificationCredential = verifier===credential.provider ? credential
+      : await aiResearchCredential(env,verifier,config,{preferSaved:true});
+    if (!verificationCredential) throw Error('bank-ai-disabled');
+    const verifyTimeout = AbortSignal.any([signal,AbortSignal.timeout(bankAiStageTimeoutMs(env,'verify',verifier))]);
     const verify = async()=>{
       if (verifyTimeout.aborted) throw Error('bank-ai-timeout');
       await bankAiReserve(env);
-      return bankAiVerify(independent,pages,through,target,extraction,verifyTimeout,{signal});
+      return bankAiVerify(verificationCredential,pages,through,target,extraction,verifyTimeout,{signal});
     };
-    const verdict = target ? await verify() : await bankAiCache(env,['verify',...key,verifier,independent.model,
+    const verdict = target ? await verify() : await bankAiCache(env,['verify',...key,verifier,verificationCredential.model,
       await bankAiDigest(new TextEncoder().encode(JSON.stringify(extraction)))],verify);
-    return bankAiApplyVerification(extraction,verdict,verifier,'');
+    return bankAiApplyVerification(extraction,verdict,verifier,'',credential.provider);
   } catch (error) {
-    const reason = error.message==='bank-ai-limit' ? 'Đã hết lượt AI hôm nay trước khi đối chiếu độc lập.'
-      : 'Chưa có kết quả đối chiếu độc lập. Hãy kiểm tra trên PDF gốc hoặc thử đọc lại câu.';
-    return bankAiApplyVerification(extraction,null,verifier,reason);
+    const reason = error.message==='bank-ai-limit' ? 'Đã hết lượt AI hôm nay trước khi đối chiếu nguồn.'
+      : 'Chưa có kết quả đối chiếu nguồn. Hãy kiểm tra trên PDF gốc hoặc thử đọc lại câu.';
+    return {...bankAiApplyVerification(extraction,null,verifier,reason),
+      ...(error.diagnostics && {verification_diagnostics:error.diagnostics})};
   }
 }
 
@@ -1052,7 +1128,7 @@ export async function runBankScanJobStage(env,input) {
     const focus = target ? bankAiScanTarget({target,through},pages) : null;
     if (stage==='verify' && !options.verifier) {
       return {result:bankAiApplyVerification(extraction,null,null,
-        'Lượt này chưa có đối chiếu độc lập. Hãy kiểm tra các câu trên PDF gốc.'),usage};
+        'Lượt này chưa đối chiếu nguồn. Hãy kiểm tra các câu trên PDF gốc.'),usage};
     }
 
     const config = await readDocument(env,aiConfigPath);
@@ -1061,7 +1137,12 @@ export async function runBankScanJobStage(env,input) {
     if (stage!=='verify') {
       if (!routes.scanConfigured) throw Error('bank-ai-disabled');
       if (provider!==routes.scanProvider) throw Error('bank-ai-provider-changed');
-    } else if (!bankAiVerifiers(config,env,routes).includes(provider)) throw Error('bank-ai-verifier-changed');
+    } else {
+      const allowed = options.verificationMode===bankAiCrosscheck
+        ? provider==='teamsoclo' && Boolean(config?.keys?.teamsoclo)
+        : provider!==options.provider && bankAiVerifiers(config,routes).includes(provider);
+      if (!allowed) throw Error('bank-ai-verifier-changed');
+    }
     const credential = await aiResearchCredential(env,provider,config,{preferSaved:true}).catch(error=>{
       if (error instanceof SyntaxError) throw Error('ai-config-key');
       throw error;
@@ -1088,7 +1169,7 @@ export async function runBankScanJobStage(env,input) {
       if (stage==='verify') return bankAiVerify(credential,pages,through,focus,extraction,timeout,request);
       return bankAiExtractV3(credential,pages,through,focus,timeout,request);
     });
-    return {result:stage==='verify' ? bankAiApplyVerification(extraction,value,provider,'') : value,usage,
+    return {result:stage==='verify' ? bankAiApplyVerification(extraction,value,provider,'',options.provider) : value,usage,
       ...(usage.calls && {diagnostics})};
   } catch (error) {
     const reason = error?.code || error?.message;
@@ -1113,12 +1194,19 @@ export async function handleResearchBankAi(request,env,path,reply) {
     if (!account || account.status === 'banned' || (uid !== OWNER_UID && account.role !== 'admin')) throw Error('admin-required');
     const config = await readDocument(env,aiConfigPath);
     const routes = aiResearchRoutes(config,env);
-    const scanVerifierProviders = bankAiVerifiers(config,env,routes);
+    const independentVerifiers = bankAiVerifiers(config,routes);
+    const teamCrosscheck = routes.scanProvider==='teamsoclo' && routes.scanConfigured;
+    const scanVerifierProviders = [...independentVerifiers,...(teamCrosscheck ? ['teamsoclo'] : [])];
+    const scanVerifierProvider = scanVerifierProviders[0] ?? null;
     if (request.method === 'GET' && path === '/api/research/bank-ai') {
+      const scanModel = teamCrosscheck
+        ? await aiResearchCredential(env,'teamsoclo',config,{preferSaved:true}).then(credential=>credential?.model).catch(()=>undefined)
+        : undefined;
       return reply({ok:true,result:{...routes,configured:routes.searchConfigured,
         managedByWorker:Boolean(env.VACT_OPENAI_API_KEY?.trim()),limit:bankAiDailyLimit,scanLayout:3,scanVerifierProviders,
-        scanVerifierProvider:scanVerifierProviders[0] ?? null,scanVerifierConfigured:Boolean(scanVerifierProviders.length),
-        scanJobs:env.RESEARCH_SCAN_JOBS==='1',scanJobDailyLimit:bankAiScanJobDailyLimit(env)}});
+        scanVerifierProvider,scanVerifierConfigured:Boolean(scanVerifierProvider),...(scanModel && {scanModel}),
+        scanVerificationMode:bankAiVerificationMode(routes.scanProvider,scanVerifierProvider),
+        scanJobs:env.RESEARCH_SCAN_JOBS==='1',scanEngineVersion:scanJobEngineVersion,scanJobDailyLimit:bankAiScanJobDailyLimit(env)}});
     }
     if (request.method !== 'POST' || !['/api/research/bank-ai/search','/api/research/bank-ai/scan'].includes(path)) {
       return reply({error:'not-found'},404);
@@ -1132,13 +1220,23 @@ export async function handleResearchBankAi(request,env,path,reply) {
     const query = typeof input.query === 'string' ? input.query.trim() : '';
     const pages = scanning ? bankAiScanPages(input) : [];
     const v3 = scanning && input.layout===3;
-    const verifier = v3 ? input.verifier ?? null : null;
     const target = v3 ? bankAiScanTarget(input,pages) : null;
     if (!scanning && (query.length < 4 || query.length > 300)) throw Error('invalid-request');
     provider = scanning ? routes.scanProvider : routes.searchProvider;
     if (scanning && provider === null) throw Error('bank-ai-disabled');
-    if (scanning && (input.provider ?? 'openai') !== provider) throw Error('bank-ai-provider-changed');
-    if (verifier!==null && !scanVerifierProviders.includes(verifier)) throw Error('bank-ai-verifier-changed');
+    if (scanning && (input.provider ?? (teamCrosscheck ? 'teamsoclo' : 'openai')) !== provider) throw Error('bank-ai-provider-changed');
+    let verifier = null;
+    if (v3) {
+      const mode = input.verificationMode;
+      const legacyCrosscheck = mode===undefined && teamCrosscheck && independentVerifiers.length===0;
+      if (![undefined,'independent',bankAiCrosscheck,'manual'].includes(mode)) throw Error('invalid-request');
+      if (input.verifier!==undefined) verifier = input.verifier;
+      else if (mode===bankAiCrosscheck || legacyCrosscheck) verifier = 'teamsoclo';
+      else if (mode==='independent') verifier = independentVerifiers[0] ?? null;
+      const allowed = verifier==='teamsoclo' ? teamCrosscheck && (mode===bankAiCrosscheck || legacyCrosscheck)
+        : mode!==bankAiCrosscheck && (verifier===null || (mode!=='manual' && independentVerifiers.includes(verifier)));
+      if (!allowed) throw Error('bank-ai-verifier-changed');
+    }
     if (!scanning) {
       if (input.provider !== undefined && input.provider !== provider) throw Error('bank-ai-search-provider-changed');
       if (!provider) throw Error('bank-ai-search-inactive');
@@ -1156,9 +1254,10 @@ export async function handleResearchBankAi(request,env,path,reply) {
       : ['bank-ai-output-limit','bank-ai-truncated','bank-ai-malformed-json','bank-ai-response-size'].includes(reason) ? 'bank-ai-incomplete'
       : reason==='bank-ai-overloaded' ? 'bank-ai-provider' : reason;
     const known = Object.hasOwn(bankAiErrors,code);
-    const {upstreamStatus,requestId,network,endpoint} = error;
+    const {upstreamStatus,requestId,network,endpoint,diagnostics} = error;
     return reply({ok:false,error:known?code:'bank-ai-provider',diagnostics:'v8',
       ...(provider && {provider}),...(network && {network}),...(endpoint && {endpoint}),
+      ...(diagnostics && {details:diagnostics}),
       ...(upstreamStatus && {upstreamStatus}),...(requestId && {requestId})},known?bankAiErrors[code]:502);
   }
 }

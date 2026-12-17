@@ -35,8 +35,10 @@ const scanRunPhase = task => task.stage==='questions' ? task.nextQuestionStage |
 
 function scanRunTask(job, now) {
   return job.tasks.filter(task=>task.uploaded && !scanRunFinished.has(task.stage) && (task.due || 0)<=now)
-    .sort((a,b)=>scanRunPhases.indexOf(scanRunPhase(a))-scanRunPhases.indexOf(scanRunPhase(b)) ||
-      (a.lastServedAt || 0)-(b.lastServedAt || 0) || (b.priority || 0)-(a.priority || 0) || a.page-b.page)[0];
+    .sort((a,b)=>Number(b.retryReason==='bank-ai-limit')-Number(a.retryReason==='bank-ai-limit') ||
+      (a.lastServedAt || 0)-(b.lastServedAt || 0) ||
+      scanRunPhases.indexOf(scanRunPhase(a))-scanRunPhases.indexOf(scanRunPhase(b)) ||
+      (b.priority || 0)-(a.priority || 0) || a.page-b.page)[0];
 }
 
 function scanRunScopeId(mode,index) {
@@ -115,7 +117,9 @@ async function scanRunClaim(db, now) {
     checkpoint = checkpointDoc.data() || {};
     const draft = scanRunPayload(draftDoc?.data()), result = scanRunPayload(resultDoc?.data());
     if (task.stage==='verify' && task.verifyIndividual && task.repairRequested) {
-      checkpoint.verification = Object.fromEntries(Object.entries(checkpoint.verification || {}).filter(([,state])=>state.status==='done'));
+      const verified = scanRunVerifyItems(draft).filter(item=>scanRunVerifiedItem(item,result)).map(item=>item.key);
+      checkpoint.verification = Object.fromEntries(Object.entries(checkpoint.verification || {})
+        .filter(([key,state])=>state.status==='done' && verified.includes(key)));
       tx.set(paths.checkpoint(task.page),checkpoint);
       task.repairRequested = false;
     }
@@ -134,7 +138,7 @@ async function scanRunClaim(db, now) {
     const verifyItem = task.stage==='verify' && task.verifyIndividual ? scanRunNextVerify(checkpoint,draft,result) : null;
     const nextQuestion = task.stage==='questions' ? scanRunQuestion(job,result) : null;
     const paid = scanRunPaid(task.stage) && !(plan && ['regions','targets'].includes(plan.mode) && !plan.item) &&
-      !(task.stage==='verify' && task.verifyIndividual && !verifyItem) && !(task.stage==='questions' && !nextQuestion);
+      !(task.stage==='verify' && task.verifyIndividual && !verifyItem) && !(task.stage==='questions' && (!nextQuestion || nextQuestion.stage==='waiting_source'));
     if (paid && (job.calls>=job.maxCalls || !scanRunRemaining(job))) {
       job.status = 'paused';
       job.nextRun = scanJobIdle;
@@ -149,11 +153,14 @@ async function scanRunClaim(db, now) {
     job.leaseExpires = expires;
     job.activePage = task.page;
     job.activePaid = paid;
-    job.activeStage = plan?.mode==='layout' ? 'layout' : plan?.mode==='keys' ? 'answer_key' : plan?.mode==='shared' ? 'shared' : scanRunPhase(task);
+    job.activeStage = plan?.mode==='layout' ? 'layout' : plan?.mode==='keys' ? 'answer_key' : plan?.mode==='shared' ? 'shared' : nextQuestion?.stage || scanRunPhase(task);
     job.activeQuestion = plan?.item?.slice.question_number || verifyItem?.question || task.nextQuestion || '';
     job.activeProvider = task.stage==='verify' ? job.options.verifier :
       job.activeStage==='answer_verify' ? job.options.solverVerifierProvider :
       task.stage==='questions' ? job.options.solverProvider : task.stage==='extract' ? job.options.provider : null;
+    const role = ['layout','shared','answer_key'].includes(job.activeStage) ? 'extract' : job.activeStage;
+    const lastProvider = job.stageProviders?.[role];
+    job.activeModel = lastProvider?.provider===job.activeProvider ? lastProvider?.model || null : null;
     job.activeAttempt = (plan?.item?.prior?.attempts || task.attempts || 0)+1;
     task.lastAttemptAt = task.lastServedAt = Math.max(now,(job.lastServedAt || 0)+1);
     job.lastServedAt = task.lastServedAt;
@@ -212,7 +219,8 @@ function scanRunMerge(left,right,replaceWarnings=false) {
     [`${key.question_number}/${key.answer}/${key.region.page}`,key]));
   return {questions:[...rows.values()].sort((a,b)=>String(a.question_number).localeCompare(String(b.question_number),'vi',{numeric:true})),
     groups:[...groups.values()],answer_key:[...keys.values()],warnings:[...warnings].slice(0,80),
-    verification_provider:right.verification_provider ?? left.verification_provider ?? null};
+    verification_provider:right.verification_provider ?? left.verification_provider ?? null,
+    ...(right.verification_mode || left.verification_mode ? {verification_mode:right.verification_mode || left.verification_mode} : {})};
 }
 
 function scanRunPartition(raw,page,context=[],target='') {
@@ -237,7 +245,9 @@ async function scanRunQuestionGroup(db,paths,job,task,result,row) {
     return local;
   }
   const number = Number(row.question_number);
-  const previous = job.tasks.findLast(item=>item.page<task.page && item.groupRanges?.some(range=>number>=(range.from ?? range[0]) && number<=(range.to ?? range[1])));
+  const referencePage = row.shared_group?.source_page;
+  const previous = job.tasks.findLast(item=>item.page<task.page && (referencePage ? item.page===referencePage :
+    item.groupRanges?.some(range=>number>=(range.from ?? range[0]) && number<=(range.to ?? range[1]))));
   if (!previous) {
     if (row.shared_group || row.shared_context || row.question_type==='shared') throw Error('bank-solve-review');
     return null;
@@ -257,12 +267,21 @@ function scanRunQuestion(job,data) {
   const stages = [['solve',job.options.solve,()=>true],
     ['answer_verify',job.options.solve && job.options.verify,state=>state.solve==='done'],
     ['classify',job.options.classify || job.options.difficulty,()=>true]];
+  let waiting;
   for (const [stage,enabled,ready] of stages) {
     if (!enabled) continue;
-    const item = eligible.find(({row})=>!row.scan_steps?.[stage] && ready(row.scan_steps || {}));
-    if (item) return {index:item.index,stage};
+    for (const {row,index} of eligible) {
+      if (row.scan_steps?.[stage] || !ready(row.scan_steps || {})) continue;
+      const page = row.shared_group?.source_page;
+      const dependency = Number.isInteger(page) && page<row.source_page ? job.tasks[page-job.start] : null;
+      if (dependency && ['extract','verify'].includes(dependency.stage) && !scanRunRelated(data,row)) {
+        waiting ??= {index,stage:'waiting_source'};
+        continue;
+      }
+      return {index,stage};
+    }
   }
-  return null;
+  return waiting || null;
 }
 
 async function scanRunReadInput(db,paths,numbers) {
@@ -303,6 +322,8 @@ async function scanRunReadImages(db, paths, imageRefs) {
 function scanRunPageRange(job,task,raw) {
   const numbers = new Set([task.page]);
   for (const row of [...raw.questions,...raw.groups]) {
+    const sharedPage = row.shared_group?.source_page;
+    if (Number.isInteger(sharedPage) && sharedPage>=job.start && sharedPage<=job.end) numbers.add(sharedPage);
     for (const box of row.source_bbox || []) if (Number.isInteger(box.page) && box.page>=job.start && box.page<=job.end) numbers.add(box.page);
   }
   return [...numbers].sort((a,b)=>a-b).slice(0,3);
@@ -341,10 +362,19 @@ function scanRunVerifyItems(draft) {
   ];
 }
 
+function scanRunVerifiedItem(item,result) {
+  const {questions,groups,answer_key} = item.extraction;
+  return questions.every(wanted=>result.questions.some(row=>scanRunKey(row)===scanRunKey(wanted) &&
+      scanRunApproved(row) && scanRunSignature(row)===scanRunSignature(wanted))) &&
+    groups.every(wanted=>result.groups.some(group=>group.source_page===wanted.source_page &&
+      group.from===wanted.from && group.to===wanted.to && group.verification?.status==='verified' &&
+      scanRunSignature(group)===scanRunSignature(wanted))) &&
+    answer_key.every(wanted=>result.answer_key.some(key=>key.question_number===wanted.question_number &&
+      key.answer===wanted.answer && JSON.stringify(key.region)===JSON.stringify(wanted.region)));
+}
+
 function scanRunNextVerify(checkpoint,draft,result) {
-  return scanRunVerifyItems(draft).find(item=>!checkpoint.verification?.[item.key] && !(item.question &&
-    result.questions.some(row=>scanRunKey(row)===scanRunKey(item.extraction.questions[0]) && scanRunApproved(row) &&
-      scanRunSignature(row)===scanRunSignature(item.extraction.questions[0]))));
+  return scanRunVerifyItems(draft).find(item=>!checkpoint.verification?.[item.key] && !scanRunVerifiedItem(item,result));
 }
 
 async function scanRunWork(db,env,claim,providers,signal) {
@@ -393,11 +423,14 @@ async function scanRunWork(db,env,claim,providers,signal) {
   }
   if (stage==='questions') {
     const next = claim.nextQuestion;
-    if (!next) return {data:result,usage:{calls:0,tokens:0}};
+    if (!next || next.stage==='waiting_source') return {data:result,usage:{calls:0,tokens:0}};
     const row = result.questions[next.index];
     try {
       const group = await scanRunQuestionGroup(db,paths,job,task,result,row);
-      const key = await bankSolveHash(JSON.stringify([2,next.stage,row.scan_question_id || scanRunKey(row),
+      const plan = job.options;
+      const key = await bankSolveHash(JSON.stringify([3,next.stage,plan.verificationMode || 'independent',
+        next.stage==='answer_verify' ? plan.solverVerifierProvider : plan.solverProvider,plan.detailed,plan.classify,plan.difficulty,
+        row.scan_question_id || scanRunKey(row),
         row.content_blocks,row.option_blocks,row.shared_group,row.shared_context,group?.content_blocks,
         next.stage==='answer_verify' ? [row.solver?.provider,row.solver?.answer,row.scan_verify_epoch || 0,row.scan_verify_rounds || 0] : null]));
       const cache = paths.solved(key);
@@ -428,14 +461,20 @@ function scanRunSummary(task,data) {
   task.sourceVerified = data.questions.filter(scanRunApproved).length;
   task.solved = data.questions.filter(row=>row.scan_steps?.solve==='done').length;
   task.verified = data.questions.filter(row=>row.solver?.status==='verified').length;
+  task.classified = data.questions.filter(row=>row.scan_steps?.classify==='done').length;
   task.groupRanges = data.groups.slice(0,20).map(({from,to})=>({from,to}));
 }
 
-function scanRunAdvanceQuestionStage(job,task,data) {
+function scanRunAdvanceQuestionStage(job,task,data,now) {
+  if (task.verificationRepair && task.stage==='verify') {
+    task.stage = 'retry-questions';
+    return;
+  }
   const next = scanRunQuestion(job,data);
   task.stage = next ? 'questions' : 'audit';
   task.nextQuestionStage = next?.stage || '';
   task.nextQuestion = next ? data.questions[next.index].question_number : '';
+  if (next?.stage==='waiting_source') task.due = now+15000;
 }
 
 function scanRunAudit(job,task,data) {
@@ -477,7 +516,10 @@ function scanRunApplyAnswer(job,data,step,update,compare) {
   if (matched) row.scan_steps.answer_verify = 'done';
   else if (!job.options.retry || row.scan_verify_rounds>=2) row.scan_steps.answer_verify = 'failed';
   row.solver = {...row.solver,status:matched ? 'verified' : 'needs_review',
-    notes:matched ? update.notes || '' : 'Hai lượt giải chưa thống nhất. '+(update.notes || '')};
+    notes:matched ? update.notes || '' : 'Hai lượt giải chưa thống nhất. '+(update.notes || ''),
+    ...(update.provider && {verifierProvider:update.provider}),...(update.model && {verifierModel:update.model}),
+    ...(update.verificationMode && {verificationMode:update.verificationMode}),
+    ...(update.verificationMethod && {verificationMethod:update.verificationMethod})};
 }
 
 function scanRunRecordScope(checkpoint,claim,state) {
@@ -594,7 +636,7 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
     }
     if (work.individualFinished) {
       task.repairRequested = false;
-      scanRunAdvanceQuestionStage(job,task,data);
+      scanRunAdvanceQuestionStage(job,task,data,now);
     }
     scanRunPut(tx,paths.result(task.page),data);
     scanRunSummary(task,data);
@@ -604,7 +646,8 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
     const data = work.data;
     if (work.step) scanRunApplyAnswer(job,data,work.step,work.update,compare);
     if (stage==='retry-questions') {
-      for (const row of data.questions) for (const name of scanRunRepairable) {
+      const stages = task.verificationRepair ? ['answer_verify'] : scanRunRepairable;
+      for (const row of data.questions) for (const name of stages) {
         if (row.scan_steps?.[name]==='failed') {
           delete row.scan_steps[name];
           if (name==='answer_verify') {
@@ -613,9 +656,10 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
           }
         }
       }
+      task.verificationRepair = false;
       data.audit = [];
     }
-    scanRunAdvanceQuestionStage(job,task,data);
+    scanRunAdvanceQuestionStage(job,task,data,now);
     scanRunPut(tx,paths.result(task.page),data);
     scanRunSummary(task,data);
     return;
@@ -627,7 +671,7 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
     draft.groups.some(group=>!data.groups.some(item=>item.from===group.from && item.to===group.to &&
       item.source_page===group.source_page && item.verification?.status!=='needs_review' && !item.warnings?.length)) ||
     Object.values(checkpoint.verification || {}).some(item=>item.status==='failed');
-  if (incompleteVerification) issues.push('Bảng đáp án hoặc dữ kiện chung còn mục chưa được đối chiếu độc lập.');
+  if (incompleteVerification) issues.push('Bảng đáp án hoặc dữ kiện chung còn mục chưa được đối chiếu.');
   const missingLabels = work.missingLabels || [];
   const labels = new Set(data.questions.filter(row=>row.extraction_status==='extracted').map(row=>String(row.question_number)));
   const missingLayout = [...new Set((checkpoint.layout || []).filter(item=>item.kind==='question' && item.question_number &&
@@ -704,10 +748,25 @@ function scanRunWait(error,attempt,random) {
 const scanRunSized = new Set(['bank-ai-timeout','bank-ai-worker-timeout','bank-ai-upstream-timeout','bank-ai-incomplete',
   'bank-ai-output-limit','bank-ai-truncated','bank-ai-malformed-json','scan-job-result-too-large','scan-job-target-missing']);
 
+function scanRunUpstreamConfiguration(job,error,stage,page) {
+  const detail = error.diagnostics;
+  if (detail?.failureScope==='configuration') return true;
+  if ((error.code || error.message)!=='bank-ai-upstream-request' || detail?.failureScope==='input') return false;
+  const tuple = data=>[data?.provider,data?.model,data?.endpoint,data?.upstreamStatus || data?.httpStatus,
+    data?.upstreamErrorCode,data?.upstreamErrorType,data?.upstreamErrorParam];
+  if (!detail?.provider || !detail.model || !(detail.upstreamErrorCode || detail.upstreamErrorType || detail.upstreamErrorParam)) return false;
+  const fingerprint = JSON.stringify(tuple(detail));
+  const prior = (job.logs || []).findLast(entry=>entry.event==='resume' || entry.event==='configuration_change' ||
+    (entry.stage===stage && (entry.event==='request' || entry.code==='bank-ai-upstream-request')));
+  return prior?.code==='bank-ai-upstream-request' && prior.page!==page && prior.diagnostics?.failureScope!=='input' &&
+    JSON.stringify(tuple(prior.diagnostics))===fingerprint;
+}
+
 function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
   const code = typeof error.code==='string' ? error.code : error.message;
   const errorCode = /^[a-z][a-z0-9-]{2,70}$/u.test(code || '') ? code : 'scan-job-error';
   const stage = error.scanStep?.stage || job.activeStage || task.stage;
+  const systemic = scanRunUpstreamConfiguration(job,error,stage,task.page);
   task.lastError = task.retryReason = errorCode;
   scanJobLog(job,{page:task.page,stage,code:errorCode,attempt:job.activeAttempt,question:job.activeQuestion,
     ...(error.diagnostics && {diagnostics:error.diagnostics}),...(error.incompleteReason && {incompleteReason:error.incompleteReason})});
@@ -724,13 +783,17 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     if (!job.options.autoResume) job.status = 'paused';
     return;
   }
-  if (scanRunPause.has(code) || ['bank-ai-redirect','scan-job-budget','bank-ai-job-budget','bank-solve-job-budget'].includes(code)) {
+  if (systemic || scanRunPause.has(code) || ['bank-ai-redirect','scan-job-budget','bank-ai-job-budget','bank-solve-job-budget'].includes(code)) {
+    if (systemic) job.pauseReason = 'scan-job-upstream-config';
+    else job.pauseReason = errorCode;
     if (Number.isSafeInteger(error.requiredTokens)) job.requiredTokens = error.requiredTokens;
     job.status = 'paused';
     return;
   }
-  const temporary = scanRunTemporary.has(code) || scanRunStatusRetry.has(error.status ?? error.upstreamStatus);
-  const sized = scanRunSized.has(code);
+  const upstreamStatus = error.upstreamStatus ?? error.diagnostics?.upstreamStatus ?? error.diagnostics?.httpStatus ?? error.status;
+  const rejected = [400,404,422].includes(upstreamStatus) || code==='bank-ai-upstream-request';
+  const temporary = !rejected && (scanRunTemporary.has(code) || scanRunStatusRetry.has(upstreamStatus));
+  const sized = scanRunSized.has(code) || (rejected && error.diagnostics?.failureScope==='input');
   const retry = job.options.retry && (temporary || sized);
   const attempt = (claim.plan?.item?.prior?.attempts || task.attempts || 0)+1;
   const due = now + scanRunWait(error,attempt,random);
@@ -765,6 +828,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     if (plan.mode==='layout' || (retry && sized && plan.mode==='page' && manifest.regions.length)) {
       task.mode = 'regions';
       task.part = task.attempts = 0;
+      if (error.retryAfterMs>0) task.due = due;
       return;
     }
   }
@@ -772,6 +836,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     task.verifyIndividual = true;
     task.attempts = 0;
     checkpoint.verification ||= {};
+    if (error.retryAfterMs>0) task.due = due;
     return;
   }
   if (retry && attempt<2) {
@@ -798,7 +863,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     const row = context.result.questions[error.scanStep.index];
     row.scan_steps = {...row.scan_steps,[error.scanStep.stage]:'failed'};
     row.solver = {...row.solver,status:error.scanStep.stage==='classify' && row.solver?.status ? row.solver.status : 'needs_review',notes:errorCode};
-    scanRunAdvanceQuestionStage(job,task,context.result);
+    scanRunAdvanceQuestionStage(job,task,context.result,now);
     scanRunPut(tx,paths.result(task.page),context.result);
     scanRunSummary(task,context.result);
     return;
@@ -826,6 +891,11 @@ async function scanRunSettle(db,claim,work,error,now,providers,random) {
     }
     if (Number.isSafeInteger(diagnostics?.dailyCalls)) job.dailyCalls = diagnostics.dailyCalls;
     if (Number.isSafeInteger(diagnostics?.dailyLimit)) job.dailyCallLimit = diagnostics.dailyLimit;
+    if (diagnostics?.provider && diagnostics.model) {
+      const stage = ['layout','shared','answer_key'].includes(job.activeStage) ? 'extract' : job.activeStage;
+      job.stageProviders ||= {};
+      job.stageProviders[stage] = {provider:diagnostics.provider,model:diagnostics.model};
+    }
     const checkpoint = snapshots[4].data() || {};
     const context = {draft:scanRunPayload(snapshots[2].data()),result:scanRunPayload(snapshots[3].data()),checkpoint};
     const controlled = ['paused','canceled'].includes(job.status) ? job.status : null;

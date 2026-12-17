@@ -132,6 +132,13 @@ export function question(value) {
     ...(Object.hasOwn(d,'explanation') && {explanation:text(d.explanation,30000)}),
     ...(Object.hasOwn(d,'quick_solution') && {quick_solution:text(d.quick_solution,12000)}),
     ...(Object.hasOwn(d,'ai_verification_notes') && {ai_verification_notes:text(d.ai_verification_notes,6000)}),
+    ...(['teamsoclo_crosscheck','independent_provider'].includes(d.ai_verification_mode) &&
+      {ai_verification_mode:d.ai_verification_mode}),
+    ...(['same_model','different_model','independent_provider','same_provider_model_unknown','solver_provider_unknown','reference_answer'].includes(d.ai_verification_method) &&
+      {ai_verification_method:d.ai_verification_method}),
+    ...(['openai','teamsoclo','claude','grok'].includes(d.ai_verifier_provider) && {ai_verifier_provider:d.ai_verifier_provider}),
+    ...(typeof d.ai_verifier_model==='string' && /^[a-z0-9][a-z0-9._:-]{0,79}$/iu.test(d.ai_verifier_model) &&
+      {ai_verifier_model:d.ai_verifier_model}),
     ...(solving_status && {solving_status}),
     reference_solution:text(d.reference_solution,30000),
     ...fields(d, taxonomy), difficulty:pick(d.difficulty, levels), tags:list(d.tags, x => text(x, 60)),

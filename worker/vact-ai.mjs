@@ -173,7 +173,7 @@ export function aiResearchRoutes(config,env) {
   const active = Object.hasOwn(aiProviders,config?.active) ? config.active : null;
   const select = (field,fallback) => config?.[field] === null || aiResearchOptions[field].includes(config?.[field]) ? config[field] : fallback;
   const searchProvider = select('searchProvider',active ?? legacyProvider);
-  const scanProvider = select('scanProvider','openai');
+  const scanProvider = select('scanProvider',configured('teamsoclo') && !configured('openai') ? 'teamsoclo' : 'openai');
   const phase2Provider = select('phase2Provider','claude');
   const tutorProvider = select('tutorProvider',workerOpenAi ? 'openai' : active);
   const searchSupported = aiScanProviders.includes(searchProvider);
@@ -196,7 +196,13 @@ export async function aiResearchCredential(env,provider,config,{preferSaved=fals
   const master = sealed ? await aiMasterKey(env) : null;
   if (sealed && !master) throw Error('ai-config-key');
   const secret = sealed ? await aiOpen(master,provider,sealed) : fallback;
-  const [key,model] = provider === 'teamsoclo' ? JSON.parse(secret) : [secret,aiProviders[provider].model];
+  let key = secret, model = aiProviders[provider].model;
+  if (provider === 'teamsoclo') {
+    let team;
+    try { team = JSON.parse(secret); } catch { throw Error('ai-config-key'); }
+    if (!Array.isArray(team)) throw Error('ai-config-key');
+    [key,model] = team;
+  }
   if (typeof key !== 'string' || !key || (provider === 'teamsoclo' && !teamModels.includes(model))) throw Error('ai-config-key');
   return {provider,key,model,url:provider === 'openai' ? 'https://api.openai.com/v1/responses' : aiProviders[provider].url};
 }
