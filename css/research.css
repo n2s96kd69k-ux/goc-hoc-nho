@@ -643,7 +643,7 @@ pre.research-text { max-height: 480px; overflow: auto; background: var(--researc
   font-variant-numeric: tabular-nums;
 }
 .research-scan-jobs .research-job-progress label { color: var(--research-ink); }
-.research-scan-jobs .research-job-progress strong { text-align: end; }
+.research-scan-jobs .research-job-progress strong { grid-column: 3; text-align: end; }
 .research-scan-jobs progress {
   width: 100%;
   min-width: 0;
@@ -673,7 +673,8 @@ pre.research-text { max-height: 480px; overflow: auto; background: var(--researc
   font-variant-numeric: tabular-nums;
   font-weight: 750;
 }
-.research-scan-jobs .research-job-error {
+.research-scan-jobs .research-job-error,
+[data-scan-worker-warning] {
   margin: 0;
   padding: 8px 10px;
   border-radius: 8px;

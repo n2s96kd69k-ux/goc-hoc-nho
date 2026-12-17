@@ -1,7 +1,7 @@
 import {
   exam, group, category, question, id, hash, digest, fingerprints, facets, queryFacets,
   adjustFamilies, bankMetrics, limits, validateImport, text, sourceFingerprint,
-} from './model.mjs?v=research-permanent-trash';
+} from './model.mjs?v=research-teamsoclo';
 
 const ROOT = ['research', 'phase1'];
 const pageSize = 25;
@@ -72,6 +72,7 @@ function invalidateSolver(value) {
     if (['holdout','validation'].includes(value.research_status)) value.research_status = 'research';
   }
   Object.assign(value,{ai_answer:null,explanation:'',quick_solution:'',ai_verification_notes:'',solving_status:'unsolved'});
+  for (const field of ['ai_verification_mode','ai_verification_method','ai_verifier_provider','ai_verifier_model']) delete value[field];
 }
 export function createStore(sdk, db, actor, {systemOwner = false} = {}) {
   const {collection, doc, getDocFromServer, getDocsFromServer, getCountFromServer, query, where, limit, startAfter, orderBy,

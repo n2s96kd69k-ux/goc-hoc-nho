@@ -5,6 +5,7 @@ import worker from '../worker/index.mjs';
 import {OWNER_UID} from '../worker/economy.mjs';
 import {bankAiProviderRequest,bankAiStageTimeoutMs,runBankScanJobStage} from '../worker/research-bank-ai.mjs';
 import {decode,encode} from '../worker/transport.mjs';
+import {aiConfigPath,aiMasterKey} from '../worker/vact-ai.mjs';
 
 test('layout 3 uses explicit independent vision, page-hash cache and targeted re-extraction',async t=>{
   const {privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
@@ -33,7 +34,7 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
   let verdict = {questions:[{index:0,status:'verified',issues:[]}],issues:[]};
   let scans=0, verifies=0, brokenVerifier=false, invalidGeometry=false, legacy=false;
   let timedOut=false, durable=false;
-  let scanReply,lastScanBody,lastVerificationBody;
+  let scanReply,lastScanBody,lastVerificationBody,teamReply;
   const initialFetch=globalThis.fetch;
   globalThis.fetch=async(url,opts={})=>{
     const {hostname,pathname}=new URL(url);
@@ -79,6 +80,7 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       return Response.json({role:'assistant',stop_reason:'end_turn',usage:{input_tokens:61,output_tokens:18},
         content:[{type:'text',text:JSON.stringify(verdict)}]});
     }
+    if (hostname==='gpt.teamsoclo.site' && teamReply) return teamReply(pathname,opts,body);
     throw Error('Unexpected host '+hostname);
   };
   const url='https://worker/api/research/bank-ai';
@@ -91,6 +93,7 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     const settings=(await (await worker.fetch(new Request(url,{headers}),env)).json()).result;
     assert.equal(settings.scanLayout,3);
     assert.deepEqual(settings.scanVerifierProviders,['claude']);
+    assert.equal(settings.scanVerificationMode,'independent');
     assert.equal(settings.scanJobs,true);
     assert.equal(settings.scanJobDailyLimit,4);
 
@@ -111,6 +114,7 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
     const accepted=(await (await scan({verifier:'claude'})).json()).result;
     assert.equal(accepted.verification_provider,'claude');
     assert.equal(accepted.questions[0].verification.status,'verified');
+    assert.equal(accepted.questions[0].verification.method,'independent');
     assert.equal(accepted.questions[0].extraction_status,'extracted');
     assert.deepEqual(accepted.questions[0].source_bbox,[area,nextArea]);
     assert.equal(accepted.questions[0].content_blocks[2].type,'math');
@@ -281,6 +285,103 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.deepEqual(layout.result.regions,[{kind:'question',question_number:'',region:area,continues:false}]);
       assert.equal(lastScanBody.text.format.name,'exam_layout');
     });
+
+    await t.test('TeamSoclo-only scans make separate Responses requests for extraction and source cross-check',async()=>{
+      delete env.VACT_OPENAI_API_KEY;
+      delete env.RESEARCH_CLAUDE_KEY;
+      const key = 'test-teamsoclo-key', model = 'gpt-6.2-luna';
+      const master = await aiMasterKey(env);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const ciphertext = await crypto.subtle.encrypt({
+        name:'AES-GCM',iv,additionalData:new TextEncoder().encode('vact-ai:teamsoclo'),
+      },master.fallback,new TextEncoder().encode(JSON.stringify([key,model])));
+      docs.set(document(aiConfigPath),{keys:{teamsoclo:{source:'service-account',iv:Buffer.from(iv).toString('base64'),
+        ciphertext:Buffer.from(ciphertext).toString('base64')}}});
+      const teamRequests = [];
+      const latex = String.raw`\lim_{x\to0}\frac{\sin x}{x}+\int_0^1 \sqrt{t^2+1}\,dt`;
+      const question = {...row,content_blocks:[...row.content_blocks.slice(0,2),block('math',{latex}),...row.content_blocks.slice(3)],
+        option_blocks:{...row.option_blocks,C:[block('text',{text:'Hai'})],D:[block('text',{text:'Ba'})]}};
+      const printed = [{question_number:'3',answer:'B',region:area}];
+      const proof = {questions:[{index:0,status:'verified',issues:[]}],groups:[],
+        answer_key:[{index:0,status:'verified',issues:[]}],issues:[]};
+      let breakCheck = false;
+      teamReply = (pathname,opts,body)=>{
+        teamRequests.push(body);
+        assert.equal(pathname,'/v1/responses');
+        assert.equal(opts.headers.Authorization,'Bearer '+key);
+        assert.deepEqual(Object.keys(body).sort(),['input','instructions','max_output_tokens','model','store']);
+        assert.equal(body.model,model);
+        assert.equal(body.store,false);
+        assert.ok(Number.isSafeInteger(body.max_output_tokens));
+        assert.equal(body.input[0].content[0].type,'input_text');
+        const images = body.input[0].content.filter(part=>part.type==='input_image');
+        assert.ok(images.length>=1);
+        assert.ok(images.every(part=>part.image_url==='data:image/png;base64,'+image));
+        const verification = body.instructions.includes('mỗi index');
+        if (verification) {
+          if (breakCheck) return Response.json({status:'incomplete',incomplete_details:{reason:'max_output_tokens'}});
+          assert.match(body.input[0].content[0].text,/Bản chép để đối chiếu/);
+          return Response.json({status:'completed',usage:{total_tokens:95},output:[{type:'message',role:'assistant',
+            content:[{type:'output_text',text:JSON.stringify(proof)}]}]});
+        }
+        return Response.json({status:'completed',usage:{total_tokens:100},
+          output_text:JSON.stringify({questions:[question],groups:[],answer_key:printed,warnings:[]})});
+      };
+      const settings = await (await worker.fetch(new Request(url,{headers}),env)).json();
+      assert.equal(settings.result.scanProvider,'teamsoclo');
+      assert.equal(settings.result.scanModel,model);
+      assert.equal(settings.result.scanVerificationMode,'teamsoclo_crosscheck');
+      assert.equal(settings.result.scanEngineVersion,3);
+      assert.deepEqual(settings.result.scanVerifierProviders,['teamsoclo']);
+      assert.doesNotMatch(JSON.stringify(settings),new RegExp(key));
+
+      const direct = (await (await scan({provider:undefined})).json()).result;
+      assert.equal(direct.verification_provider,'teamsoclo');
+      assert.equal(direct.verification_mode,'teamsoclo_crosscheck');
+      assert.equal(direct.questions[0].verification.method,'teamsoclo_crosscheck');
+      assert.equal(direct.questions[0].question_latex,latex);
+      assert.equal(direct.questions[0].question_text,'Cho hàm số');
+      assert.deepEqual(direct.questions[0].source_bbox,[area,nextArea]);
+      assert.deepEqual(direct.questions[0].content_blocks[4].rows,[['x','2'],['y','4']]);
+      assert.deepEqual(direct.questions[0].figures,[{page:1,x:200,y:250,w:600,h:700}]);
+      assert.deepEqual(direct.questions[0].options,{A:'0',B:'1',C:'Hai',D:'Ba'});
+      assert.deepEqual(direct.answer_key,printed);
+      assert.equal(teamRequests.length,2);
+      const manual = (await (await scan({provider:'teamsoclo',verifier:null})).json()).result;
+      assert.equal(manual.verification_mode,'manual');
+      assert.equal(teamRequests.length,2);
+
+      env.RESEARCH_CLAUDE_KEY='verifier';
+      const multi = (await (await worker.fetch(new Request(url,{headers}),env)).json()).result;
+      assert.deepEqual(multi.scanVerifierProviders,['claude','teamsoclo']);
+      assert.equal(multi.scanVerificationMode,'independent');
+      assert.equal((await scan({provider:'teamsoclo',verifier:'teamsoclo'})).status,409);
+      assert.equal((await scan({provider:'teamsoclo',verifier:'teamsoclo',verificationMode:'teamsoclo_crosscheck'})).status,200);
+
+      const context = {pages,through:1,options:{provider:'teamsoclo',verifier:'teamsoclo',verificationMode:'teamsoclo_crosscheck'}};
+      const extracted = await runBankScanJobStage(env,{...context,stage:'extract'});
+      const verify = extra=>runBankScanJobStage(env,{...context,stage:'verify',extraction:extracted.result,...extra});
+      const before = teamRequests.length;
+      await assert.rejects(verify({options:{...context.options,verificationMode:'independent'}}),{code:'bank-ai-verifier-changed'});
+      assert.equal(teamRequests.length,before);
+      breakCheck = true;
+      await assert.rejects(verify(),error=>{
+        const {provider,endpoint,stage,responseStatus,incompleteReason} = error.diagnostics;
+        assert.equal(error.code,'bank-ai-output-limit');
+        assert.deepEqual({provider,endpoint,stage,responseStatus,incompleteReason},
+          {provider:'teamsoclo',endpoint:'responses',stage:'verify',responseStatus:'incomplete',incompleteReason:'max_output_tokens'});
+        return true;
+      });
+      assert.deepEqual((await runBankScanJobStage(env,{...context,stage:'extract'})).result,extracted.result);
+      breakCheck = false;
+      const checked = await verify();
+      assert.equal(checked.result.questions[0].verification.status,'verified');
+      assert.equal(checked.result.verification_mode,'teamsoclo_crosscheck');
+      assert.equal(checked.diagnostics.endpoint,'responses');
+      assert.equal(checked.diagnostics.totalTokens,95);
+      const migrated = await verify({options:{...context.options,provider:'openai'}});
+      assert.equal(migrated.result.verification_mode,'independent');
+    });
   } finally { globalThis.fetch=initialFetch; }
 });
 
@@ -298,4 +399,68 @@ test('duration settings and abort origins distinguish worker work from clients a
   await assert.rejects(call(aborted,unreachable,{signal:aborted,clientSignal:false}),{code:'bank-ai-worker-timeout'});
   await assert.rejects(call(new AbortController().signal,async()=>{throw Error('scan-job-runtime-budget');}),/scan-job-runtime-budget/);
   assert.deepEqual(usage,{calls:0,tokens:0});
+});
+
+test('request rejection diagnostics preserve safe metadata and distinguish configuration, input and unknown',async()=>{
+  const key = 'req_very_sensitive_token';
+  const imageData = 'this_is_base64_encoded_request_content';
+  const contents = 'Nội dung đề không được ghi vào chẩn đoán';
+  const cases = [
+    {status:400,code:'unsupported_parameter',type:'invalid_request_error',param:'reasoning.effort',scope:'configuration'},
+    {status:404,code:'model_not_found',type:'invalid_request_error',param:'model',scope:'configuration'},
+    {status:422,code:'invalid_image',type:'validation_error',param:'input[0].content[1].image_url',scope:'input'},
+    {status:404,code:'not_found_error',type:'invalid_request_error',scope:'unknown'},
+  ];
+  const request = (response,diagnostics)=>bankAiProviderRequest('https://gpt.teamsoclo.site/v1/responses',
+    {Authorization:'Bearer '+key},JSON.stringify({input:[contents,imageData]}),new AbortController().signal,
+    {calls:0,tokens:0},'responses',async()=>response,{diagnostics});
+  for (const {status,code,type,param,scope} of cases) {
+    const diagnostics = {provider:'teamsoclo',model:'gpt-6.2-luna',stage:'verify',imageCount:1,imageBytes:640,
+      maxOutputTokens:1400,attempt:2};
+    const response = Response.json({
+      status:'failed',id:'resp_public_fixture',
+      usage:{input_tokens:200,output_tokens:10,output_tokens_details:{reasoning_tokens:3}},
+      error:{code,type,param,message:'Echo '+contents+' '+imageData+' '+key},
+    },{status,headers:{'x-request-id':'req_public_fixture'}});
+    await assert.rejects(request(response,diagnostics),error=>{
+      assert.equal(error.status,status);
+      assert.equal(error.diagnostics.httpStatus,status);
+      assert.equal(error.diagnostics.upstreamStatus,status);
+      assert.equal(error.diagnostics.endpoint,'responses');
+      assert.equal(error.diagnostics.stage,'verify');
+      assert.equal(error.diagnostics.upstreamErrorCode,code);
+      assert.equal(error.diagnostics.upstreamErrorType,type);
+      assert.equal(error.diagnostics.upstreamErrorParam,param);
+      assert.equal(error.diagnostics.failureScope,scope);
+      assert.equal(error.diagnostics.requestId,'req_public_fixture');
+      assert.equal(error.diagnostics.responseId,'resp_public_fixture');
+      assert.equal(error.diagnostics.responseStatus,'failed');
+      assert.equal(error.diagnostics.reasoningTokens,3);
+      assert.equal(error.diagnostics.totalTokens,210);
+      assert.equal(error.diagnostics.attempt,2);
+      assert.ok(Number.isSafeInteger(error.diagnostics.durationMs));
+      assert.ok(error.diagnostics.safeErrorMessage);
+      const json = JSON.stringify(error);
+      for (const value of [key,imageData,contents]) assert.ok(!json.includes(value));
+      return true;
+    });
+  }
+  await assert.rejects(request(new Response('<html>'+key+contents+'</html>',{status:422}),{}),error=>{
+    assert.equal(error.code,'bank-ai-upstream-request');
+    assert.equal(error.diagnostics.httpStatus,422);
+    assert.equal(error.diagnostics.failureScope,'unknown');
+    assert.doesNotMatch(JSON.stringify(error),new RegExp(key));
+    return true;
+  });
+  const embedded = Response.json({status:'failed',id:imageData,
+    error:{code:'invalid_api_key',type:key,param:imageData,message:contents}},{headers:{'x-request-id':key}});
+  await assert.rejects(request(embedded,{}),error=>{
+    assert.equal(error.code,'bank-ai-key');
+    assert.equal(error.diagnostics.httpStatus,200);
+    assert.equal(error.diagnostics.upstreamStatus,401);
+    assert.equal(error.diagnostics.failureScope,'configuration');
+    const json = JSON.stringify(error);
+    for (const value of [key,imageData,contents]) assert.ok(!json.includes(value));
+    return true;
+  });
 });

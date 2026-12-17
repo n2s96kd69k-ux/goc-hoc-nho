@@ -27,7 +27,15 @@ npm run build:worker
 1. Nếu bản phát hành có thay đổi `firestore.rules`, publish bộ rules đã qua kiểm thử emulator vào dự án `goc-hoc-48ad4` bằng tài khoản Firebase có quyền triển khai.
 2. Trong Cloudflare **Workers & Pages**, chọn Worker `dark-tooth-7030`. Mở **Edit code**, thay toàn bộ mã bằng `worker/worker.js` vừa build rồi chọn **Deploy**. Xác nhận phiên bản vừa deploy đang nhận lưu lượng trong **Deployments**. GitHub Pages phát hành giao diện. Triển khai API chạy riêng trên Cloudflare.
 3. Trong **Settings → Triggers → Cron Triggers**, xác nhận lịch `* * * * *`. Trong **Settings → Variables and Secrets**, đặt biến văn bản **Production** `RESEARCH_SCAN_JOBS=1` để bật hàng đợi và xử lý theo lịch.
-4. Kiểm tra `/health` trả HTTP 200 với `configured=true` và `GET /api/research/scan-jobs` trả HTTP 405 kèm header `X-Research-Scan-Version: 2`. Xem **Trigger Events** và **Observability → Logs** để xác nhận lượt Cron, CPU và thời gian thực thi. Dùng tài khoản quản trị kiểm tra một tác vụ với tài liệu được phép sử dụng, đưa đủ ảnh nguồn vào hàng đợi rồi đóng tab và mở lại để đối chiếu kết quả từng bước. [API Worker](https://dark-tooth-7030.n2s96kd69k.workers.dev/health) · [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+4. Kiểm tra `/health` trả HTTP 200 với `configured=true` và `GET /api/research/scan-jobs` trả HTTP 405 kèm header `X-Research-Scan-Version: 3`. Xem **Trigger Events** và **Observability → Logs** để xác nhận lượt Cron, CPU và thời gian thực thi. Dùng tài khoản quản trị kiểm tra một tác vụ với tài liệu được phép sử dụng, đưa đủ ảnh nguồn vào hàng đợi rồi đóng tab và mở lại để đối chiếu kết quả từng bước. [API Worker](https://dark-tooth-7030.n2s96kd69k.workers.dev/health) · [Cron Triggers](https://developers.cloudflare.com/workers/configuration/cron-triggers/)
+
+### Chạy tác vụ với một khóa TeamSoclo
+
+Trong **Quản lý → API AI → API dùng trong Nghiên Cứu**, lưu khóa và mô hình TeamSoclo có khả năng đọc ảnh, rồi chọn TeamSoclo cho quét PDF. Khi tạo tác vụ, chọn **Kiểm tra chéo bằng GPT TeamSoclo**. Hai lượt đối chiếu nguồn và đáp án dùng request riêng. Lượt đối chiếu đáp án đọc câu hỏi và dữ kiện nguồn mà không nhận đáp án đã lưu hay lời giải của lượt trước. Nếu ảnh gốc in sẵn đáp án, chi tiết đó vẫn có thể xuất hiện trên ảnh. Kết quả ghi rõ phương pháp đối chiếu và giữ trạng thái **Cần duyệt** khi hai lượt bất đồng.
+
+Để khôi phục job cũ, mở **Nghiên cứu → Tác vụ quét**, chọn job rồi dùng **Chuyển kiểm chứng sang GPT TeamSoclo** và xác nhận. Worker giữ PDF, ảnh, mã tác vụ, dữ liệu đã chép, kết quả hợp lệ và lịch sử sử dụng. Các bước còn thiếu sẽ chạy theo cấu hình mới. Với job đang giữ khóa xử lý, hãy tạm dừng và chờ lượt hiện tại lưu xong. Nếu job vẫn dừng vì hạn mức, xem lý do hiện tại trước khi bấm **Tiếp tục**.
+
+Khi nhà cung cấp từ chối cấu hình, xem bước, mô hình, HTTP status, mã lỗi và tham số trong phần chi tiết tác vụ. Sau khi sửa cấu hình, tiếp tục job đang có để kiểm tra đúng bước lỗi. Dữ liệu chẩn đoán loại bỏ nội dung trang, tiêu đề xác thực và khóa API.
 
 ### Giới hạn Cloudflare
 

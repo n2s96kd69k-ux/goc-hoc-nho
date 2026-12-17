@@ -10,7 +10,7 @@ import {handleTutor} from './tutor.mjs';
 import {handleBankPractice} from './bank-practice.mjs';
 import {handleBankSolver} from './bank-solver.mjs';
 import {handleBankPurge} from './bank-purge.mjs';
-import {handleScanJobs} from './scan-jobs.mjs';
+import {handleScanJobs,scanJobEngineVersion} from './scan-jobs.mjs';
 import {runScheduledScanJobs} from './scan-runner.mjs';
 export default {async scheduled(_controller,env){
   await runScheduledScanJobs(env);
@@ -30,7 +30,7 @@ export default {async scheduled(_controller,env){
   if(path==='/api/research/bank-ai'||path.startsWith('/api/research/bank-ai/'))return handleResearchBankAi(request,env,path,reply);
   if(path==='/api/research/solve')return handleBankSolver(request,env,reply);
   if(path==='/api/research/scan-jobs'){
-    Object.assign(headers,{'X-Research-Scan-Version':'2'});
+    Object.assign(headers,{'X-Research-Scan-Version':String(scanJobEngineVersion),'Access-Control-Expose-Headers':'X-Research-Scan-Version'});
     return handleScanJobs(request,env,reply);
   }
   if(path==='/api/research/trash/purge')return handleBankPurge(request,env,reply);

@@ -4,7 +4,7 @@ import {readPdfLayout} from './pdf-drafts.js?v=research-scan-engine-v2';
 import {planScanPdfPages,scanPageRegions} from './scan-pdf-layout.mjs?v=research-scan-engine-v2';
 import {assetBlob,fileAsset} from './store-core.mjs?v=research-durable-scan';
 import {openWord} from '../vact/document-render.js?v=research-documents';
-import {requestScanJob} from './scan-jobs.js?v=research-durable-pdf-v2';
+import {requestScanJob} from './scan-jobs.js?v=research-teamsoclo';
 
 const transientUploadErrors = new Set(['unavailable','deadline-exceeded','aborted','resource-exhausted','scan-jobs-network']);
 const activeUploads = new Map();

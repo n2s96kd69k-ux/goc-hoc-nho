@@ -90,6 +90,7 @@ export function pdfStructure(value) {
     extraction_verification:{
       status:verification.status==='verified' ? 'verified' : 'needs_review',
       provider:['claude','grok','openai','teamsoclo'].includes(verification.provider) ? verification.provider : null,
+      ...(['manual','independent','teamsoclo_crosscheck'].includes(verification.method) && {method:verification.method}),
     },
     content_blocks:normalizeContentBlocks(value.content_blocks ?? []),
     ...(value.option_blocks!==undefined && {option_blocks:normalizeOptionBlocks(value.option_blocks)}),

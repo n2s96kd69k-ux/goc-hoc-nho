@@ -3,7 +3,7 @@ import {OWNER_UID} from './economy.mjs';
 import {studyDate} from './study-rewards.mjs';
 import {researchBody} from './research.mjs';
 import {aiConfigPath,aiResearchRoutes,aiResearchCredential,aiTextRequest} from './vact-ai.mjs';
-import {bankAiBudgetOutput,bankAiParseOutput,bankAiProviderRequest,bankAiRequestDiagnostics,bankAiRequireComplete,bankAiReserve,bankAiStageTimeoutMs,bankAiUpstreamError} from './research-bank-ai.mjs';
+import {bankAiBudgetOutput,bankAiParseOutput,bankAiProviderRequest,bankAiRequestDiagnostics,bankAiRequireComplete,bankAiReserve,bankAiStageTimeoutMs} from './research-bank-ai.mjs';
 import {publishedPdfQuestion,pdfBlockAssets,pdfStructure,hasBrokenPdfGlyph,normalizePdfRegion} from '../js/research/pdf-content.mjs';
 import {facets as bankSolveFacets, hash as bankSolveHash, digest as bankSolveDigest} from '../js/research/model.mjs';
 import bankSolveKatex from '../js/vendor/katex/katex.mjs';
@@ -16,6 +16,10 @@ const bankSolveIdPattern = /^(?!__.*__$)[A-Za-z0-9_-]{1,100}$/u;
 const bankSolveAssetPattern = /^[a-f0-9]{64}$/u;
 const bankSolveChoices = ['A','B','C','D'];
 const bankSolveOptions = ['detailed','verify','classify','difficulty'];
+const bankSolveCrosscheck = 'teamsoclo_crosscheck';
+const bankSolveIndependent = 'independent_provider';
+const bankSolveExternalVerifiers = ['claude','grok'];
+const bankSolveProviders = ['openai','teamsoclo',...bankSolveExternalVerifiers];
 const bankSolveTypes = ['choice','multi_choice','true_false','fill'];
 const bankSolveLevels = ['easy','medium','hard',''];
 const bankSolveImageTypes = ['image/png','image/jpeg','image/webp'];
@@ -34,7 +38,10 @@ const bankSolveReadAll = async (tx,...paths)=>(await tx.getAll(...paths)).map(do
 const bankSolveStamp = now=>new Date(now).toISOString();
 const bankSolveSafeId = value=>typeof value==='string' && bankSolveIdPattern.test(value);
 const bankSolveAIAnswer = row=>['AI_SOLVER','AI_VERIFIED'].includes(row.answer_source);
-const bankSolveOptionsFor = input=>Object.fromEntries(bankSolveOptions.map(key=>[key,input?.[key]===true]));
+const bankSolveOptionsFor = input=>({
+  detailed:input?.detailed===true,verify:input?.verify===true,
+  classify:input?.classify===true,difficulty:input?.difficulty===true,
+});
 const bankSolvePending = status=>status==='solving' || status==='verifying';
 function bankSolveFail(code) { throw Error(code); }
 
@@ -47,11 +54,14 @@ function bankSolveCommand(input) {
   if (action==='status') return {action,examId,questionId,operationId};
   if (authorized!==true || !Number.isSafeInteger(expectedVersion) || expectedVersion<1 ||
       (input.options!==undefined && (!bankSolveRecord(input.options) ||
-        Object.entries(input.options).some(([key,value])=>!bankSolveOptions.includes(key) || typeof value!=='boolean'))) ||
-      [solverProvider,verifierProvider].some(value=>value!==undefined && !['openai','teamsoclo','claude','grok'].includes(value))) {
+        Object.entries(input.options).some(([key,value])=>key==='verificationMode'
+          ? ![bankSolveCrosscheck,bankSolveIndependent].includes(value)
+          : !bankSolveOptions.includes(key) || typeof value!=='boolean'))) ||
+      [solverProvider,verifierProvider].some(value=>value!==undefined && !bankSolveProviders.includes(value))) {
     bankSolveFail('invalid-request');
   }
-  const options = bankSolveOptionsFor(input.options);
+  const options = {...bankSolveOptionsFor(input.options),
+    ...(input.options?.verificationMode && {verificationMode:String(input.options.verificationMode)})};
   if (action==='verify') options.verify = true;
   if (action==='regenerate') options.detailed = true;
   return {action,examId,questionId,operationId,expectedVersion,options,solverProvider:solverProvider ?? null,
@@ -63,19 +73,45 @@ function bankSolveCallLimit(env) {
   return Number.isSafeInteger(value) && value>=1 && value<=500 ? value : 120;
 }
 
-async function bankSolveConnections(settings,env) {
-  const routes = aiResearchRoutes(settings,env);
-  const solverId = routes.tutorConfigured ? routes.tutorProvider : routes.phase2Configured ? routes.phase2Provider : null;
-  const verifierId = ['claude','grok'].find(provider=>provider!==solverId &&
-    (provider==='claude' ? routes.claudeConfigured : Boolean(settings?.keys?.grok)));
-  const credential = provider=>provider ? aiResearchCredential(env,provider,settings,{preferSaved:true}).catch(()=>null) : null;
-  const [solver,verifier] = await Promise.all([credential(solverId),credential(verifierId)]);
-  return {solver,verifier,dailyCallLimit:bankSolveCallLimit(env)};
+function bankSolveRoutedSolver(routes) {
+  if (routes.tutorConfigured) return routes.tutorProvider;
+  if (routes.phase2Configured) return routes.phase2Provider;
+  return routes.scanConfigured && routes.scanProvider==='teamsoclo' ? routes.scanProvider : null;
 }
 
-function bankSolveCapabilities({solver,verifier,dailyCallLimit}) {
-  return {solverConfigured:Boolean(solver),solverProvider:solver?.provider ?? null,
-    verifierConfigured:Boolean(verifier),verifierProvider:verifier?.provider ?? null,
+function bankSolveRoutedVerifiers(routes,settings,solver) {
+  return bankSolveExternalVerifiers.filter(provider=>provider!==solver &&
+    (provider==='claude' ? routes.claudeConfigured : Boolean(settings?.keys?.grok)));
+}
+
+async function bankSolveConnections(settings,env) {
+  const routes = aiResearchRoutes(settings,env);
+  const solverId = bankSolveRoutedSolver(routes);
+  const verifierIds = bankSolveRoutedVerifiers(routes,settings,solverId);
+  const credential = provider=>provider ? aiResearchCredential(env,provider,settings,{preferSaved:true}).catch(()=>null) : null;
+  const [solver,...external] = await Promise.all([credential(solverId),...verifierIds.map(credential)]);
+  const verifiers = external.filter(Boolean);
+  if (solver?.provider==='teamsoclo') verifiers.push(solver);
+  return {solver,verifier:verifiers[0] ?? null,verifiers,dailyCallLimit:bankSolveCallLimit(env)};
+}
+
+function bankSolveVerificationMode(provider) {
+  return provider==='teamsoclo' ? bankSolveCrosscheck : bankSolveIndependent;
+}
+
+function bankSolveVerificationMethod(solver,verifier) {
+  if (!solver?.provider) return 'solver_provider_unknown';
+  if (solver.provider!==verifier.provider) return bankSolveIndependent;
+  if (!solver.model || !verifier.model) return 'same_provider_model_unknown';
+  return solver.model===verifier.model ? 'same_model' : 'different_model';
+}
+
+function bankSolveCapabilities({solver,verifier,verifiers,dailyCallLimit}) {
+  const verifierOptions = (verifiers ?? (verifier ? [verifier] : [])).map(({provider,model})=>
+    ({provider,model,verificationMode:bankSolveVerificationMode(provider)}));
+  return {solverConfigured:Boolean(solver),solverProvider:solver?.provider ?? null,solverModel:solver?.model ?? null,
+    verifierConfigured:Boolean(verifier),verifierProvider:verifier?.provider ?? null,verifierModel:verifier?.model ?? null,
+    verificationMode:verifier ? bankSolveVerificationMode(verifier.provider) : null,verifierOptions,
     dailyCallLimit,maxConcurrent:bankSolveMaxConcurrent};
 }
 
@@ -305,7 +341,7 @@ function bankSolveSystem(role,options) {
     'Nếu giải được, trả status solved và answer đúng định dạng: một chữ A–D cho choice, các chữ A–D liền nhau theo thứ tự cho multi_choice, ' +
     'chuỗi bốn ký tự T/F theo thứ tự a–d cho true_false, kết quả điền chuẩn cho fill. Chỉ trả một JSON. ' +
     'Viết bằng tiếng Việt. Dùng LaTeX trong cặp \\( … \\) hoặc \\[ … \\] cho mọi công thức. Không chèn HTML hoặc Markdown. ';
-  if (role==='verifier') return base + 'Bạn là người kiểm chứng độc lập. Tự giải từ đề gốc và lập kết luận của riêng bạn. ' +
+  if (role==='verifier') return base + 'Tự giải lại từ đề gốc và lập kết luận của riêng bạn. ' +
     'Không có đáp án dự kiến để làm căn cứ. Trả đúng ba trường {"status":"","answer":"","notes":""}.';
   return base + 'Bạn là người giải đề. Phân tích dữ kiện và trả đúng các trường ' +
     '{"status":"","answer":"","explanation":"","quick_solution":"","subject":"","topic":"","difficulty":"","notes":""}. ' +
@@ -343,8 +379,9 @@ async function bankSolveProvider(connection,packet,options={}) {
 
 function bankSolveProviderOutput(provider,data) {
   if (provider==='claude') return Array.isArray(data?.content) ? data.content.find(block=>block?.type==='text')?.text : undefined;
-  if (provider==='teamsoclo') return data?.output_text ?? (Array.isArray(data?.output) ? data.output
-    .flatMap(item=>item?.content ?? []).find(item=>item?.type==='output_text')?.text : undefined);
+  if (provider==='teamsoclo') return (typeof data?.output_text==='string' && data.output_text) ||
+    (Array.isArray(data?.output) ? data.output.flatMap(item=>item?.content ?? [])
+      .filter(item=>item?.type==='output_text' && typeof item.text==='string').map(item=>item.text).join('') : undefined);
   return data?.choices?.[0]?.message?.content;
 }
 
@@ -426,21 +463,26 @@ function bankScanSolvePacket(row,group,pages) {
 async function bankScanSolveConnection(env,stage,input,settings) {
   const routes = aiResearchRoutes(settings,env);
   const options = input.options || {};
-  const solver = options.solverProvider ?? (routes.tutorConfigured ? routes.tutorProvider :
-    routes.phase2Configured ? routes.phase2Provider : routes.scanConfigured ? routes.scanProvider : null);
+  const solver = options.solverProvider ?? bankSolveRoutedSolver(routes) ?? (routes.scanConfigured ? routes.scanProvider : null);
   const originalSolver = input.solution?.provider ?? solver;
-  const verifier = options.solverVerifierProvider ?? options.verifierProvider ?? ['claude','grok'].find(provider=>provider!==originalSolver &&
-    (provider==='claude' ? routes.claudeConfigured : Boolean(settings?.keys?.grok)));
+  const crosscheck = options.verificationMode===bankSolveCrosscheck;
+  const verifier = options.solverVerifierProvider ?? options.verifierProvider ??
+    (crosscheck ? 'teamsoclo' : bankSolveRoutedVerifiers(routes,settings,originalSolver)[0]);
   const provider = stage==='answer_verify' ? verifier : solver;
-  if (!['openai','teamsoclo','claude','grok'].includes(provider) ||
-      (stage==='answer_verify' && (provider===originalSolver || !['claude','grok'].includes(provider)))) {
+  const canVerify = crosscheck ? provider==='teamsoclo' :
+    bankSolveExternalVerifiers.includes(provider) && provider!==originalSolver;
+  if (!bankSolveProviders.includes(provider) || (stage==='answer_verify' && !canVerify)) {
     throw bankScanSolveError('bank-ai-disabled');
   }
   let connection;
   try { connection = await aiResearchCredential(env,provider,settings,{preferSaved:true}); }
   catch { throw bankScanSolveError('ai-config-key'); }
   if (!connection) throw bankScanSolveError('bank-ai-disabled');
-  return connection;
+  const verification = stage==='answer_verify' ? {
+    verificationMode:bankSolveVerificationMode(connection.provider),
+    verificationMethod:bankSolveVerificationMethod(input.solution,connection),
+  } : {};
+  return {connection,verification};
 }
 
 /** @param {{fetcher?:typeof fetch,signal?:AbortSignal,reserve?:typeof bankAiReserve,scope?:any,budget?:import('./research-bank-ai.mjs').BankAiDiagnostics}} [options] */
@@ -459,7 +501,6 @@ async function bankScanSolveRequest(env,connection,packet,stage,maxTokens,option
     Object.assign(diagnostics,await reserve(env,{durable:true}));
     const {response,result} = await bankAiProviderRequest(url,headers,body,timeout,usage,endpoint,fetcher,
       {diagnostics,signal,clientSignal:false});
-    if (result.error) throw bankAiUpstreamError(response,result.error,diagnostics);
     bankAiRequireComplete(response,result,diagnostics);
     const output = bankSolveProviderOutput(provider,result);
     bankAiParseOutput(output);
@@ -469,7 +510,7 @@ async function bankScanSolveRequest(env,connection,packet,stage,maxTokens,option
   }
 }
 
-/** Run one paid stage from an independently checked V3 scan checkpoint. */
+/** Run one paid stage from a source-verified V3 scan checkpoint. */
 /** @param {{readConfig?:typeof readDocument,fetcher?:typeof fetch,signal?:AbortSignal,reserve?:typeof bankAiReserve}} [dependencies] */
 export async function runBankScanSolveStage(env,input,dependencies={}) {
   const {readConfig=readDocument,fetcher,signal=input.signal,reserve} = dependencies;
@@ -483,7 +524,7 @@ export async function runBankScanSolveStage(env,input,dependencies={}) {
   if (stage==='solve') options.classify = options.difficulty = false;
   const packet = bankScanSolvePacket(row,group,pages);
   const settings = await readConfig(env,aiConfigPath);
-  const connection = await bankScanSolveConnection(env,stage,input,settings);
+  const {connection,verification} = await bankScanSolveConnection(env,stage,input,settings);
   packet.system = bankSolveSystem(role,options) + ' Với ảnh, chỉ đọc các vùng region của câu và dữ kiện chung. ' +
     'Tọa độ là số từ 0 đến 1 theo toàn trang, tính từ góc trên trái. Bỏ qua đáp án và lời giải in trên ảnh.';
   packet.question = row.question_number;
@@ -497,7 +538,7 @@ export async function runBankScanSolveStage(env,input,dependencies={}) {
       result.subject = result.topic = result.difficulty = '';
       if (!options.detailed) result.explanation = '';
     }
-    return {result:{...result,provider:connection.provider},usage,diagnostics};
+    return {result:{...result,provider:connection.provider,model:connection.model,...verification},usage,diagnostics};
   } catch { throw bankScanSolveError('bank-ai-response-format',{usage,diagnostics}); }
 }
 
@@ -576,15 +617,19 @@ async function bankSolveClaim(db,refs,uid,command,connections,clock) {
         (command.options.verify && command.verifierProvider && command.verifierProvider!==verifier?.provider)) {
       bankSolveFail('bank-solve-provider-changed');
     }
-    if (command.options.verify && (!verifier || verifier.provider===solver?.provider)) bankSolveFail('bank-solve-verifier');
+    const crosscheck = command.options.verificationMode===bankSolveCrosscheck;
+    const canVerify = crosscheck ? solver?.provider==='teamsoclo' && verifier?.provider==='teamsoclo' :
+      bankSolveExternalVerifiers.includes(verifier?.provider) && verifier.provider!==solver?.provider;
+    if (command.options.verify && !canVerify) bankSolveFail('bank-solve-verifier');
     const source = await bankSolvePacket(tx,refs,row,group);
     const contentHash = await bankSolveHash(source.content);
     const reference = bankSolveAnswerReference(row);
-    // For a recheck, an existing official/manual answer is a benchmark. A saved AI result
-    // can be used only against the unchanged source and a different provider.
+    // An official/manual answer is a local benchmark. Reuse a saved AI result
+    // only for unchanged source and the selected provider relationship.
     const referenceOnly = command.action==='verify' && Boolean(reference);
     const prior = command.action==='verify' && !referenceOnly && state?.contentHash===contentHash &&
-      state.proposal?.answer===row.ai_answer && state.provider && state.provider!==verifier?.provider ? state.proposal : null;
+      state.proposal?.answer===row.ai_answer && state.provider &&
+      (crosscheck ? state.provider===verifier?.provider : state.provider!==verifier?.provider) ? state.proposal : null;
     if (!solver && !referenceOnly && !prior) bankSolveFail('bank-solve-provider');
     const contract = JSON.stringify([bankSolvePromptVersion,contentHash,solver?.provider ?? null,solver?.model ?? null,
       command.options.verify ? [verifier.provider,verifier.model] : null,command.options]);
@@ -702,20 +747,28 @@ async function bankSolveEvaluate(db,refs,uid,command,context,connections,provide
   return {status:finalAgrees ? 'verified' : 'disputed',proposal,verdict};
 }
 
-function bankSolveNote(status,outcome) {
+function bankSolveNote(status,outcome,verificationMethod) {
+  const verification = {
+    same_model:'Kiểm tra chéo bằng hai lượt GPT TeamSoclo với cùng model.',
+    different_model:'Kiểm tra chéo bằng hai model GPT TeamSoclo.',
+    same_provider_model_unknown:'Kiểm tra chéo bằng hai lượt GPT TeamSoclo.',
+    solver_provider_unknown:'Đã có thêm một lượt giải để đối chiếu đáp án.',
+    reference_answer:'Kết quả lượt giải trùng với đáp án đối chiếu.',
+  }[verificationMethod];
   const lines = {
     solved:'AI đã đưa ra đáp án đề xuất.',
-    verified:'Kết quả trùng với kết quả giải độc lập.',
+    verified:verification || 'Kết quả trùng với kết quả giải của nhà cung cấp độc lập.',
     disputed:'Các đáp án chưa thống nhất. Cần kiểm duyệt.',
     needs_review:'Cần đối chiếu nội dung và ký hiệu trong đề gốc.',
     failed:'Lượt xử lý AI bị gián đoạn hoặc thất bại. Có thể thử lại.',
   };
-  return [lines[status],outcome.proposal?.notes,outcome.verdict?.notes,
+  return [lines[status],status!=='verified' && verificationMethod!=='reference_answer' && verification,
+    outcome.proposal?.notes,outcome.verdict?.notes,
     outcome.status==='disputed' && outcome.verdict?.answer && 'Kết quả đối chiếu: '+outcome.verdict.answer,
     outcome.retryBudget && 'Đã hết lượt AI dành cho lần đối chiếu lại.'].filter(Boolean).join('\n').slice(0,6000);
 }
 
-function bankSolveApply(row,context,command,outcome,uid,now) {
+function bankSolveApply(row,context,command,outcome,uid,now,verification) {
   let {status} = outcome;
   const {proposal,verdict} = outcome;
   const {reference,type} = context;
@@ -725,9 +778,21 @@ function bankSolveApply(row,context,command,outcome,uid,now) {
     bankSolveMatches(row.correct_answer,answer,type);
   if (preserveVerified) status = 'verified';
   const next = {...row,solving_status:status,updated_at:bankSolveStamp(now),updated_by:uid,version:row.version+1};
-  const aiNotes = bankSolveNote(status,outcome);
+  const aiNotes = bankSolveNote(status,outcome,verification?.verificationMethod ??
+    (preserveVerified ? row.ai_verification_method : null));
   next.ai_verification_notes = aiNotes;
   if (!row.verification_notes || row.verification_notes===row.ai_verification_notes) next.verification_notes = aiNotes;
+  if (verification) {
+    next.ai_verification_mode = verification.verificationMode;
+    next.ai_verification_method = verification.verificationMethod;
+    next.ai_verifier_provider = verification.verifierProvider;
+    next.ai_verifier_model = verification.verifierModel;
+  } else if (!preserveVerified) {
+    delete next.ai_verification_mode;
+    delete next.ai_verification_method;
+    delete next.ai_verifier_provider;
+    delete next.ai_verifier_model;
+  }
   if (answer) next.ai_answer = answer;
   if (reference?.official) {
     next.official_answer = reference.answer;
@@ -801,20 +866,27 @@ async function bankSolveFinish(db,refs,uid,command,context,connections,clock,out
       response = bankSolveResponse(command,scope?.row.version ?? command.expectedVersion,'failed',{error:'bank-solve-version'});
     } else {
       const {row} = scope;
-      const next = bankSolveApply(row,context,command,outcome,uid,now);
+      const prior = context.prior && context.prior===outcome.proposal;
+      const solver = prior ? context.state : connections.solver;
+      const verifier = connections.verifier;
+      const verification = outcome.verdict ? {
+        verificationMode:bankSolveVerificationMode(verifier.provider),
+        verificationMethod:context.referenceOnly ? 'reference_answer' : bankSolveVerificationMethod(solver,verifier),
+        verifierProvider:verifier.provider,verifierModel:verifier.model,
+      } : null;
+      const next = bankSolveApply(row,context,command,outcome,uid,now,verification);
       await bankSolveIndices(tx,refs,row,next);
       tx.set(refs.version(row.version),{...row,saved_at:bankSolveStamp(now),replaced_by:uid});
       tx.set(refs.question,next);
       if (outcome.proposal?.answer && !context.referenceOnly) {
-        const provider = context.prior===outcome.proposal ? context.state?.provider : connections.solver?.provider;
-        if (provider) tx.set(refs.state,{contentHash:context.contentHash,provider,proposal:outcome.proposal,
-          updated_at:bankSolveStamp(now)});
+        if (solver?.provider) tx.set(refs.state,{contentHash:context.contentHash,provider:solver.provider,
+          ...(solver.model && {model:solver.model}),proposal:outcome.proposal,updated_at:bankSolveStamp(now)});
       }
       if (command.action==='solve' && !context.cached && ['solved','verified'].includes(outcome.status)) {
         tx.set(context.cachePath,{outcome,created_at:bankSolveStamp(now)});
       }
       response = bankSolveResponse(command,next.version,next.solving_status,{...(outcome.cached && {cached:true}),
-        ...(outcome.error && {error:outcome.error})});
+        ...(outcome.error && {error:outcome.error}),...verification});
     }
     tx.set(refs.operation,{...receipt,response,outputs:{},inFlight:'',updated_at:bankSolveStamp(now)});
     tx.set(refs.active,{leases:leases.filter(item=>item!==lease)});
@@ -830,6 +902,12 @@ export async function transactBankSolve(db,uid,input,connections,options={}) {
   const command = bankSolveCommand(input);
   if (!uid) bankSolveFail('unauthenticated');
   if (command.action==='capabilities') return bankSolveCapabilities(connections);
+  if (command.options?.verify) {
+    const {verifier,verifiers=verifier ? [verifier] : []} = connections;
+    const selected = verifiers.find(({provider})=>(!command.verifierProvider || command.verifierProvider===provider) &&
+      (!command.options.verificationMode || command.options.verificationMode===bankSolveVerificationMode(provider)));
+    connections = {...connections,verifier:selected};
+  }
   const doc = (bucket,id)=>db.doc(bankSolvePath+bucket+'/'+id);
   const operation = await bankSolveHash(JSON.stringify([uid,command.examId,command.questionId,command.operationId]));
   const refs = {exam:doc('exam_sets',command.examId),question:doc('questions',command.questionId),group:id=>doc('question_groups',id),
@@ -852,12 +930,12 @@ export async function transactBankSolve(db,uid,input,connections,options={}) {
 }
 
 export async function handleBankSolver(request,env,reply) {
-  if (request.method!=='POST') return reply({ok:false,error:'method-not-allowed'},405);
+  if (!['GET','POST'].includes(request.method)) return reply({ok:false,error:'method-not-allowed'},405);
   try {
     const uid = await verifiedUid(request,env);
     const account = await readDocument(env,'users/'+uid);
     if (!account || account.status==='banned' || (uid!==OWNER_UID && account.role!=='admin')) bankSolveFail('admin-required');
-    const input = await researchBody(request,4096);
+    const input = request.method==='GET' ? {action:'capabilities'} : await researchBody(request,4096);
     const command = bankSolveCommand(input);
     const read = path=>readDocument(env,path);
     const connections = command.action==='status' ? {} : await bankSolveConnections(await read(aiConfigPath),env);

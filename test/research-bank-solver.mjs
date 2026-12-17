@@ -35,6 +35,36 @@ const request = (questionId,fields={})=>({action:'solve',examId:'exam',questionI
 const scanSolveEnv = {VACT_OPENAI_API_KEY:'scan-solver',RESEARCH_CLAUDE_KEY:'scan-verifier'};
 const reserveScanCall = async()=>({dailyCalls:1,dailyLimit:100});
 const scanSolveBox = {page:2,x:.1,y:.4,w:.5,h:.2};
+const teamModel = 'gpt-5.6-luna';
+const teamMode = 'teamsoclo_crosscheck';
+const teamTestKey = 'test-teamsoclo-key';
+const teamConfigPath = 'vactAi/config';
+const teamCompleted = text=>Response.json({status:'completed',usage:{input_tokens:22,output_tokens:11},
+  output:[{type:'message',content:[{type:'output_text',text}]}]});
+async function teamConfiguration() {
+  const keyBytes = new Uint8Array(32).fill(9);
+  const iv = new Uint8Array(12).fill(7);
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw',keyBytes,'AES-GCM',false,['encrypt']);
+  const encrypted = await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:encoder.encode('vact-ai:teamsoclo')},
+    key,encoder.encode(JSON.stringify([teamTestKey,teamModel])));
+  const b64 = data=>btoa(String.fromCharCode(...data));
+  const env = {VACT_AI_CONFIG_KEY:b64(keyBytes)};
+  const config = {scanProvider:'teamsoclo',tutorProvider:null,phase2Provider:null,
+    keys:{teamsoclo:{source:'secret',iv:b64(iv),ciphertext:b64(new Uint8Array(encrypted))}}};
+  return {env,config};
+}
+function assertTeamRequest(url,opts) {
+  assert.equal(url,'https://gpt.teamsoclo.site/v1/responses');
+  assert.equal(opts.headers.Authorization,'Bearer '+teamTestKey);
+  assert.equal(opts.redirect,'manual');
+  const body = JSON.parse(opts.body);
+  assert.deepEqual(Object.keys(body).sort(),['input','instructions','max_output_tokens','model','store']);
+  assert.equal(body.model,teamModel);
+  assert.equal(body.store,false);
+  assert.doesNotMatch(opts.body,/OFFICIAL_ANSWER|PRINTED_ANSWER|PREVIOUS_AI_ANSWER|DOCUMENT_REVIEW_NOTE|EARLIER_SOLUTION/u);
+  return body;
+}
 const scanSolveRow = fields=>({question_number:'18',question_type:'choice',source_page:2,source_bbox:[scanSolveBox],
   extraction_status:'extracted',verification:{status:'verified',issues:[]},
   question_text:'Tính số hạng.',content_blocks:[{type:'text',text:'Tính số hạng.'},{type:'math',latex:'\\sum_{n=0}^3 n^2'}],
@@ -73,6 +103,51 @@ test('scan solve and independent answer checks isolate official and previously p
   await assert.rejects(runBankScanSolveStage(scanSolveEnv,{stage:'answer_verify',options:{solverVerifierProvider:'claude'},row,
     solution:{provider:'claude'}},adapters),{code:'bank-ai-disabled'});
   assert.equal(calls.length,2);
+});
+
+test('a scan-only TeamSoclo configuration solves, cross-checks and classifies in separate Responses requests',async()=>{
+  const {env,config} = await teamConfiguration();
+  const calls = [];
+  const row = scanSolveRow({content_blocks:[{type:'image',region:scanSolveBox}]});
+  const pages = [{number:2,mime:'image/png',base64}];
+  const options = {solverVerifierProvider:'teamsoclo',detailed:true,classify:true,difficulty:true};
+  const adapters = {readConfig:async()=>config,reserve:reserveScanCall,fetcher:async(url,opts)=>{
+    const body = assertTeamRequest(url,opts);
+    calls.push(body);
+    assert.equal(body.input[0].content[1].type,'input_image');
+    const packet = JSON.parse(body.input[0].content[0].text);
+    assert.equal(packet.question_number,'18');
+    if (body.instructions.includes('Tự giải lại')) return teamCompleted(reading('B'));
+    if (body.instructions.includes('Phân loại câu hỏi')) {
+      return teamCompleted(JSON.stringify({status:'classified',subject:'Toán',topic:'Dãy số',difficulty:'hard',notes:''}));
+    }
+    return teamCompleted(solution('B',{explanation:'EARLIER_SOLUTION',notes:'EARLIER_SOLUTION'}));
+  }};
+  const solve = await runBankScanSolveStage(env,{stage:'solve',options,row,pages},adapters);
+  assert.equal(solve.result.provider,'teamsoclo');
+  assert.equal(solve.result.model,teamModel);
+  assert.equal(solve.result.answer,'B');
+  assert.equal(solve.result.subject,'');
+  assert.deepEqual(solve.usage,{calls:1,tokens:33});
+  const check = {stage:'answer_verify',options,row,pages,solution:solve.result};
+  await assert.rejects(runBankScanSolveStage(env,check,adapters),{code:'bank-ai-disabled'});
+  assert.equal(calls.length,1);
+  check.options = {...options,verificationMode:teamMode};
+  const verified = await runBankScanSolveStage(env,check,adapters);
+  assert.deepEqual({...verified.result,notes:''},{status:'solved',answer:'B',notes:'',provider:'teamsoclo',model:teamModel,
+    verificationMode:teamMode,verificationMethod:'same_model'});
+  assert.equal(verified.diagnostics.endpoint,'responses');
+  const differentModel = await runBankScanSolveStage(env,{...check,solution:{...solve.result,model:'gpt-5.6-sol'}},adapters);
+  assert.equal(differentModel.result.verificationMethod,'different_model');
+  const migrated = await runBankScanSolveStage(env,{...check,solution:{...solve.result,...solver}},adapters);
+  assert.equal(migrated.result.verificationMode,teamMode);
+  assert.equal(migrated.result.verificationMethod,'independent_provider');
+  const classified = await runBankScanSolveStage(env,{stage:'classify',options,row,pages,solution:solve.result},adapters);
+  assert.equal(classified.result.subject,'Toán');
+  assert.equal(classified.result.model,teamModel);
+  assert.equal(calls.length,5);
+  assert.deepEqual(calls[1].input,calls[0].input);
+  assert.notEqual(calls[1].instructions,calls[0].instructions);
 });
 
 test('scan classification runs independently and sends only original pages containing figures',async()=>{
@@ -182,19 +257,23 @@ function solveMemory(rows) {
     run:(command,provider,settings=connections)=>transactBankSolve(db,'admin',command,settings,{provider})};
 }
 
-test('Worker solve endpoint checks auth, explicit consent, version, and exam assignment', async()=>{
+test('Worker solve endpoint checks scope and offers explicit TeamSoclo cross-check using its scan credential', async()=>{
   const {privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
   const env = {FIREBASE_PROJECT_ID:'bank-solver-test',FIREBASE_WEB_API_KEY:'fake',VACT_OPENAI_API_KEY:'solver',
     RESEARCH_CLAUDE_KEY:'verifier',
     FIREBASE_SERVICE_ACCOUNT:JSON.stringify({project_id:'bank-solver-test',client_email:'solver@test.example',
       private_key:privateKey.export({type:'pkcs8',format:'pem'})})};
-  const memory = solveMemory([seedRow('scoped')]);
+  const team = await teamConfiguration();
+  const memory = solveMemory([seedRow('scoped'),seedRow('team',{ai_answer:'PREVIOUS_AI_ANSWER',
+    explanation:'EARLIER_SOLUTION',verification_notes:'DOCUMENT_REVIEW_NOTE'}),
+    seedRow('team-official',{correct_answer:'B',official_answer:'B',answer_source:'OFFICIAL_PDF'})]);
   for (const [uid,value] of [['admin',{role:'admin'}],['member',{role:'member'}],['banned',{role:'admin',status:'banned'}]]) {
     memory.docs.set('users/'+uid,value);
   }
   const prefix = 'projects/bank-solver-test/databases/(default)/documents/';
   const initial = globalThis.fetch;
   let paidCalls = 0;
+  const teamCalls = [];
   globalThis.fetch = async(url,opts={})=>{
     const {hostname,pathname} = new URL(url);
     const body = typeof opts.body==='string' ? JSON.parse(opts.body) : null;
@@ -206,6 +285,12 @@ test('Worker solve endpoint checks auth, explicit consent, version, and exam ass
       assert.match(body.messages[1].content,/2\+3/u);
       assert.equal(opts.redirect,'manual');
       return Response.json({choices:[{message:{content:solution()}}]});
+    }
+    if (hostname==='gpt.teamsoclo.site') {
+      const outgoing = assertTeamRequest(url,opts);
+      assert.match(outgoing.input,/2\+3/u);
+      teamCalls.push(outgoing);
+      return teamCompleted(outgoing.instructions.includes('Tự giải lại') ? reading() : solution());
     }
     assert.equal(hostname,'firestore.googleapis.com');
     if (pathname.endsWith(':beginTransaction')) return Response.json({transaction:'tx'});
@@ -221,27 +306,60 @@ test('Worker solve endpoint checks auth, explicit consent, version, and exam ass
     const doc = memory.doc(decodeURIComponent(pathname.slice(4+prefix.length)));
     return doc ? Response.json({fields:encode(doc).mapValue.fields}) : new Response(null,{status:404});
   };
-  const post = async (uid,input)=>{
-    const http = await worker.fetch(new Request('https://worker/api/research/solve',{method:'POST',
-      headers:uid ? {Authorization:'Bearer '+uid} : {},body:JSON.stringify(input)}),env);
+  const callSolver = async (uid,input,workerEnv=env)=>{
+    const http = await worker.fetch(new Request('https://worker/api/research/solve',{method:input ? 'POST' : 'GET',
+      headers:uid ? {Authorization:'Bearer '+uid} : {},body:JSON.stringify(input)}),workerEnv);
     return {http:http.status,...await http.json()};
   };
   try {
-    assert.equal((await post('',{action:'capabilities'})).http,401);
-    assert.equal((await post('member',{action:'capabilities'})).http,403);
-    assert.equal((await post('banned',{action:'capabilities'})).http,403);
-    assert.deepEqual((await post('admin',{action:'capabilities'})).result,{solverConfigured:true,solverProvider:'openai',
-      verifierConfigured:true,verifierProvider:'claude',dailyCallLimit:120,maxConcurrent:2});
-    assert.equal((await post('admin',request('scoped',{authorized:false}))).http,400);
-    assert.equal((await post('admin',request('scoped',{examId:'other'}))).error,'bank-solve-not-found');
-    assert.equal((await post('admin',request('scoped',{expectedVersion:2}))).error,'bank-solve-version');
-    assert.equal((await post('admin',request('scoped',{solverProvider:'claude'}))).error,'bank-solve-provider-changed');
+    assert.equal((await callSolver('',{action:'capabilities'})).http,401);
+    assert.equal((await callSolver('member',{action:'capabilities'})).http,403);
+    assert.equal((await callSolver('banned',{action:'capabilities'})).http,403);
+    assert.deepEqual((await callSolver('admin',{action:'capabilities'})).result,{solverConfigured:true,solverProvider:'openai',
+      solverModel:solver.model,verifierConfigured:true,verifierProvider:'claude',verifierModel:verifier.model,
+      verificationMode:'independent_provider',
+      verifierOptions:[{...verifier,verificationMode:'independent_provider'}],dailyCallLimit:120,maxConcurrent:2});
+    assert.equal((await callSolver('admin',request('scoped',{authorized:false}))).http,400);
+    assert.equal((await callSolver('admin',request('scoped',{examId:'other'}))).error,'bank-solve-not-found');
+    assert.equal((await callSolver('admin',request('scoped',{expectedVersion:2}))).error,'bank-solve-version');
+    assert.equal((await callSolver('admin',request('scoped',{solverProvider:'claude'}))).error,'bank-solve-provider-changed');
     assert.equal(paidCalls,0);
-    assert.equal((await post('admin',request('scoped'))).result.status,'solved');
-    assert.equal((await post('admin',request('scoped'))).result.status,'solved');
+    assert.equal((await callSolver('admin',request('scoped'))).result.status,'solved');
+    assert.equal((await callSolver('admin',request('scoped'))).result.status,'solved');
     assert.equal(paidCalls,1);
     assert.equal(memory.row('scoped').answer_source,'AI_SOLVER');
     assert.equal(memory.row('scoped').correct_answer,'B');
+
+    const teamEnv = {...env,...team.env,VACT_OPENAI_API_KEY:undefined,RESEARCH_CLAUDE_KEY:undefined};
+    const capabilities = {action:'capabilities'};
+    memory.docs.set(teamConfigPath,team.config);
+    const teamDescriptor = {provider:'teamsoclo',model:teamModel,verificationMode:teamMode};
+    assert.deepEqual((await callSolver('admin',capabilities,teamEnv)).result,{solverConfigured:true,solverProvider:'teamsoclo',
+      solverModel:teamModel,verifierConfigured:true,verifierProvider:'teamsoclo',verifierModel:teamModel,
+      verificationMode:teamMode,verifierOptions:[teamDescriptor],dailyCallLimit:120,maxConcurrent:2});
+    assert.deepEqual(await callSolver('admin',undefined,teamEnv),await callSolver('admin',capabilities,teamEnv));
+    assert.equal((await callSolver('member',undefined,teamEnv)).http,403);
+    assert.deepEqual((await callSolver('admin',capabilities,{...teamEnv,RESEARCH_CLAUDE_KEY:'verifier'})).result.verifierOptions,
+      [{...verifier,verificationMode:'independent_provider'},teamDescriptor]);
+    assert.equal((await callSolver('admin',request('team',{options:{verify:true},verifierProvider:'teamsoclo'}),teamEnv)).error,
+      'bank-solve-verifier');
+    assert.equal(teamCalls.length,0);
+    const options = {verify:true,verificationMode:teamMode};
+    const teamRequest = request('team',{options,solverProvider:'teamsoclo',verifierProvider:'teamsoclo'});
+    const checked = await callSolver('admin',teamRequest,teamEnv);
+    assert.deepEqual(checked.result,{examId:'exam',questionId:'team',version:2,status:'verified',
+      verificationMode:teamMode,verificationMethod:'same_model',verifierProvider:'teamsoclo',verifierModel:teamModel});
+    assert.deepEqual((await callSolver('admin',teamRequest,teamEnv)).result,checked.result);
+    assert.equal(teamCalls.length,2);
+    assert.equal(teamCalls[0].input,teamCalls[1].input);
+    assert.notEqual(teamCalls[0].instructions,teamCalls[1].instructions);
+    assert.equal(memory.row('team').ai_verification_mode,teamMode);
+    assert.match(memory.row('team').ai_verification_notes,/cùng model/u);
+    assert.doesNotMatch(memory.row('team').ai_verification_notes,/độc lập/u);
+    const official = await callSolver('admin',request('team-official',{action:'verify',options}),teamEnv);
+    assert.equal(official.result.verificationMethod,'reference_answer');
+    assert.equal(memory.row('team-official').official_answer,'B');
+    assert.equal(teamCalls.length,3);
   } finally { globalThis.fetch = initial; }
 });
 

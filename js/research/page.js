@@ -3,15 +3,15 @@ import {requireAdmin} from '../cloud.js';
 import {currentRoute, navigate} from '../router.js';
 import {escapeHtml as esc} from '../utils.js';
 import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verification} from './model.mjs?v=research-scan-jobs';
-import {researchStore} from './store.js?v=research-durable-pdf-v2';
+import {researchStore} from './store.js?v=research-teamsoclo';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-bank-management';
 import {jsonImport, pdfImport} from './import-ui.js?v=research-bank-management';
-import {bankAiPdf,bankAiSearch,openBankScanJobs,resumePendingBankScanUploads} from './bank-ai.js?v=research-durable-pdf-v2';
+import {bankAiPdf,bankAiSearch,openBankScanJobs,resumePendingBankScanUploads} from './bank-ai.js?v=research-teamsoclo';
 import {confirmBankPurge} from './bank-purge.js?v=research-durable-pdf-v2';
 import {block, button, dialog, field, renderMixedMath, saveButton, saveJson, status, submit, values} from './ui.js?v=research-bank-management';
 import {renderQuestionContent} from './content-render.js?v=pdf-rebuild';
 import {researchIcon,researchMetrics} from './layouts.js';
-import {hasBankSolverCheckpoint,openBankSolver} from './solver-ui.js?v=research-bank-solver';
+import {hasBankSolverCheckpoint,openBankSolver} from './solver-ui.js?v=research-teamsoclo';
 
 const researchSteps = [
   {id:'bank', step:'Bước 1', label:'Kho dữ liệu đề thi', icon:'book'},
