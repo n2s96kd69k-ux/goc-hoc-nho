@@ -2586,7 +2586,13 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
   const [schema,prompt,defaultBudget] = variants[kind];
   const expanded = Number.isSafeInteger(scope.outputTokens) && scope.outputTokens>defaultBudget
     ? Math.min(scope.outputTokens,12000) : defaultBudget;
+  const correction = scope.correctJson
+    ? 'Lượt trước trả JSON không hợp lệ. Chỉ xuất một đối tượng JSON, không kèm văn bản hoặc Markdown. ' +
+      'Escape dấu ngoặc kép và dấu gạch chéo ngược trong chuỗi. Ví dụ JSON hợp lệ: ' +
+      JSON.stringify({latex:'\\frac{1}{2}'})
+    : '';
   const instructions = [bankAiSourceInstructions,prompt,bankAiCoordinates(region,contextPages),
+    ...(correction ? [correction] : []),
     ...(credential.provider==='teamsoclo' ? ['Trả về một đối tượng JSON theo schema: '+JSON.stringify(schema)] : [])].join('\n');
   const inputText = range+focus+(region ? ' Ghi cảnh báo vị trí nếu thấy phần tiếp nối không xác định được số hoặc trang bắt đầu.' : '');
   const maxOutput = bankAiBudgetOutput(expanded,remainingTokens,
@@ -6231,7 +6237,8 @@ async function scanRunWork(db,env,claim,providers,signal) {
     const [page,...contextPages] = await scanRunReadImages(db,paths,refs);
     const visionStage = plan.mode==='layout' ? 'layout' : plan.mode==='keys' ? 'answer_key' : plan.mode==='shared' ? 'shared' : stage;
     const upstream = await providers.vision(env,{stage:visionStage,options:job.options,pages:[page],contextPages,through:task.page,target,
-      remainingTokens,signal,scope:{...scopeInfo,...(region && {region}),outputTokens:plan.item?.prior?.outputTokens || task.outputTokens || undefined}});
+      remainingTokens,signal,scope:{...scopeInfo,...(region && {region}),correctJson:plan.item?.prior?.code==='bank-ai-malformed-json',
+        outputTokens:plan.item?.prior?.outputTokens || task.outputTokens || undefined}});
     if (target && !upstream.result.questions?.some(row=>scanRunKey(row)===scanRunKey(target))) {
       throw Object.assign(Error('scan-job-target-missing'),{usage:upstream.usage,diagnostics:upstream.diagnostics});
     }
@@ -6648,7 +6655,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     const {plan,manifest} = claim;
     if (plan.item) {
       const outputLimited = code==='bank-ai-output-limit' || error.incompleteReason==='max_output_tokens' || error.diagnostics?.incompleteReason==='max_output_tokens';
-      const tryAgain = retry && attempt<2 && (!sized || outputLimited);
+      const tryAgain = retry && attempt<2 && (!sized || outputLimited || code==='bank-ai-malformed-json');
       const base = Number(error.diagnostics?.maxOutputTokens) || 2600;
       scanRunRecordScope(checkpoint,claim,{status:tryAgain ? 'retry' : 'failed',code,due:tryAgain ? due : 0,
         ...(outputLimited && tryAgain && {outputTokens:Math.min(12000,Math.ceil(base*1.5))})});

@@ -658,3 +658,35 @@ test('individual source checks preserve the full extraction count and record the
   assert.deepEqual(await snapshot(paths.extracted(20)),original);
   assert.equal((await control('result',{id,page:20})).questions.length,8);
 });
+
+test('malformed JSON on a targeted question gets one format-correction retry',async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = Date.parse('2026-12-18T11:00:00+07:00');
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Thử lại JSON trang 10',documentId:pdf.id,start:10,end:10,
+    options:{provider:'teamsoclo',verifier:'teamsoclo',verificationMode:'teamsoclo_crosscheck'}});
+  await control('stage',{id,page:10,assetId:image.id,preferTargets:true,targets:[
+    {x:.1,y:.1,w:.8,h:.4,question_number:'21',assetId:image.id}]});
+  await control('start',{id});
+  let attempts = 0;
+  const providers = {
+    vision(_env,{stage,scope}) {
+      assert.equal(stage,'extract');
+      attempts++;
+      assert.equal(Boolean(scope.correctJson),attempts===2);
+      throw Object.assign(retryError('bank-ai-malformed-json',502),{diagnostics:{httpStatus:200}});
+    },solve:assert.fail,compare:assert.fail,
+  };
+  const run = ()=>runNextScanJob(db,workerEnv,{clock:()=>now,providers,random:()=>0.5});
+  assert.equal(await run(),true);
+  const paths = scanJobPaths(db,id);
+  const targetState = ()=>db.runTransaction(async tx=>(await tx.get(paths.checkpoint(10))).data().scopes['targets:0']);
+  assert.equal((await targetState()).status,'retry');
+  now+=60000;
+  assert.equal(await run(),true);
+  assert.equal(attempts,2);
+  assert.equal((await targetState()).status,'failed');
+  const result = await control('result',{id,page:10});
+  assert.equal(result.questions[0].extraction_status,'needs_review');
+  assert.equal(result.questions[0].content_blocks[0].type,'image');
+});

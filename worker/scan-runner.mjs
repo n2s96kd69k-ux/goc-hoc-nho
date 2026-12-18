@@ -413,7 +413,8 @@ async function scanRunWork(db,env,claim,providers,signal) {
     const [page,...contextPages] = await scanRunReadImages(db,paths,refs);
     const visionStage = plan.mode==='layout' ? 'layout' : plan.mode==='keys' ? 'answer_key' : plan.mode==='shared' ? 'shared' : stage;
     const upstream = await providers.vision(env,{stage:visionStage,options:job.options,pages:[page],contextPages,through:task.page,target,
-      remainingTokens,signal,scope:{...scopeInfo,...(region && {region}),outputTokens:plan.item?.prior?.outputTokens || task.outputTokens || undefined}});
+      remainingTokens,signal,scope:{...scopeInfo,...(region && {region}),correctJson:plan.item?.prior?.code==='bank-ai-malformed-json',
+        outputTokens:plan.item?.prior?.outputTokens || task.outputTokens || undefined}});
     if (target && !upstream.result.questions?.some(row=>scanRunKey(row)===scanRunKey(target))) {
       throw Object.assign(Error('scan-job-target-missing'),{usage:upstream.usage,diagnostics:upstream.diagnostics});
     }
@@ -830,7 +831,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
     const {plan,manifest} = claim;
     if (plan.item) {
       const outputLimited = code==='bank-ai-output-limit' || error.incompleteReason==='max_output_tokens' || error.diagnostics?.incompleteReason==='max_output_tokens';
-      const tryAgain = retry && attempt<2 && (!sized || outputLimited);
+      const tryAgain = retry && attempt<2 && (!sized || outputLimited || code==='bank-ai-malformed-json');
       const base = Number(error.diagnostics?.maxOutputTokens) || 2600;
       scanRunRecordScope(checkpoint,claim,{status:tryAgain ? 'retry' : 'failed',code,due:tryAgain ? due : 0,
         ...(outputLimited && tryAgain && {outputTokens:Math.min(12000,Math.ceil(base*1.5))})});

@@ -843,7 +843,13 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
   const [schema,prompt,defaultBudget] = variants[kind];
   const expanded = Number.isSafeInteger(scope.outputTokens) && scope.outputTokens>defaultBudget
     ? Math.min(scope.outputTokens,12000) : defaultBudget;
+  const correction = scope.correctJson
+    ? 'Lượt trước trả JSON không hợp lệ. Chỉ xuất một đối tượng JSON, không kèm văn bản hoặc Markdown. ' +
+      'Escape dấu ngoặc kép và dấu gạch chéo ngược trong chuỗi. Ví dụ JSON hợp lệ: ' +
+      JSON.stringify({latex:'\\frac{1}{2}'})
+    : '';
   const instructions = [bankAiSourceInstructions,prompt,bankAiCoordinates(region,contextPages),
+    ...(correction ? [correction] : []),
     ...(credential.provider==='teamsoclo' ? ['Trả về một đối tượng JSON theo schema: '+JSON.stringify(schema)] : [])].join('\n');
   const inputText = range+focus+(region ? ' Ghi cảnh báo vị trí nếu thấy phần tiếp nối không xác định được số hoặc trang bắt đầu.' : '');
   const maxOutput = bankAiBudgetOutput(expanded,remainingTokens,
