@@ -661,7 +661,7 @@ test('individual source checks preserve the full extraction count and record the
 
 test('malformed JSON on a targeted question gets one format-correction retry',async t=>{
   const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
-  let now = Date.parse('2026-12-18T11:00:00+07:00');
+  let now = Date.parse('2022-12-18T11:00:00+07:00');
   const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
   const {id} = await control('create',{name:pdf.name,title:'Thử lại JSON trang 10',documentId:pdf.id,start:10,end:10,
     options:{provider:'teamsoclo',verifier:'teamsoclo',verificationMode:'teamsoclo_crosscheck'}});
