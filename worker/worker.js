@@ -5298,6 +5298,17 @@ function scanJobDiagnostics(value) {
     'Provider rejected this request. The error did not identify a configuration or input issue.',
     'Provider returned an error for this request.',
   ].includes(value.safeErrorMessage)) diagnostics.safeErrorMessage = value.safeErrorMessage;
+  const verification = value.verification;
+  if (['page','question','group','answer_key'].includes(verification?.scope)) {
+    const counts = {};
+    for (const kind of ['questions','groups','answerKey']) {
+      const {input,accepted,needsReview} = verification[kind] || {};
+      if ([input,accepted,needsReview].every(count=>scanJobInt(count,0,10000)) && accepted+needsReview===input) {
+        counts[kind] = {input,accepted,needsReview};
+      }
+    }
+    if (Object.keys(counts).length===3) diagnostics.verification = {scope:verification.scope,...counts};
+  }
   const provider = scanJobProvider(value.provider,scanJobProviderNames), model = scanJobModel(value.model);
   if (provider) diagnostics.provider = provider;
   if (model) diagnostics.model = model;
@@ -6184,6 +6195,21 @@ function scanRunNextVerify(checkpoint,draft,result) {
   return scanRunVerifyItems(draft).find(item=>!checkpoint.verification?.[item.key] && !scanRunVerifiedItem(item,result));
 }
 
+function scanRunVerificationOutcome(extraction,result,item) {
+  const count = (rows,confirmed)=>({input:rows.length,accepted:confirmed,needsReview:rows.length-confirmed});
+  const scope = !item ? 'page' : item.question ? 'question' : item.key.startsWith('group:') ? 'group' : 'answer_key';
+  const questions = extraction.questions.filter(wanted=>result.questions.some(row=>
+    scanRunKey(row)===scanRunKey(wanted) && scanRunApproved(row))).length;
+  const groups = extraction.groups.filter(wanted=>result.groups.some(group=>
+    group.source_page===wanted.source_page && group.from===wanted.from && group.to===wanted.to &&
+    group.verification?.status==='verified' && !group.verification.issues?.length && !group.warnings?.length)).length;
+  const answerKey = extraction.answer_key.filter(wanted=>result.answer_key.some(key=>
+    key.question_number===wanted.question_number && key.answer===wanted.answer &&
+    JSON.stringify(key.region)===JSON.stringify(wanted.region))).length;
+  return {scope,questions:count(extraction.questions,questions),groups:count(extraction.groups,groups),
+    answerKey:count(extraction.answer_key,answerKey)};
+}
+
 async function scanRunWork(db,env,claim,providers,signal) {
   const {job,task,manifest,plan,draft,result} = claim, paths=scanJobPaths(db,job.id);
   const stage = task.stage;
@@ -6225,7 +6251,8 @@ async function scanRunWork(db,env,claim,providers,signal) {
     try {
       const upstream = await providers.vision(env,{stage,options:job.options,pages,contextPages,through:task.page,extraction,target,signal,remainingTokens,
         scope:{...scopeInfo,mode:task.verifyIndividual ? 'individual' : 'page',batchSize:extraction.questions.length,outputTokens:task.outputTokens || undefined}});
-      return {data:upstream.result,usage:upstream.usage,diagnostics:upstream.diagnostics,verifyItem:item,individualFinished:!task.verifyIndividual};
+      return {data:upstream.result,usage:upstream.usage,diagnostics:upstream.diagnostics,verifyItem:item,
+        individualFinished:!task.verifyIndividual,verificationOutcome:scanRunVerificationOutcome(extraction,upstream.result,item)};
     } catch (error) { throw Object.assign(error,{verifyItem:item}); }
   }
   if (stage==='questions') {
@@ -6263,8 +6290,16 @@ async function scanRunWork(db,env,claim,providers,signal) {
   return {data:result,missingLabels,identities:[...new Set(identities)],usage:{calls:0,tokens:0}};
 }
 
+function scanRunCountExtracted(task,draft) {
+  task.extracted = draft.questions.filter(row=>row.extraction_status==='extracted').length;
+}
+
+function scanRunSaveDraft(tx,paths,task,draft) {
+  scanRunPut(tx,paths.extracted(task.page),draft);
+  scanRunCountExtracted(task,draft);
+}
+
 function scanRunSummary(task,data) {
-  task.extracted = data.questions.filter(row=>row.extraction_status==='extracted').length;
   task.sourceVerified = data.questions.filter(scanRunApproved).length;
   task.solved = data.questions.filter(row=>row.scan_steps?.solve==='done').length;
   task.verified = data.questions.filter(row=>row.solver?.status==='verified').length;
@@ -6427,8 +6462,7 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
         checkpoint.scopes[plan.item.id].warnings = work.data.warnings || [];
         merged.warnings = [...new Set(Object.values(checkpoint.scopes).flatMap(item=>item.warnings || []))].slice(0,80);
       }
-      scanRunPut(tx,paths.extracted(task.page),merged);
-      scanRunSummary(task,merged);
+      scanRunSaveDraft(tx,paths,task,merged);
     }
     scanRunContinueExtraction(task,claim,checkpoint,merged,now);
     return;
@@ -6438,8 +6472,10 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
     task.outputTokens = 0;
     if (work.verifyItem) {
       checkpoint.verification ||= {};
-      checkpoint.verification[work.verifyItem.key] = {status:'done',warnings:work.data.warnings || []};
+      checkpoint.verification[work.verifyItem.key] = {status:'done',warnings:work.data.warnings || [],outcome:work.verificationOutcome};
       data.warnings = [...new Set(Object.values(checkpoint.verification).flatMap(item=>item.warnings || []))].slice(0,80);
+    } else if (work.verificationOutcome) {
+      checkpoint.pageVerification = work.verificationOutcome;
     }
     if (work.individualFinished) {
       task.repairRequested = false;
@@ -6626,8 +6662,7 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
           scan_question_id:task.page+'/'+slice.question_number,question_text:'',question_latex:'',options:{},option_blocks:{},
           source_bbox:[region],content_blocks:[{type:'image',label:'Câu '+slice.question_number+' từ PDF gốc',region}],
           extraction_status:'needs_review',warnings:[{message:'Chưa đọc được câu từ ảnh gốc.',region}]}]});
-        scanRunPut(tx,paths.extracted(task.page),data);
-        scanRunSummary(task,data);
+        scanRunSaveDraft(tx,paths,task,data);
       }
       scanRunContinueExtraction(task,claim,checkpoint,data,now);
       return;
@@ -6704,7 +6739,10 @@ async function scanRunSettle(db,claim,work,error,now,providers,random) {
       job.stageProviders[stage] = {provider:diagnostics.provider,model:diagnostics.model};
     }
     const checkpoint = snapshots[4].data() || {};
-    const context = {draft:scanRunPayload(snapshots[2].data()),result:scanRunPayload(snapshots[3].data()),checkpoint};
+    const draftDocument = snapshots[2].data();
+    const context = {draft:scanRunPayload(draftDocument),result:scanRunPayload(snapshots[3].data()),checkpoint};
+    // Recover counts written by older Workers from the existing draft on the next checkpoint.
+    if (draftDocument?.payload) scanRunCountExtracted(task,context.draft);
     const controlled = ['paused','canceled'].includes(job.status) ? job.status : null;
     if (error) scanRunFailure(tx,paths,job,task,error,context,now,random,claim);
     else {
@@ -6714,7 +6752,8 @@ async function scanRunSettle(db,claim,work,error,now,providers,random) {
       task.lastError = task.retryReason = '';
       if (usage?.calls>0) job.requiredTokens = 0;
       scanRunAccept(tx,paths,job,task,work,context,providers.compare,claim,now);
-      if (diagnostics) scanJobLog(job,{page:task.page,stage:job.activeStage,question:job.activeQuestion,event:'request',diagnostics});
+      if (diagnostics) scanJobLog(job,{page:task.page,stage:job.activeStage,question:job.activeQuestion,event:'request',
+        diagnostics:{...diagnostics,...(work.verificationOutcome && {verification:work.verificationOutcome})}});
     }
     if (Object.keys(checkpoint).length) tx.set(checkpointPath,checkpoint);
     job.lease = null;

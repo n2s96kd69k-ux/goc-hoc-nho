@@ -576,3 +576,85 @@ test('a question waits for verified shared data from a delayed prior page while 
   assert.ok(seen.indexOf('solved:3')<seen.indexOf('verified:1'),JSON.stringify(seen));
   assert.ok(seen.indexOf('verified:1')<seen.indexOf('solved:2'),JSON.stringify(seen));
 });
+
+test('individual source checks preserve the full extraction count and record the actual HTTP 200 verdict',async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = Date.parse('2026-12-18T08:00:00+07:00');
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Đối chiếu từng câu trang 20',documentId:pdf.id,start:20,end:20,
+    options:{provider:'teamsoclo',verifier:'teamsoclo',verificationMode:'teamsoclo_crosscheck'}});
+  await control('stage',{id,page:20,assetId:image.id});
+  await control('start',{id});
+  const paths = scanJobPaths(db,id);
+  const snapshot = path=>db.runTransaction(async tx=>JSON.parse((await tx.get(path)).data().payload));
+  const area = {page:20,x:.1,y:.1,w:.8,h:.4};
+  const group = {source_page:20,from:1,to:1,source_bbox:[area],content_blocks:[{type:'text',text:'Dữ kiện chung'}],warnings:[]};
+  const answerKey = ['1','2'].map(question_number=>({question_number,answer:'1',region:area}));
+  const extracted = {
+    questions:Array.from({length:8},(_,i)=>({...rowFor(20),question_number:String(i+1)})),
+    groups:[group],answer_key:answerKey,warnings:[],
+  };
+  const review = {status:'needs_review',issues:[{message:'Không khớp với ảnh gốc.',region:area}]};
+  const accepted = {status:'verified',issues:[]};
+  let checkedWholePage = false;
+  const providers = {
+    vision(_env,{stage,extraction}) {
+      if (stage==='extract') return {result:extracted,usage};
+      if (!checkedWholePage) {
+        checkedWholePage = true;
+        throw Object.assign(retryError('bank-ai-output-limit',502),{incompleteReason:'max_output_tokens'});
+      }
+      return {usage,diagnostics:{httpStatus:200,provider:'teamsoclo',model:'gpt-5.6-luna',stage:'verify'},
+        result:{...extraction,verification_provider:'teamsoclo',
+          questions:extraction.questions.map(row=>({...row,verification:row.question_number==='1' ? review : accepted})),
+          groups:extraction.groups.map(item=>({...item,verification:review})),
+          answer_key:extraction.answer_key.slice(0,1)}};
+    },
+    solve:assert.fail,compare:assert.fail,
+  };
+  const run = async()=>{now+=20000;assert.equal(await runNextScanJob(db,workerEnv,{clock:()=>now,providers}),true);};
+  const get = ()=>control('get',{id});
+  const progress = async(extracted,accepted)=>{
+    const job = await get();
+    assert.equal(job.extracted_questions,extracted);
+    assert.equal(job.source_verified_questions,accepted);
+    assert.equal(job.solved_questions,0);
+    assert.equal(job.stage_progress.verify.total,extracted);
+    return job;
+  };
+  const counts = (input,accepted,needsReview)=>({input,accepted,needsReview});
+
+  await run();
+  const original = await snapshot(paths.extracted(20));
+  await progress(8,0);
+  await run(); // Whole-page output limit causes individual checks.
+  await run(); // The first HTTP 200 is for shared data and contains zero question verdicts.
+  const afterGroup = await progress(8,0);
+  assert.deepEqual((await snapshot(paths.result(20))).questions,[]);
+  assert.deepEqual(afterGroup.logs.find(row=>row.diagnostics?.httpStatus===200).diagnostics.verification,{
+    scope:'group',questions:counts(0,0,0),groups:counts(1,0,1),answerKey:counts(0,0,0),
+  });
+  // Simulate a count left behind by the older Worker while its extraction checkpoint is intact.
+  await db.runTransaction(async tx=>{
+    const job = (await tx.get(paths.job)).data();
+    job.tasks[0].extracted = 0;
+    tx.set(paths.job,job);
+  });
+  await run(); // HTTP 200 with an explicit needs_review verdict for question 1.
+  const afterRejected = await progress(8,0);
+  assert.deepEqual(afterRejected.logs.find(row=>row.question==='1').diagnostics.verification,{
+    scope:'question',questions:counts(1,0,1),groups:counts(1,0,1),answerKey:counts(0,0,0),
+  });
+  assert.equal((await snapshot(paths.result(20))).questions[0].verification.status,'needs_review');
+  await run(); // An accepted verdict advances only the source verification count.
+  await progress(8,1);
+  for (let i=0;i<7;i++) await run();
+  const afterKey = await progress(8,7);
+  assert.deepEqual(afterKey.logs.find(row=>row.diagnostics?.verification?.scope==='answer_key').diagnostics.verification,{
+    scope:'answer_key',questions:counts(0,0,0),groups:counts(0,0,0),answerKey:counts(2,1,1),
+  });
+  const persisted = await db.runTransaction(async tx=>(await tx.get(paths.checkpoint(20))).data());
+  assert.deepEqual(persisted.verification['verify:0'].outcome.questions,counts(1,0,1));
+  assert.deepEqual(await snapshot(paths.extracted(20)),original);
+  assert.equal((await control('result',{id,page:20})).questions.length,8);
+});

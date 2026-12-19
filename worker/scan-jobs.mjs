@@ -82,6 +82,17 @@ function scanJobDiagnostics(value) {
     'Provider rejected this request. The error did not identify a configuration or input issue.',
     'Provider returned an error for this request.',
   ].includes(value.safeErrorMessage)) diagnostics.safeErrorMessage = value.safeErrorMessage;
+  const verification = value.verification;
+  if (['page','question','group','answer_key'].includes(verification?.scope)) {
+    const counts = {};
+    for (const kind of ['questions','groups','answerKey']) {
+      const {input,accepted,needsReview} = verification[kind] || {};
+      if ([input,accepted,needsReview].every(count=>scanJobInt(count,0,10000)) && accepted+needsReview===input) {
+        counts[kind] = {input,accepted,needsReview};
+      }
+    }
+    if (Object.keys(counts).length===3) diagnostics.verification = {scope:verification.scope,...counts};
+  }
   const provider = scanJobProvider(value.provider,scanJobProviderNames), model = scanJobModel(value.model);
   if (provider) diagnostics.provider = provider;
   if (model) diagnostics.model = model;
