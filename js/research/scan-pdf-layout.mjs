@@ -139,11 +139,13 @@ export function scanPageRegions(gutter,raster,preferTargets=false) {
     for (let y=Math.round(height*0.08);y<height*0.92;y++) {
       for (let x=0;x<width;x++) columns[x] += Number(isInk(data,(y*width+x)*4));
     }
-    detected = gutter || findGutter(raster,columns);
-    if (detected) inkInGutter = columns[Math.round(detected*width)]/height;
+    detected = findGutter(raster,columns);
+    const split = gutter || detected;
+    if (split) inkInGutter = columns[Math.round(split*width)]/height;
   }
   // A gutter missing from the text layer may hide an entire column of questions.
-  const trusted = preferTargets && (Boolean(gutter) || !detected);
+  const corroborated = raster && detected && Math.abs(gutter-detected)<=0.04 && inkInGutter<0.012;
+  const trusted = preferTargets && (gutter ? Boolean(corroborated) : !detected);
   if (trusted && !gutter) return {regions:full,preferTargets:true};
 
   const split = Math.max(0.36,Math.min(0.64,detected || gutter || 0.5));
@@ -151,6 +153,6 @@ export function scanPageRegions(gutter,raster,preferTargets=false) {
   const left = splitRows(0,split+overlap,raster ? findRowBreak(raster,0,split+overlap) : 0.5,0.15);
   const right = splitRows(split-overlap,1,raster ? findRowBreak(raster,split-overlap,1) : 0.5,0.15);
   // Broad slices retain figures or tables that span the gutter.
-  const regions = detected && inkInGutter<0.012 ? [...left,...right,...full] : [...full,...left,...right];
+  const regions = detected && inkInGutter<0.012 && (!gutter || corroborated) ? [...left,...right,...full] : [...full,...left,...right];
   return {regions,preferTargets:trusted};
 }
