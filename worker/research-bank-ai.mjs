@@ -162,7 +162,36 @@ function bankAiWholeNumber(value) {
 
 function bankAiQuestionLabel(value) {
   if (Number.isSafeInteger(value) && value>=0 && value<=9999) return String(value);
-  return typeof value==='string' ? value.trim() : '';
+  if (typeof value!=='string') return '';
+  const text = value.trim();
+  const labeled = text.match(/^(?:câu|cau|question|q)\s*(\d{1,4})\s*[.):-]?$/iu);
+  return labeled ? labeled[1] : text;
+}
+
+function bankAiLabelFromBlocks(blocks) {
+  const lead = (Array.isArray(blocks) ? blocks : []).find(block=>block?.type==='text' && typeof block.text==='string' && block.text.trim());
+  const match = lead?.text.match(/^\s*(?:câu|cau)\s*(\d{1,4})\b/iu);
+  return match ? match[1] : '';
+}
+
+function bankAiAssignPages(value,pageNumbers,fallback) {
+  let changed = 0;
+  const visit = node=>{
+    if (!node || typeof node!=='object') return;
+    for (const key of ['page','source_page']) {
+      if (!Object.hasOwn(node,key)) continue;
+      const page = bankAiWholeNumber(node[key]);
+      if (page!==null && pageNumbers.has(page)) continue;
+      node[key] = fallback;
+      changed++;
+    }
+    for (const child of Object.values(node)) {
+      if (Array.isArray(child)) child.forEach(visit);
+      else visit(child);
+    }
+  };
+  visit(value);
+  return changed;
 }
 
 function bankAiRegion(area,pageNumbers,crop) {
@@ -877,6 +906,10 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
     throw bankAiParseFailure('bank-ai-response-format');
   }
   const warnings = [...result.warnings];
+  const primaryPages = pages.filter(page=>page.number<=through);
+  if (primaryPages.length===1 && bankAiAssignPages(result,pageNumbers,primaryPages[0].number)) {
+    warnings.push('Số trang trong kết quả không khớp trang đang đọc. Đã gắn các mục đó về trang '+primaryPages[0].number+'.');
+  }
   if (stage==='layout') {
     if (!Array.isArray(result.regions) || result.regions.length>120) throw bankAiParseFailure('bank-ai-response-format');
     const regions = result.regions.map(item=>{
@@ -894,8 +927,10 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
     (!Array.isArray(result[key]) || result[key].length>Number(limit)))) throw bankAiParseFailure('bank-ai-response-format');
   const questions = [];
   for (const item of ['extract','target'].includes(kind) ? result.questions : []) {
-    const source_page = bankAiWholeNumber(item?.source_page);
-    const question_number = bankAiQuestionLabel(item?.question_number);
+    let source_page = bankAiWholeNumber(item?.source_page);
+    if ((source_page===null || !pageNumbers.has(source_page)) && primaryPages.length===1) source_page = primaryPages[0].number;
+    let question_number = bankAiQuestionLabel(item?.question_number);
+    if (!question_number) question_number = bankAiLabelFromBlocks(item?.content_blocks);
     if (source_page===null || !pageNumbers.has(source_page) || !question_number || question_number.length>40) {
       warnings.push('Có nội dung chưa xác định được số câu hoặc trang nguồn.');
       continue;

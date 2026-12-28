@@ -306,6 +306,25 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.equal(extracted.result.answer_key[0].question_number,'3');
     });
 
+    await t.test('a page numbered by the model as page 1 is kept on the PDF page',async()=>{
+      const box = {page:1,x:.2,y:.3,w:.4,h:.2};
+      const loose = {questions:[{source_page:1,question_number:'Câu 10',question_type:'choice',
+        source_bbox:[box],content_blocks:[block('text',{text:'Tính nhanh'})],
+        option_blocks:{A:[block('text',{text:'1'})],B:[block('text',{text:'2'})],C:[],D:[]},
+        shared_group:null,correct_answer:'',warnings:[]},
+        {question_number:'',question_type:'fill',source_bbox:[box],
+          content_blocks:[block('text',{text:'Câu 12. Tính đạo hàm'})],
+          option_blocks:{A:[],B:[],C:[],D:[]},shared_group:null,correct_answer:'',warnings:[]}],
+        groups:[],answer_key:[],warnings:[]};
+      scanReply = ()=>Response.json({status:'completed',usage:{total_tokens:40},output:[{type:'message',role:'assistant',
+        content:[{type:'output_text',text:JSON.stringify(loose)}]}]});
+      const extracted = await runBankScanJobStage(env,{stage:'extract',pages:[{...pages[0],number:6}],through:6,
+        options:{provider:'openai'}});
+      assert.deepEqual(extracted.result.questions.map(item=>[item.question_number,item.source_page,item.source_bbox[0].page]),
+        [['10',6,6],['12',6,6]]);
+      assert.match(extracted.result.warnings.join('\n'),/trang 6/);
+    });
+
     await t.test('a Cloudflare 524 page is an upstream timeout',async()=>{
       scanReply = ()=>new Response('<html>error code: 524</html>',{status:524,headers:{'content-type':'text/html'}});
       await assert.rejects(runBankScanJobStage(env,{stage:'extract',pages:[pages[0]],through:1,
