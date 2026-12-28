@@ -325,6 +325,24 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.match(extracted.result.warnings.join('\n'),/trang 6/);
     });
 
+    await t.test('a long Câu label is kept instead of being reported incomplete',async()=>{
+      const stem = 'Câu 10. '+Array.from({length:12},()=>'Cho hàm số').join(' ');
+      const loose = {questions:[{source_page:1,question_number:stem,question_type:'choice',options:{A:'1',B:'2',C:'',D:''},
+        warnings:[{message:'Công thức mờ',region:null}]}],
+        groups:[],answer_key:[],warnings:[{message:'Có chỗ mờ trên trang'}]};
+      scanReply = ()=>Response.json({status:'completed',usage:{total_tokens:40},output:[{type:'message',role:'assistant',
+        content:[{type:'output_text',text:JSON.stringify(loose)}]}]});
+      const extracted = await runBankScanJobStage(env,{stage:'extract',pages:[{...pages[0],number:6}],through:6,
+        scope:{region:{page:6,x:.1,y:.2,w:.5,h:.3},mode:'region',attempt:1},options:{provider:'openai'}});
+      const question = extracted.result.questions[0];
+      assert.equal(extracted.result.questions.length,1);
+      assert.equal(question.question_number,'10');
+      assert.equal(question.source_page,6);
+      assert.match(question.question_text,/Cho hàm số/);
+      assert.equal(question.options.A,'1');
+      assert.match(extracted.result.warnings.join('\n'),/Có chỗ mờ/);
+    });
+
     await t.test('a Cloudflare 524 page is an upstream timeout',async()=>{
       scanReply = ()=>new Response('<html>error code: 524</html>',{status:524,headers:{'content-type':'text/html'}});
       await assert.rejects(runBankScanJobStage(env,{stage:'extract',pages:[pages[0]],through:1,
