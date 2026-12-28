@@ -154,11 +154,23 @@ function bankAiScanImage(page) {
   return {number,mime,base64,bytes:decoded};
 }
 
+function bankAiWholeNumber(value) {
+  if (Number.isSafeInteger(value)) return value;
+  if (typeof value==='string' && /^\d{1,4}$/u.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+function bankAiQuestionLabel(value) {
+  if (Number.isSafeInteger(value) && value>=0 && value<=9999) return String(value);
+  return typeof value==='string' ? value.trim() : '';
+}
+
 function bankAiRegion(area,pageNumbers,crop) {
-  if (!area || !pageNumbers.has(area.page) || !['x','y','w','h'].every(key=>Number.isFinite(area[key])) ||
+  const page = bankAiWholeNumber(area?.page);
+  if (page===null || !pageNumbers.has(page) || !['x','y','w','h'].every(key=>Number.isFinite(area[key])) ||
     area.x<0 || area.x>=1 || area.y<0 || area.y>=1 || area.w<=0 || area.h<=0 ||
     area.x+area.w>1.0000001 || area.y+area.h>1.0000001) return null;
-  const {page,x,y,w,h} = area;
+  const {x,y,w,h} = area;
   if (page===crop?.page) {
     return {page,x:crop.x+x*crop.w,y:crop.y+y*crop.h,w:Math.min(w,1-x)*crop.w,h:Math.min(h,1-y)*crop.h};
   }
@@ -744,10 +756,11 @@ function bankAiLegacyOption(blocks) {
 }
 
 function bankAiGroupRef(group,pageNumbers) {
-  if (!Number.isSafeInteger(group?.from) || !Number.isSafeInteger(group.to) ||
-    group.from<1 || group.to<group.from || group.to>9999 || !Number.isSafeInteger(group.source_page) ||
-    group.source_page<1 || (pageNumbers && !pageNumbers.has(group.source_page))) return null;
-  const {from,to,source_page} = group;
+  const from = bankAiWholeNumber(group?.from);
+  const to = bankAiWholeNumber(group?.to);
+  const source_page = bankAiWholeNumber(group?.source_page);
+  if (from===null || to===null || source_page===null ||
+    from<1 || to<from || to>9999 || source_page<1 || (pageNumbers && !pageNumbers.has(source_page))) return null;
   return {from,to,source_page};
 }
 
@@ -868,9 +881,10 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
     if (!Array.isArray(result.regions) || result.regions.length>120) throw bankAiParseFailure('bank-ai-response-format');
     const regions = result.regions.map(item=>{
       const band = bankAiRegion(item?.region,pageNumbers,normalizationCrop);
-      if (!band || !bankAiLayoutKinds.includes(item.kind) || typeof item.question_number!=='string' ||
-        item.question_number.length>40 || typeof item.continues!=='boolean') throw bankAiParseFailure('bank-ai-response-format');
-      return {kind:item.kind,question_number:item.question_number.trim(),region:band,continues:item.continues};
+      const question_number = Number.isSafeInteger(item?.question_number) ? String(item.question_number) : item?.question_number;
+      if (!band || !bankAiLayoutKinds.includes(item.kind) || typeof question_number!=='string' ||
+        question_number.length>40 || typeof item.continues!=='boolean') throw bankAiParseFailure('bank-ai-response-format');
+      return {kind:item.kind,question_number:question_number.trim(),region:band,continues:item.continues};
     });
     return {regions,warnings,questions:[],groups:[],answer_key:[]};
   }
@@ -879,15 +893,16 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
     !(key==='answer_key' && !usage && result[key]===undefined) &&
     (!Array.isArray(result[key]) || result[key].length>Number(limit)))) throw bankAiParseFailure('bank-ai-response-format');
   const questions = [];
-  for (const row of ['extract','target'].includes(kind) ? result.questions : []) {
-    if (!pageNumbers.has(row?.source_page) || typeof row.question_number!=='string' ||
-      !row.question_number.trim() || row.question_number.length>40) {
+  for (const item of ['extract','target'].includes(kind) ? result.questions : []) {
+    const source_page = bankAiWholeNumber(item?.source_page);
+    const question_number = bankAiQuestionLabel(item?.question_number);
+    if (source_page===null || !pageNumbers.has(source_page) || !question_number || question_number.length>40) {
       warnings.push('Có nội dung chưa xác định được số câu hoặc trang nguồn.');
       continue;
     }
-    if (row.source_page>through || (target && (row.source_page!==target.source_page ||
-      row.question_number.trim()!==target.question_number))) continue;
-    questions.push(bankAiQuestionV3(row,pageNumbers,normalizationCrop));
+    if (source_page>through || (target && (source_page!==target.source_page ||
+      question_number!==target.question_number))) continue;
+    questions.push(bankAiQuestionV3({...item,source_page,question_number},pageNumbers,normalizationCrop));
   }
   if ((target && questions.length!==1) || (result.questions?.length && !questions.length &&
     result.questions.some(row=>!pageNumbers.has(row?.source_page) || row.source_page<=through))) {
@@ -907,7 +922,7 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
   const answer_key = [];
   for (const entry of ['extract','answer_key'].includes(kind) ? result.answer_key ?? [] : []) {
     const area = bankAiRegion(entry?.region,pageNumbers,normalizationCrop);
-    const question_number = typeof entry?.question_number==='string' ? entry.question_number.trim() : '';
+    const question_number = bankAiQuestionLabel(entry?.question_number);
     const answer = typeof entry?.answer==='string' ? entry.answer.trim() : '';
     if (!area || !/^\d{1,4}$/.test(question_number) || !answer || answer.length>4000) {
       warnings.push('Có mục trong bảng đáp án chưa xác định được số câu hoặc vùng nguồn.');
