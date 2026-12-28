@@ -31,6 +31,7 @@ const errorLabels = {
   'scan-job-disabled':'Xử lý tác vụ quét đang tắt trên Worker.',
   'scan-job-input':'Tài liệu, bộ đề hoặc ảnh trang lưu trên máy chủ chưa hợp lệ.',
   'scan-job-paused':'Đã tạm dừng tác vụ.',
+  'scan-job-needs-review':'Trang đã xử lý xong và đang chờ kiểm duyệt.',
   'scan-job-budget':'Tác vụ đã chạm hạn mức API.',
   'scan-job-upstream-config':'Tác vụ tạm dừng vì nhà cung cấp từ chối cấu hình. Xem mã lỗi và tham số bên dưới.',
   'bank-ai-job-budget':'Ngân sách token còn lại chưa đủ cho lượt AI này.',
@@ -303,7 +304,8 @@ function syncJobDetails(node,job) {
 
   const lastError = node.querySelector('[data-job-error]');
   const unresolved = job.review_pages != null || retry || ['paused','review','failed'].includes(job.status);
-  const error = unresolved && !['completed','canceled'].includes(job.status) && job.last_error && job.last_error !== 'scan-job-paused'
+  const error = unresolved && !['completed','canceled'].includes(job.status) && job.last_error &&
+    !['scan-job-paused','scan-job-needs-review'].includes(job.last_error)
     ? displayError(job.last_error) || 'Lỗi xử lý tác vụ.' : '';
   lastError.textContent = error && error!==retryReason && error!==pauseReason ? 'Lỗi đang tồn tại · ' + error : '';
   lastError.hidden = !lastError.textContent;

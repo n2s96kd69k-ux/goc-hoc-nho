@@ -742,8 +742,7 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
   task.resumeStage = missingLabels.length || task.coverageIssue ? 'extract' :
     (incompleteVerification || !data.verification_provider || data.warnings.length || data.questions.some(row=>!scanRunApproved(row))) ? 'verify' :
     data.questions.some(row=>Object.values(row.scan_steps || {}).includes('failed')) ? 'retry-questions' : '';
-  if (task.stage==='done') task.lastError = '';
-  else task.lastError ||= 'scan-job-needs-review';
+  task.lastError = '';
   if (task.resumeStage==='extract' && missingLabels.length) {
     if (!task.repairMode) task.repairMode = 'targets';
     task.targetLabels = missingLabels;
