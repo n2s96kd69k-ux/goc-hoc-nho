@@ -57,6 +57,7 @@ const errorLabels = {
   'bank-ai-credits':'Tài khoản API đã hết số dư hoặc chạm hạn mức chi tiêu.',
   'bank-ai-disabled':'Chưa cấu hình khóa API cho tác vụ.',
   'bank-ai-connect':'Worker chưa kết nối được với nhà cung cấp AI.',
+  'bank-ai-provider':'Nhà cung cấp trả lỗi chung.',
   'bank-ai-incomplete':'Nhà cung cấp trả kết quả chưa đầy đủ.',
   'bank-ai-output-limit':'Kết quả đã chạm giới hạn token đầu ra hoặc ngữ cảnh của mô hình.',
   'bank-ai-malformed-json':'Nhà cung cấp trả dữ liệu JSON không hợp lệ.',

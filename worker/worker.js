@@ -2035,7 +2035,7 @@ function bankAiUpstreamError(response,detail={},diagnostics={},credential) {
   else if (isModel) reason = 'bank-ai-model';
   else if ([401,403].includes(status)) reason = 'bank-ai-key';
   else if (status === 429) reason = 'bank-ai-quota';
-  else if ([408,504].includes(status)) reason = 'bank-ai-upstream-timeout';
+  else if ([408,504,524].includes(status)) reason = 'bank-ai-upstream-timeout';
   else if ([503,529].includes(status) || code==='overloaded_error') reason = 'bank-ai-overloaded';
   else if (bankAiContentCodes.includes(code)) reason = 'bank-ai-content-filter';
   else if (isFormat) reason = 'bank-ai-response-format';

@@ -306,6 +306,20 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.equal(extracted.result.answer_key[0].question_number,'3');
     });
 
+    await t.test('a Cloudflare 524 page is an upstream timeout',async()=>{
+      scanReply = ()=>new Response('<html>error code: 524</html>',{status:524,headers:{'content-type':'text/html'}});
+      await assert.rejects(runBankScanJobStage(env,{stage:'extract',pages:[pages[0]],through:1,
+        scope:{region:{page:1,x:.05,y:.05,w:.3,h:.3},attempt:1,mode:'region'},
+        options:{provider:'openai'}}),error=>{
+        assert.equal(error.code,'bank-ai-upstream-timeout');
+        assert.equal(error.status,524);
+        assert.equal(error.diagnostics.httpStatus,524);
+        assert.equal(error.diagnostics.upstreamStatus,524);
+        assert.equal(error.diagnostics.requestId,undefined);
+        return true;
+      });
+    });
+
     await t.test('TeamSoclo-only scans make separate Responses requests for extraction and source cross-check',async()=>{
       delete env.VACT_OPENAI_API_KEY;
       delete env.RESEARCH_CLAUDE_KEY;
