@@ -1903,18 +1903,41 @@ function bankAiWholeNumber(value) {
   return null;
 }
 
-function bankAiQuestionLabel(value) {
-  if (Number.isSafeInteger(value) && value>=0 && value<=9999) return String(value);
-  if (typeof value!=='string') return '';
+function bankAiSplitLabel(value) {
+  if (Number.isSafeInteger(value) && value>=0 && value<=9999) return {number:String(value),rest:''};
+  if (typeof value!=='string') return {number:'',rest:''};
   const text = value.trim();
-  const labeled = text.match(/^(?:câu|cau|question|q)\s*(\d{1,4})\s*[.):-]?$/iu);
-  return labeled ? labeled[1] : text;
+  const match = text.match(/^\s*(?:(?:câu\s*hỏi|câu|cau|question|q)\s*)?(\d{1,4})(?:\s*[.):\-–]\s*|\s+|(?=$))/iu);
+  if (match) return {number:match[1],rest:text.slice(match[0].length).trim()};
+  return {number:text.length<=40 ? text : '',rest:text.length>40 ? text : ''};
+}
+
+function bankAiQuestionLabel(value) {
+  const split = bankAiSplitLabel(value);
+  return split.number || (split.rest ? '' : '');
 }
 
 function bankAiLabelFromBlocks(blocks) {
-  const lead = (Array.isArray(blocks) ? blocks : []).find(block=>block?.type==='text' && typeof block.text==='string' && block.text.trim());
-  const match = lead?.text.match(/^\s*(?:câu|cau)\s*(\d{1,4})\b/iu);
-  return match ? match[1] : '';
+  const lead = (Array.isArray(blocks) ? blocks : []).find(block=>typeof block?.text==='string' && block.text.trim());
+  return bankAiSplitLabel(lead?.text).number;
+}
+
+function bankAiWithLegacyContent(item,extraText) {
+  const blocks = Array.isArray(item?.content_blocks) ? item.content_blocks.slice() : [];
+  const hasText = blocks.some(block=>typeof block?.text==='string' && block.text.trim());
+  const legacy = [extraText,typeof item?.question_text==='string' ? item.question_text : ''].map(value=>value.trim()).filter(Boolean).join('\n');
+  if (!hasText && legacy) blocks.unshift({type:'text',text:legacy.slice(0,30000),latex:'',region:null,rows:[]});
+  if (!blocks.some(block=>block?.type==='math' && typeof block.latex==='string' && block.latex.trim()) &&
+    typeof item?.question_latex==='string' && item.question_latex.trim()) {
+    blocks.push({type:'math',text:'',latex:item.question_latex.slice(0,12000),region:null,rows:[]});
+  }
+  let option_blocks = item?.option_blocks;
+  if (!option_blocks && item?.options && typeof item.options==='object') {
+    option_blocks = Object.fromEntries(['A','B','C','D'].map(key=>[key,
+      typeof item.options[key]==='string' && item.options[key].trim()
+        ? [{type:'text',text:item.options[key].slice(0,12000),latex:'',region:null,rows:[]}] : []]));
+  }
+  return {...item,content_blocks:blocks,...(option_blocks && {option_blocks})};
 }
 
 function bankAiAssignPages(value,pageNumbers,fallback) {
@@ -2644,11 +2667,14 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
     max_output_tokens:maxOutput,
   },timeout,usage,{...options,diagnostics});
   const result = bankAiParseOutput(parts.map(part=>part.text).join(''));
-  if (!Array.isArray(result?.warnings) || result.warnings.length>40 ||
-    result.warnings.some(warning=>typeof warning!=='string' || !warning.trim() || warning.length>1000)) {
-    throw bankAiParseFailure('bank-ai-response-format');
-  }
-  const warnings = [...result.warnings];
+  const warningText = Array.isArray(result?.warnings) || result?.warnings==null || typeof result?.warnings==='string' ||
+    (result?.warnings && typeof result.warnings==='object') ? result.warnings : [];
+  const warningList = (Array.isArray(warningText) ? warningText : [warningText]).slice(0,40).flatMap(item=>{
+    const text = typeof item==='string' ? item : typeof item?.message==='string' ? item.message : '';
+    const trimmed = text.trim().slice(0,1000);
+    return trimmed ? [trimmed] : [];
+  });
+  const warnings = [...warningList];
   const primaryPages = pages.filter(page=>page.number<=through);
   if (primaryPages.length===1 && bankAiAssignPages(result,pageNumbers,primaryPages[0].number)) {
     warnings.push('Số trang trong kết quả không khớp trang đang đọc. Đã gắn các mục đó về trang '+primaryPages[0].number+'.');
@@ -2669,11 +2695,19 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
     !(key==='answer_key' && !usage && result[key]===undefined) &&
     (!Array.isArray(result[key]) || result[key].length>Number(limit)))) throw bankAiParseFailure('bank-ai-response-format');
   const questions = [];
-  for (const item of ['extract','target'].includes(kind) ? result.questions : []) {
+  for (const raw of ['extract','target'].includes(kind) ? result.questions : []) {
+    const split = bankAiSplitLabel(raw?.question_number);
+    const item = bankAiWithLegacyContent(raw,split.rest);
     let source_page = bankAiWholeNumber(item?.source_page);
     if ((source_page===null || !pageNumbers.has(source_page)) && primaryPages.length===1) source_page = primaryPages[0].number;
-    let question_number = bankAiQuestionLabel(item?.question_number);
-    if (!question_number) question_number = bankAiLabelFromBlocks(item?.content_blocks);
+    let question_number = split.number || bankAiLabelFromBlocks(item.content_blocks);
+    if (!question_number && target && result.questions.length===1) question_number = target.question_number;
+    const hasText = item.content_blocks.some(block=>typeof block?.text==='string' && block.text.trim() ||
+      typeof block?.latex==='string' && block.latex.trim());
+    if (!question_number && hasText && !target) {
+      question_number = '~'+(questions.length+1);
+      warnings.push('Chưa đọc được số câu, tạm ghi '+question_number+'.');
+    }
     if (source_page===null || !pageNumbers.has(source_page) || !question_number || question_number.length>40) {
       warnings.push('Có nội dung chưa xác định được số câu hoặc trang nguồn.');
       continue;
@@ -2682,10 +2716,7 @@ async function bankAiExtractV3(credential,pages,through,target,timeout,options={
       question_number!==target.question_number))) continue;
     questions.push(bankAiQuestionV3({...item,source_page,question_number},pageNumbers,normalizationCrop));
   }
-  if ((target && questions.length!==1) || (result.questions?.length && !questions.length &&
-    result.questions.some(row=>!pageNumbers.has(row?.source_page) || row.source_page<=through))) {
-    throw bankAiParseFailure('bank-ai-incomplete');
-  }
+  if (target && questions.length!==1) throw bankAiParseFailure('bank-ai-incomplete');
   const groups = [];
   for (const group of ['extract','target','shared'].includes(kind) ? result.groups : []) {
     const reference = bankAiGroupRef(group,pageNumbers);
