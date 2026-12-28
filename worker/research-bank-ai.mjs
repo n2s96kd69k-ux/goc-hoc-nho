@@ -325,7 +325,7 @@ export function bankAiStageTimeoutMs(env,stage,provider) {
   const exact = 'RESEARCH_SCAN_'+stage.toUpperCase()+'_TIMEOUT_MS';
   const suffix = String(provider || '').toUpperCase();
   const defaults = {
-    EXTRACT:{teamsoclo:110000,openai:80000},
+    EXTRACT:{teamsoclo:145000,openai:80000},
     VERIFY:{grok:55000,claude:75000},
     SOLVE:{teamsoclo:90000,claude:75000},
   };
