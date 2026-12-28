@@ -60,17 +60,19 @@ Kiểm tra gói Workers và cấu hình thực tế của Worker trong Cloudflar
 
 Mỗi lượt Cron dành tối đa 165 giây cho phần xử lý. Worker chỉ nhận bước tiếp theo khi còn ít nhất 120 giây và còn ít nhất 27 subrequest. Worker dành 8 subrequest để lưu kết quả hoặc lỗi sau bước đang chạy. Mỗi bước giữ khóa toàn cục tối đa 240 giây rồi giải phóng khóa khi lưu trạng thái vào Firestore. Giao dịch lưu kết quả kiểm tra mã khóa hiện hành để một lượt Cron cũ không thể ghi đè kết quả của lượt mới.
 
-Có thể đặt thời gian chờ AI từ 1.000 đến 150.000 mili giây mỗi request. Thứ tự ưu tiên là biến theo bước và nhà cung cấp, theo nhóm và nhà cung cấp, theo bước, rồi theo nhóm. Ví dụ `RESEARCH_SCAN_EXTRACT_TIMEOUT_MS_TEAMSOCLO=110000` áp dụng cho TeamSoclo ở nhóm trích xuất.
+Có thể đặt thời gian chờ AI từ 1.000 đến 150.000 mili giây mỗi request. Thứ tự ưu tiên là biến theo bước và nhà cung cấp, theo nhóm và nhà cung cấp, theo bước, rồi theo nhóm. Ví dụ `RESEARCH_SCAN_EXTRACT_TIMEOUT_MS_TEAMSOCLO=145000` áp dụng cho TeamSoclo ở nhóm trích xuất.
 
 | Biến thời gian chờ | Mặc định |
 | --- | --- |
-| `RESEARCH_SCAN_EXTRACT_TIMEOUT_MS` | Nhóm trích xuất. TeamSoclo 110 giây, OpenAI 80 giây, còn lại 60 giây |
+| `RESEARCH_SCAN_EXTRACT_TIMEOUT_MS` | Nhóm trích xuất. TeamSoclo 145 giây, OpenAI 80 giây, còn lại 60 giây |
 | `RESEARCH_SCAN_LAYOUT_TIMEOUT_MS` | 45 giây. Thuộc nhóm trích xuất |
 | `RESEARCH_SCAN_SHARED_TIMEOUT_MS`, `RESEARCH_SCAN_ANSWER_KEY_TIMEOUT_MS` | Theo nhóm trích xuất |
 | `RESEARCH_SCAN_VERIFY_TIMEOUT_MS` | Nhóm kiểm định. Claude 75 giây, Grok 55 giây, còn lại 60 giây |
 | `RESEARCH_SCAN_ANSWER_VERIFY_TIMEOUT_MS` | Theo nhóm kiểm định |
 | `RESEARCH_SCAN_SOLVE_TIMEOUT_MS` | Nhóm giải. TeamSoclo 90 giây, Claude 75 giây, còn lại 60 giây |
 | `RESEARCH_SCAN_CLASSIFY_TIMEOUT_MS` | 40 giây. Thuộc nhóm giải |
+
+Khi ảnh cả trang hoặc một dải gần kín chiều ngang hết giờ (`bank-ai-timeout`, `bank-ai-worker-timeout`, `bank-ai-upstream-timeout`), Worker không gọi lại ảnh đó. Nếu đã có vùng hẹp hơn hoặc từng câu đã cắt, lượt sau đọc vùng đó. Trang không bị giữ ở trạng thái chờ thử lại chỉ vì lượt ảnh lớn vừa bị hủy.
 
 Trình duyệt chuẩn bị ảnh PDF/Word và cắt vùng ở độ phân giải giữ được công thức. Có thể tiếp tục chuẩn bị từ ảnh đã lưu. Sau khi đưa đủ trang vào hàng đợi, Cloudflare tiếp tục xử lý khi đã đóng trình duyệt. Người dùng duyệt và nhập kết quả vào kho đề. Phiên bản quét trực tiếp vẫn dùng được khi biến `RESEARCH_SCAN_JOBS` chưa bật.
 

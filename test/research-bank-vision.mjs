@@ -386,6 +386,7 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
 });
 
 test('duration settings and abort origins distinguish worker work from clients and local budget deferrals',async()=>{
+  assert.equal(bankAiStageTimeoutMs({},'extract','teamsoclo'),145000);
   const env={RESEARCH_SCAN_EXTRACT_TIMEOUT_MS:'90000',RESEARCH_SCAN_EXTRACT_TIMEOUT_MS_OPENAI:'70000',
     RESEARCH_SCAN_VERIFY_TIMEOUT_MS:'999999'};
   assert.equal(bankAiStageTimeoutMs(env,'extract','openai'),70000);

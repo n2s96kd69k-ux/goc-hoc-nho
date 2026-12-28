@@ -133,6 +133,12 @@ async function scanRunClaim(db, now) {
         task.part = 0;
       }
       plan = scanRunScopePlan(task,manifest,checkpoint,now);
+      // A page-sized image already missed the worker deadline. Do not spend another
+      // full deadline on the remaining full-width bands when a narrower crop is uploaded.
+      if (scanRunTimeout.has(task.retryReason) && plan.mode==='regions' &&
+          scanRunSkipWideRegions(checkpoint,manifest,task.retryReason)) {
+        plan = scanRunScopePlan(task,manifest,checkpoint,now);
+      }
       task.mode = plan.mode;
     }
     const verifyItem = task.stage==='verify' && task.verifyIndividual ? scanRunNextVerify(checkpoint,draft,result) : null;
@@ -772,6 +778,31 @@ function scanRunWait(error,attempt,random) {
 
 const scanRunSized = new Set(['bank-ai-timeout','bank-ai-worker-timeout','bank-ai-upstream-timeout','bank-ai-incomplete',
   'bank-ai-output-limit','bank-ai-truncated','bank-ai-malformed-json','scan-job-result-too-large','scan-job-target-missing']);
+const scanRunTimeout = new Set(['bank-ai-timeout','bank-ai-worker-timeout','bank-ai-upstream-timeout']);
+const scanRunWide = region => region.w>=0.9 && region.h>=0.85;
+
+function scanRunRegionOrder(checkpoint,manifest) {
+  return checkpoint.regionIndexes?.length ? checkpoint.regionIndexes.map(index=>manifest.regions[index]) : manifest.regions;
+}
+
+function scanRunSkipWideRegions(checkpoint,manifest,code) {
+  const regions = scanRunRegionOrder(checkpoint,manifest);
+  if (!regions.some(region=>region && scanRunWide(region)) || !regions.some(region=>region && !scanRunWide(region))) return false;
+  checkpoint.scopes ||= {};
+  for (const [index,region] of regions.entries()) {
+    if (!region || !scanRunWide(region)) continue;
+    const id = scanRunScopeId('regions',index);
+    if (checkpoint.scopes[id]?.status==='done') continue;
+    checkpoint.scopes[id] = {status:'failed',code,due:0,attempts:1,assetId:region.assetId,question:'',strategy:'regions'};
+  }
+  return true;
+}
+
+function scanRunReleaseTimeout(task,code,now) {
+  if (!scanRunTimeout.has(code) || task.stage!=='extract' || task.due>now) return;
+  task.retryReason = '';
+  task.lastError = '';
+}
 
 function scanRunUpstreamConfiguration(job,error,stage,page) {
   const detail = error.diagnostics;
@@ -846,13 +877,37 @@ function scanRunFailure(tx,paths,job,task,error,context,now,random,claim) {
           extraction_status:'needs_review',warnings:[{message:'Chưa đọc được câu từ ảnh gốc.',region}]}]});
         scanRunSaveDraft(tx,paths,task,data);
       }
+      if (!tryAgain && plan.mode==='regions' && !slice.question_number && scanRunTimeout.has(code) && scanRunWide(slice)) {
+        scanRunSkipWideRegions(checkpoint,manifest,code);
+      }
       scanRunContinueExtraction(task,claim,checkpoint,data,now);
+      scanRunReleaseTimeout(task,code,now);
       return;
     }
     if (plan.mode==='layout' || (retry && sized && plan.mode==='page' && manifest.regions.length)) {
+      const timedOut = plan.mode==='page' && scanRunTimeout.has(code);
       task.mode = 'regions';
       task.part = task.attempts = 0;
+      if (timedOut) {
+        const skipped = scanRunSkipWideRegions(checkpoint,manifest,code);
+        if (!skipped && manifest.targets.length && manifest.regions.every(scanRunWide)) {
+          checkpoint.scopes ||= {};
+          for (const [index,region] of manifest.regions.entries()) {
+            checkpoint.scopes[scanRunScopeId('regions',index)] = {status:'failed',code,due:0,attempts:1,
+              assetId:region.assetId,question:'',strategy:'regions'};
+          }
+          task.mode = 'targets';
+          checkpoint.usedRegions = true;
+        }
+        scanRunReleaseTimeout(task,code,now);
+      }
       if (error.retryAfterMs>0) task.due = due;
+      return;
+    }
+    if (plan.mode==='page' && scanRunTimeout.has(code) && retry && !manifest.regions.length && manifest.targets.length) {
+      task.mode = 'targets';
+      task.part = task.attempts = 0;
+      scanRunReleaseTimeout(task,code,now);
       return;
     }
   }

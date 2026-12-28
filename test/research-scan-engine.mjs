@@ -658,3 +658,70 @@ test('individual source checks preserve the full extraction count and record the
   assert.deepEqual(await snapshot(paths.extracted(20)),original);
   assert.equal((await control('result',{id,page:20})).questions.length,8);
 });
+
+test('page extract worker timeout skips full-width crops already proven too slow', async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = 1600000000000;
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Trang 7 timeout',documentId:pdf.id,start:7,end:7,
+    options:{provider:'teamsoclo',verifier:'grok'}});
+  await control('stage',{id,page:7,assetId:image.id,regions:[
+    {x:0,y:0,w:1,h:0.92,assetId:image.id},
+    {x:0,y:0.08,w:1,h:0.92,assetId:image.id},
+    {x:0,y:0,w:0.58,h:0.7,assetId:image.id},
+  ],targets:[{x:0.08,y:0.12,w:0.4,h:0.35,question_number:'12',assetId:image.id}]});
+  await control('start',{id});
+  const events = [];
+  const providers = {
+    vision(_env,{scope,target}) {
+      events.push({regionW:scope.region?.w,question:target?.question_number || ''});
+      if (!scope.region || scope.region.w>=0.9) {
+        throw Object.assign(retryError('bank-ai-worker-timeout',504),{diagnostics:{durationMs:107000,
+          provider:'teamsoclo',model:'gpt-5.6-luna',stage:'extract'}});
+      }
+      return {result:{questions:[rowFor(7)],groups:[],answer_key:[],warnings:[]},usage};
+    },
+    solve:assert.fail,compare:assert.fail,
+  };
+  const run = ()=>runNextScanJob(db,workerEnv,{clock:()=>now,random:()=>0.5,providers});
+  assert.equal(await run(),true);
+  const stalled = await control('get',{id});
+  assert.equal(stalled.retry_pages,0,JSON.stringify(stalled));
+  assert.equal(stalled.last_error,'');
+  assert.equal(await run(),true);
+  assert.equal(events.at(-1).regionW,0.58,JSON.stringify(events));
+  assert.ok(events.every(event=>event.regionW===undefined || event.regionW<0.9),JSON.stringify(events));
+  assert.equal((await control('result',{id,page:7})).questions[0].question_number,'7');
+});
+
+test('a page already stuck on a worker timeout resumes with the narrower crop', async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = 1500000000000;
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Trang 8 đang kẹt',documentId:pdf.id,start:8,end:8,
+    options:{provider:'teamsoclo',verifier:'grok'}});
+  const paths = scanJobPaths(db,id);
+  await control('stage',{id,page:8,assetId:image.id,regions:[
+    {x:0,y:0,w:1,h:0.92,assetId:image.id},
+    {x:0,y:0,w:0.58,h:0.7,assetId:image.id},
+  ],targets:[{x:0.08,y:0.12,w:0.4,h:0.35,question_number:'12',assetId:image.id}]});
+  await control('start',{id});
+  await db.runTransaction(async tx=>{
+    const job = (await tx.get(paths.job)).data();
+    Object.assign(job.tasks[0],{mode:'regions',retryReason:'bank-ai-worker-timeout',lastError:'bank-ai-worker-timeout'});
+    tx.set(paths.job,job);
+  });
+  const events = [];
+  const providers = {
+    vision(_env,{scope}) {
+      events.push(scope.region?.w);
+      if (!scope.region || scope.region.w>=0.9) throw retryError('bank-ai-worker-timeout',504);
+      return {result:{questions:[rowFor(8)],groups:[],answer_key:[],warnings:[]},usage};
+    },
+    solve:assert.fail,compare:assert.fail,
+  };
+  assert.equal(await runNextScanJob(db,workerEnv,{clock:()=>now,random:()=>0.5,providers}),true);
+  assert.deepEqual(events,[0.58]);
+  assert.equal((await control('get',{id})).last_error,'');
+  assert.equal((await control('result',{id,page:8})).questions[0].question_number,'8');
+});
