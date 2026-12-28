@@ -140,3 +140,25 @@ test('uses overlapping two-dimensional crops for a two-column scan without a tex
   assert.ok(topLeft.w<0.7 && topLeft.w>topRight.x && topLeft.h>bottomLeft.y);
   assert.ok(broad.every(box=>box.x===0 && box.w===1));
 });
+
+test('rejects narrow text targets when raster content crosses the proposed gutter',()=>{
+  const width = 200, height = 280;
+  const data = new Uint8ClampedArray(width*height*4).fill(255);
+  const raster = {width,height,data};
+  for (let y=26;y<254;y+=11) {
+    for (let row=y;row<y+3;row++) {
+      for (let x=13;x<184;x++) {
+        if (x>=83 && x<113) continue;
+        data.fill(0,(row*width+x)*4,(row*width+x)*4+3);
+      }
+    }
+  }
+  assert.equal(scanPageRegions(0.49,raster,true).preferTargets,true);
+  for (let y=130;y<140;y++) {
+    for (let x=50;x<170;x++) data.fill(0,(y*width+x)*4,(y*width+x)*4+3);
+  }
+  const plan = scanPageRegions(0.49,raster,true);
+  assert.equal(plan.preferTargets,false);
+  assert.deepEqual(plan.regions.slice(0,2).map(({x,w})=>[x,w]),[[0,1],[0,1]]);
+  assert.equal(scanPageRegions(0.49,undefined,true).preferTargets,false);
+});

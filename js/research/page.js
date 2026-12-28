@@ -6,7 +6,7 @@ import {duplicates, filters, levels, solvingLabels, splits, taxonomy, verificati
 import {researchStore} from './store.js?v=research-teamsoclo';
 import {editExam, editGroup, editCategory, editQuestion, viewQuestion, versionHistory, showAssets} from './editors.js?v=research-bank-management';
 import {jsonImport, pdfImport} from './import-ui.js?v=research-bank-management';
-import {bankAiPdf,bankAiSearch,openBankScanJobs,resumePendingBankScanUploads} from './bank-ai.js?v=research-teamsoclo';
+import {bankAiPdf,bankAiSearch,openBankScanJobs,resumePendingBankScanUploads} from './bank-ai.js?v=research-pdf-gutter';
 import {confirmBankPurge} from './bank-purge.js?v=research-durable-pdf-v2';
 import {block, button, dialog, field, renderMixedMath, saveButton, saveJson, status, submit, values} from './ui.js?v=research-bank-management';
 import {renderQuestionContent} from './content-render.js?v=pdf-rebuild';

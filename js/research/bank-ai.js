@@ -8,7 +8,7 @@ import {renderMixedMath,validateQuestionMath} from './content-render.js?v=resear
 import {readPdfLayout} from './pdf-drafts.js?v=research-bank-management';
 import {renderScanReview} from './scan-review.js?v=research-bank-management';
 import {assetBlob} from './store-core.mjs?v=research-durable-scan';
-import {openScanDocument,rememberScanUpload,restoreScanDocument,stageScanDocument,watchScanUploads} from './scan-job-upload.js?v=research-teamsoclo';
+import {openScanDocument,rememberScanUpload,restoreScanDocument,stageScanDocument,watchScanUploads} from './scan-job-upload.js?v=research-pdf-gutter';
 import {openScanJobs,requestScanJob,scanWorkerWarning} from './scan-jobs.js?v=research-teamsoclo';
 import {
   loadBankSolverCapabilities,openBankSolver,solverCapabilityError,solverFormOptions,solverOptionsHtml,solverProviderNotice,
