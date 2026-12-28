@@ -286,6 +286,26 @@ test('layout 3 uses explicit independent vision, page-hash cache and targeted re
       assert.equal(lastScanBody.text.format.name,'exam_layout');
     });
 
+    await t.test('numeric question labels and string page numbers are still extracted',async()=>{
+      const shared = {page:1,x:.1,y:.06,w:.8,h:.15};
+      const loose = {questions:[{...row,source_page:'1',question_number:3,source_bbox:[{...area,page:'1'}],
+        content_blocks:[block('text',{text:'Tính nhanh'})],
+        option_blocks:{A:[block('text',{text:'1'})],B:[block('text',{text:'2'})],C:[],D:[]},
+        shared_group:{from:'3',to:4,source_page:'1'}}],groups:[{from:'2',to:'4',source_page:'1',source_bbox:[shared],
+        content_blocks:[block('text',{text:'Dữ kiện'})],warnings:[]}],
+        answer_key:[{question_number:3,answer:'A',region:area}],warnings:[]};
+      scanReply = ()=>Response.json({status:'completed',usage:{total_tokens:40},output:[{type:'message',role:'assistant',
+        content:[{type:'output_text',text:JSON.stringify(loose)}]}]});
+      const extracted = await runBankScanJobStage(env,{stage:'extract',pages:[pages[0]],through:1,options:{provider:'openai'}});
+      assert.equal(extracted.result.questions.length,1);
+      assert.equal(extracted.result.questions[0].question_number,'3');
+      assert.equal(extracted.result.questions[0].source_page,1);
+      assert.equal(extracted.result.questions[0].source_bbox[0].page,1);
+      assert.deepEqual(extracted.result.questions[0].shared_group,{from:3,to:4,source_page:1});
+      assert.equal(extracted.result.groups[0].from,2);
+      assert.equal(extracted.result.answer_key[0].question_number,'3');
+    });
+
     await t.test('TeamSoclo-only scans make separate Responses requests for extraction and source cross-check',async()=>{
       delete env.VACT_OPENAI_API_KEY;
       delete env.RESEARCH_CLAUDE_KEY;

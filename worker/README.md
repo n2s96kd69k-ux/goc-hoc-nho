@@ -72,7 +72,7 @@ Có thể đặt thời gian chờ AI từ 1.000 đến 150.000 mili giây mỗi
 | `RESEARCH_SCAN_SOLVE_TIMEOUT_MS` | Nhóm giải. TeamSoclo 90 giây, Claude 75 giây, còn lại 60 giây |
 | `RESEARCH_SCAN_CLASSIFY_TIMEOUT_MS` | 40 giây. Thuộc nhóm giải |
 
-Khi ảnh cả trang hoặc một dải gần kín chiều ngang hết giờ (`bank-ai-timeout`, `bank-ai-worker-timeout`, `bank-ai-upstream-timeout`), Worker không gọi lại ảnh đó. Nếu đã có vùng hẹp hơn hoặc từng câu đã cắt, lượt sau đọc vùng đó. Trang không bị giữ ở trạng thái chờ thử lại chỉ vì lượt ảnh lớn vừa bị hủy.
+Khi ảnh cả trang hoặc một dải gần kín chiều ngang hết giờ (`bank-ai-timeout`, `bank-ai-worker-timeout`, `bank-ai-upstream-timeout`) hoặc nhà cung cấp trả kết quả không dùng được (`bank-ai-incomplete`, `bank-ai-truncated`, `bank-ai-malformed-json`), Worker không gọi lại ảnh đó. Nếu đã có vùng hẹp hơn hoặc từng câu đã cắt, lượt sau đọc vùng đó. Trang không bị giữ ở trạng thái chờ thử lại chỉ vì lượt ảnh lớn vừa thất bại. Số câu và số trang trả về dạng số hoặc chuỗi số vẫn được nhận.
 
 Trình duyệt chuẩn bị ảnh PDF/Word và cắt vùng ở độ phân giải giữ được công thức. Có thể tiếp tục chuẩn bị từ ảnh đã lưu. Sau khi đưa đủ trang vào hàng đợi, Cloudflare tiếp tục xử lý khi đã đóng trình duyệt. Người dùng duyệt và nhập kết quả vào kho đề. Phiên bản quét trực tiếp vẫn dùng được khi biến `RESEARCH_SCAN_JOBS` chưa bật.
 

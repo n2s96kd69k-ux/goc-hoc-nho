@@ -725,3 +725,70 @@ test('a page already stuck on a worker timeout resumes with the narrower crop', 
   assert.equal((await control('get',{id})).last_error,'');
   assert.equal((await control('result',{id,page:8})).questions[0].question_number,'8');
 });
+
+test('page extract incomplete skips full-width crops and clears the sticky error', async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = 1400000000000;
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Trang 6 incomplete',documentId:pdf.id,start:6,end:6,
+    options:{provider:'teamsoclo',verifier:'grok'}});
+  await control('stage',{id,page:6,assetId:image.id,regions:[
+    {x:0,y:0,w:1,h:0.92,assetId:image.id},
+    {x:0,y:0.08,w:1,h:0.92,assetId:image.id},
+    {x:0,y:0,w:0.58,h:0.7,assetId:image.id},
+  ],targets:[{x:0.08,y:0.12,w:0.4,h:0.35,question_number:'12',assetId:image.id}]});
+  await control('start',{id});
+  const events = [];
+  const providers = {
+    vision(_env,{scope}) {
+      events.push(scope.region?.w);
+      if (!scope.region || scope.region.w>=0.9) {
+        throw Object.assign(retryError('bank-ai-incomplete',502),{diagnostics:{httpStatus:200,durationMs:36000,
+          provider:'teamsoclo',model:'gpt-5.6-luna',stage:'extract'}});
+      }
+      return {result:{questions:[rowFor(6)],groups:[],answer_key:[],warnings:[]},usage};
+    },
+    solve:assert.fail,compare:assert.fail,
+  };
+  const run = ()=>runNextScanJob(db,workerEnv,{clock:()=>now,random:()=>0.5,providers});
+  assert.equal(await run(),true);
+  const stalled = await control('get',{id});
+  assert.equal(stalled.retry_pages,0,JSON.stringify(stalled));
+  assert.equal(stalled.last_error,'');
+  assert.equal(await run(),true);
+  assert.equal(events.at(-1),0.58,JSON.stringify(events));
+  assert.ok(events.every(width=>width===undefined || width<0.9),JSON.stringify(events));
+  assert.equal((await control('result',{id,page:6})).questions[0].question_number,'6');
+});
+
+test('a page already stuck on incomplete resumes with the narrower crop', async t=>{
+  const {db,workerEnv,uid,pdf,image} = await scanFixture(t);
+  let now = 1300000000000;
+  const control = (action,payload={})=>transactScanJob(db,uid,{action,...payload},now);
+  const {id} = await control('create',{name:pdf.name,title:'Trang 9 đang kẹt',documentId:pdf.id,start:9,end:9,
+    options:{provider:'teamsoclo',verifier:'grok'}});
+  const paths = scanJobPaths(db,id);
+  await control('stage',{id,page:9,assetId:image.id,regions:[
+    {x:0,y:0,w:1,h:0.92,assetId:image.id},
+    {x:0,y:0,w:0.58,h:0.7,assetId:image.id},
+  ],targets:[{x:0.08,y:0.12,w:0.4,h:0.35,question_number:'12',assetId:image.id}]});
+  await control('start',{id});
+  await db.runTransaction(async tx=>{
+    const job = (await tx.get(paths.job)).data();
+    Object.assign(job.tasks[0],{mode:'regions',retryReason:'bank-ai-incomplete',lastError:'bank-ai-incomplete'});
+    tx.set(paths.job,job);
+  });
+  const events = [];
+  const providers = {
+    vision(_env,{scope}) {
+      events.push(scope.region?.w);
+      if (!scope.region || scope.region.w>=0.9) throw retryError('bank-ai-incomplete',502);
+      return {result:{questions:[rowFor(9)],groups:[],answer_key:[],warnings:[]},usage};
+    },
+    solve:assert.fail,compare:assert.fail,
+  };
+  assert.equal(await runNextScanJob(db,workerEnv,{clock:()=>now,random:()=>0.5,providers}),true);
+  assert.deepEqual(events,[0.58]);
+  assert.equal((await control('get',{id})).last_error,'');
+  assert.equal((await control('result',{id,page:9})).questions[0].question_number,'9');
+});
