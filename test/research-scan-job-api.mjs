@@ -75,6 +75,8 @@ test('scan job summary classifies each page once and preserves historical errors
   assert.equal(recovered.last_error,'');
   assert.equal(recovered.logs.length,2);
   assert.equal(recovered.next_retry_at,null);
+  Object.assign(work[3],{lastError:'scan-job-needs-review',retryReason:'scan-job-needs-review'});
+  assert.equal(scanJobSummary(job,now).last_error,'');
 });
 
 test('new jobs require explicit TeamSoclo cross-check and keep the legacy independent duplicate key',async()=>{

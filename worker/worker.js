@@ -5424,8 +5424,9 @@ function scanJobSummary(job, now = Date.now(), legacyTargets = new Map()) {
   const logs = job.logs || [];
   const lastError = scanJobErrorCode(logs.findLast(entry=>{
     const task = unresolved.get(entry.page);
-    return task && entry.code && (task.lastError===entry.code || (scanJobLegacyTask(job,task) && task.lastError===undefined));
-  })?.code || [...unresolved.values()].find(task=>task.lastError)?.lastError);
+    return task && entry.code && entry.code!=='scan-job-needs-review' &&
+      (task.lastError===entry.code || (scanJobLegacyTask(job,task) && task.lastError===undefined));
+  })?.code || [...unresolved.values()].find(task=>task.lastError && task.lastError!=='scan-job-needs-review')?.lastError);
   const pausedCode = job.status==='paused' ? scanJobErrorCode(job.lastError) : '';
   const pauseReason = job.status==='paused' ? scanJobErrorCode(job.pauseReason) || pausedCode : '';
   const canRetry = scanJobRetryable(job) && (legacyTargets.size>0 || work.some(task=>scanJobRepairStage(job,task)));
@@ -6575,8 +6576,7 @@ function scanRunAccept(tx,paths,job,task,work,context,compare,claim,now) {
   task.resumeStage = missingLabels.length || task.coverageIssue ? 'extract' :
     (incompleteVerification || !data.verification_provider || data.warnings.length || data.questions.some(row=>!scanRunApproved(row))) ? 'verify' :
     data.questions.some(row=>Object.values(row.scan_steps || {}).includes('failed')) ? 'retry-questions' : '';
-  if (task.stage==='done') task.lastError = '';
-  else task.lastError ||= 'scan-job-needs-review';
+  task.lastError = '';
   if (task.resumeStage==='extract' && missingLabels.length) {
     if (!task.repairMode) task.repairMode = 'targets';
     task.targetLabels = missingLabels;
